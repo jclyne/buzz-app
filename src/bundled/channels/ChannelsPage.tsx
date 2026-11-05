@@ -32,6 +32,7 @@ import {
   useOpeningFocus,
   usePendingRequest,
 } from "../../features/messages/use-pending-request";
+import { beginReveal } from "../../features/messages/use-message-reveal";
 import { ChannelBody } from "./ChannelBody";
 import { InlineThreadSheet } from "./InlineThreadSheet";
 import {
@@ -912,6 +913,12 @@ function ChannelWorkspace({
     !requestedThread
       ? requestedMessage
       : undefined;
+  useLayoutEffect(() => {
+    // The message's reveal waits for its channel, timeline or thread to load;
+    // focus the person moves meanwhile counts from now.
+    if (requestedMessage && navigation && !navigation.signal.aborted)
+      beginReveal(navigation.signal);
+  }, [requestedMessage, navigation]);
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
