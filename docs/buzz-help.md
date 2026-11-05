@@ -429,6 +429,9 @@ if that desktop app is up and running.
   and those your agents work in. In a browser, Buzz stays connected to only a
   few communities at a time, so only those alert. Clicking one switches to its
   community.
+- **Channel activity**: rest the pointer on a channel or Solo chat in the
+  sidebar to see its working agents and **Unread threads**. Choosing an unread
+  thread opens it at the reply shown, expanding the replies it is nested under.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list, or the start of
