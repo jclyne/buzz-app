@@ -85,20 +85,20 @@ export function PinnedBestie({
     content = (
       <Notice
         title={
-          connection.status === "connecting"
+          connection.status === "connecting" || connection.retrying
             ? "Connecting…"
             : connection.status === "error"
               ? "This community is unavailable"
               : "No community selected"
         }
         description={
-          connection.status === "connecting"
+          connection.status === "connecting" || connection.retrying
             ? "Your bestie conversation opens once this community is connected."
             : (connection.error ??
               "Choose a community to chat with your bestie.")
         }
         action={
-          connection.status === "error" ? (
+          connection.status === "error" && !connection.retrying ? (
             <Button onClick={relay.tryAgain}>Retry connection</Button>
           ) : undefined
         }
