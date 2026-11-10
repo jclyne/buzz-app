@@ -64,7 +64,7 @@ function savedSignInTrouble(state: SessionSnapshot | undefined) {
   return undefined;
 }
 /** `savedSignInTrouble` for a community's sign-in server, as it changes. */
-function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
+export function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
   const state = useSyncExternalStore(
     identity?.subscribe ?? noSubscribe,
     identity?.snapshot ?? noSnapshot,
@@ -81,7 +81,7 @@ export function SavedSignInTrouble({
   const trouble = useSavedSignInTrouble(identity);
   return trouble ? <p role="status">{trouble}</p> : null;
 }
-/** A connected community's recovery, for the sidebar: its one announcement,
+/** A connected community's recovery: its one announcement,
  * and what on this device keeps its saved sign-in from being checked when
  * that is why it retries. Only the person can fix that, so the recovery
  * line alone would say "Retrying automatically" for good. The announcement

@@ -421,7 +421,11 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       setFailure(undefined);
     }
     const settle = (
-      next?: { unavailable: boolean; needsTarget?: boolean; transient?: boolean },
+      next?: {
+        unavailable: boolean;
+        needsTarget?: boolean;
+        transient?: boolean;
+      },
       message?: string,
     ) => {
       retrying.current = false;

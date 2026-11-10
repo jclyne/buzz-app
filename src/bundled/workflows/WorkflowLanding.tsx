@@ -276,7 +276,6 @@ function useLandingDefinitions(
     };
     /** The active read failed. Its channels wait; completed ones are kept. */
     const pause = (owned: Read, snapshot: DefinitionsSnapshot) => {
-
       active = undefined;
       if (retained !== owned) release(retained);
       retained = owned;
