@@ -1,6 +1,7 @@
 import { WORKFLOW_CHANNEL_BATCH, WORKFLOW_DEFINITION_LIMIT } from "./queries";
 import { ReadError, readErrorKind } from "../relay/errors";
 import type { EventData } from "../relay/events";
+import { isRetryableRead } from "../relay/read-retry";
 import type { RelayReader } from "../relay/reader";
 import type { ProfileQueries } from "../relay/profile-directory";
 import type { Outbox, LocalEvents } from "../relay/outbox";
@@ -358,6 +359,9 @@ export function createWorkflows({
                   : retryAfterMs
                     ? { cause: "paused" as const, retryAfterMs }
                     : {}),
+              ...(!access && !retryAfterMs && isRetryableRead(error)
+                ? { transient: true }
+                : {}),
             });
             emit();
           })

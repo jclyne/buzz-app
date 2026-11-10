@@ -35,6 +35,8 @@ export interface WorkflowView<T> {
     cause?: "interrupted" | "paused" | "access";
     /** With `paused`: the earliest the same read can be admitted. */
     retryAfterMs?: number;
+    /** The failed read was a connectivity failure, not a denial or a bad reply. */
+    transient?: boolean;
   }>;
   subscribe(listener: () => void): () => void;
   refresh(options?: { ifStale?: boolean }): Promise<void>;

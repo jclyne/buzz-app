@@ -31,6 +31,7 @@ import {
 import { ARCHIVED_REASON, saveAwaitsReadback } from "./WorkflowLanding";
 import { exactSaveReadback } from "./editor-model";
 import { DEFAULT_FORM_STATE, formStateToYaml } from "./workflowFormTypes";
+import type { RelayRecovery } from "../../features/relay/recovery";
 import { useWorkflowView } from "./useWorkflowView";
 import { useWorkflowCanDelete } from "./useWorkflowCanDelete";
 import {
@@ -75,9 +76,12 @@ export function WorkflowChannel({
   onClose,
   onDelete,
   agentMentions,
+  recovery,
 }: {
   capability: WorkflowCapability;
   channelId: string;
+  /** Session recovery, which retries a connectivity failure of a read. */
+  recovery?: RelayRecovery | undefined;
   channel: ChannelLabel & Pick<ChannelSummary, "archived">;
   initialSelection: WorkflowDefinition | "new";
   viewer: string;
@@ -94,6 +98,7 @@ export function WorkflowChannel({
       () => capability.definitions(channelId),
       [capability, channelId],
     ),
+    recovery,
   );
   const operations = useSyncExternalStore(
     capability.operations.subscribe,
@@ -476,6 +481,7 @@ export function WorkflowChannel({
                   capability={capability}
                   workflow={draft.original}
                   heading={false}
+                  recovery={recovery}
                 />
               )
             }

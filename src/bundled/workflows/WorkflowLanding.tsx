@@ -1,4 +1,5 @@
 import { useProfileGeneration } from "../../features/relay/react";
+import { useRecoverableRead } from "../../features/relay/RecoveryNotice";
 import {
   AnimatePresence,
   motion,
@@ -124,7 +125,12 @@ type DefinitionsSnapshot = ReturnType<
 >;
 
 /** Why discovery stopped short. A `wait` resumes without the user. */
-type DiscoveryStall = Readonly<{ wait: boolean; reason: string }>;
+type DiscoveryStall = Readonly<{
+  wait: boolean;
+  reason: string;
+  /** Connectivity failures belong to session recovery, not admission waits. */
+  transient?: boolean;
+}>;
 
 /** Whether this workflow's configuration still has a write in flight or a save
  * awaiting readback. Delivered run requests never lock configuration, and a
@@ -270,6 +276,7 @@ function useLandingDefinitions(
     };
     /** The active read failed. Its channels wait; completed ones are kept. */
     const pause = (owned: Read, snapshot: DefinitionsSnapshot) => {
+
       active = undefined;
       if (retained !== owned) release(retained);
       retained = owned;
@@ -292,6 +299,7 @@ function useLandingDefinitions(
       capped = paused && !wait;
       stall = {
         wait,
+        transient: !!snapshot.transient,
         reason:
           snapshot.cause === "interrupted"
             ? "Reconnecting. Workflows refresh when the connection is back."
@@ -1024,6 +1032,7 @@ function WorkflowCard({
         capability={capability}
         workflow={history}
         onInProgressChange={setRunInProgress}
+        recovery={session?.recovery}
       />
     </section>
   );
@@ -1634,6 +1643,18 @@ export function WorkflowLanding({
     (channel) =>
       !snapshots[channel.id] || snapshots[channel.id]?.status === "loading",
   );
+  // A connectivity failure that paused discovery belongs to the app's one
+  // recovery notice, which retries it; only other failures show Retry here.
+  const { quiet } = useRecoverableRead(
+    session?.recovery,
+    {
+      status: stall ? "error" : reading ? "loading" : "ready",
+      error: stall?.reason,
+      transient: !!stall?.transient,
+    },
+    retry,
+  );
+  const showStall = !!stall && !quiet;
   const items = visible.flatMap(
     (channel) => filteredSnapshots[channel.id]?.data.items ?? [],
   );
@@ -1821,7 +1842,7 @@ export function WorkflowLanding({
           )}
         </div>
         <span className="workflow-sort-control">
-          {stall && (
+          {showStall && stall && (
             <WorkflowDiscoveryIndicator
               // A fresh alert is announced; a role changed in place often is not.
               key={stall.wait ? "reconnecting" : "error"}
@@ -1973,13 +1994,14 @@ export function WorkflowLanding({
         className="workflow-page-status text-body-sm text-secondary"
         role="status"
       >
-        {stall
+        {stall && !quiet
           ? null
-          : reading
+          : reading || quiet
             ? "Reading workflows…"
             : cleared
               ? "Workflow data cleared or unavailable. Refresh to check access."
               : null}
+
       </p>
       {operations
         .filter(
