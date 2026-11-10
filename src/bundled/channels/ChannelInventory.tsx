@@ -2708,20 +2708,22 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
-        {!cached && dmVisibility.status === "error" && (
-          <div role="alert">
-            Hidden conversations could not be refreshed.{" "}
-            <Button
-              onClick={() =>
-                void lifecycle.refreshVisibility(
-                  visibilityRequest.current?.signal,
-                )
-              }
-            >
-              Retry hidden conversations
-            </Button>
-          </div>
-        )}
+        {!cached &&
+          dmVisibility.status === "error" &&
+          !dmVisibility.transient && (
+            <div role="alert">
+              Hidden conversations could not be refreshed.{" "}
+              <Button
+                onClick={() =>
+                  void lifecycle.refreshVisibility(
+                    visibilityRequest.current?.signal,
+                  )
+                }
+              >
+                Retry hidden conversations
+              </Button>
+            </div>
+          )}
       </>
     ),
     team: (children) => (

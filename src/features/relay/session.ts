@@ -3509,12 +3509,29 @@ export function createRelaySession(
             for (const thread of threads) thread.reauthorize();
           },
         ),
-        // Visibility owns its quiet retries and exhausts without `transient`,
-        // so this source only reports `busy`; its retry is not reached.
+        // Visibility retries quietly first, then exhausts with `transient`
+        // for a connectivity failure; this source then owns the retries.
         recoverable(
           lifecycle.capability.subscribe,
           () => loadState(lifecycle.capability.snapshot()),
           () => void lifecycle.capability.refreshVisibility(),
+        ),
+        // Recent ordering and the active filter read channel activity. A
+        // connectivity failure retries here instead of waiting for the next
+        // roster change.
+        recoverable(
+          channelActivity.subscribe,
+          () =>
+            loadState({
+              status: channelActivity.status(),
+              ...(channelActivity.transient()
+                ? { transient: true as const }
+                : {}),
+            }),
+          () => {
+            activityRosterKey = undefined;
+            refreshChannelActivity();
+          },
         ),
       ])
     : undefined;
