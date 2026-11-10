@@ -40,7 +40,10 @@ import {
   useProfileGeneration,
   useRelayConnection,
 } from "../../features/relay/react";
-import { useReauthorizedRetry } from "../../features/relay/RecoveryNotice";
+import {
+  useReauthorizedRetry,
+  useRecoverableRead,
+} from "../../features/relay/RecoveryNotice";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -125,11 +128,17 @@ function SharedAgentList({
     community: string | undefined;
   }) {
   const catalog = sharedCatalog(session);
-  const { events, loading, failed, complete } = useSharedCatalog(catalog);
+  const { events, loading, failed, complete, error } = useSharedCatalog(catalog);
   const searching = !!query.trim();
   // Retrying reads where the failed read stopped: on to the end while
   // searching, else the page that failed.
   const [attempt, setAttempt] = useState(0);
+  // The catalog's passive reads leave connectivity failures to session recovery.
+  const { quiet } = useRecoverableRead(
+    session.recovery,
+    { status: loading ? "loading" : failed ? "error" : "ready", error },
+    () => setAttempt((value) => value + 1),
+  );
   const reauthorized = useReauthorizedRetry(session.recovery, () =>
     setAttempt((value) => value + 1),
   );
@@ -180,7 +189,7 @@ function SharedAgentList({
   // never said of listings or creators not read yet.
   const answered = complete && sharers.settled && !sharers.failed;
   const noMatch = searching && answered && !results.length;
-  const problem = failed
+  const problem = failed && !quiet
     ? events.length
       ? "Some shared agents didn’t load."
       : "Couldn’t load shared agents."
@@ -189,7 +198,9 @@ function SharedAgentList({
       : undefined;
   return (
     <div className="flex flex-col gap-section-gap">
-      {loading && !events.length && <p role="status">Loading shared agents…</p>}
+      {(loading || quiet) && !events.length && (
+        <p role="status">Loading shared agents…</p>
+      )}
       {searching && (
         <p role="status" className="sr-only">
           {answered || problem

@@ -15,6 +15,8 @@ export type SharedCatalogSnapshot = Readonly<{
   loading: boolean;
   /** The last read failed; the events read before it stay. */
   failed: boolean;
+  /** The read failure, retained for session recovery classification. */
+  error?: unknown;
   /** Every page has been read. */
   complete: boolean;
   /** A first page has arrived since the catalog last started over. */
@@ -94,7 +96,7 @@ export class SharedCatalog {
     if (this.#running) return this.#running;
     const controller = new AbortController();
     this.#controller = controller;
-    this.#set({ loading: true, failed: false });
+    this.#set({ loading: true, failed: false, error: undefined });
     const running = this.#pages(controller.signal).then(
       () => undefined,
       // A read cut short by a newer one is not a failure: its caller waits
@@ -108,7 +110,11 @@ export class SharedCatalog {
       this.#running = undefined;
       this.#controller = undefined;
       this.#remaining = 0;
-      this.#set({ loading: false, failed: problem !== undefined });
+      this.#set({
+        loading: false,
+        failed: problem !== undefined,
+        error: problem,
+      });
     });
     return running;
   }
