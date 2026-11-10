@@ -73,6 +73,7 @@ import {
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
 import styles from "./Inbox.module.css";
 import listRowStyles from "../../features/messages/MessageListRow.module.css";
+import { useInboxRecovery } from "./useInboxRecovery";
 import {
   readView,
   subscribeView,
@@ -366,6 +367,12 @@ function InboxList({
     session.unread.sync,
     session.unread.sync,
   );
+  const recovered = useInboxRecovery(session, {
+    list,
+    inbox,
+    feed,
+    reactions: reactionFeed,
+  });
   const viewScope = session.scope;
   const [filters, setFilters] = useState(() => readFilters(viewScope));
   const { activity, sender: senderFilter } = filters;
@@ -1175,13 +1182,15 @@ function InboxList({
     list.status === "idle" ||
     list.status === "loading" ||
     inbox.status === "loading" ||
-    feed.status === "loading";
+    feed.status === "loading" ||
+    // A connectivity failure recovery is retrying is not an empty or retained list.
+    recovered.held;
   const failure =
-    reactionFeed.error ??
+    recovered.reactions ??
     error ??
-    list.error ??
-    inbox.error ??
-    feed.error ??
+    recovered.list ??
+    recovered.inbox ??
+    recovered.feed ??
     sync.error;
   useLayoutEffect(() => {
     if (!retryFocus.current) return;
@@ -1236,6 +1245,7 @@ function InboxList({
                 Checking recent activity…
               </span>
             ) : (
+              !recovered.recovering &&
               (stale || inbox.status === "idle" || feed.status === "idle") && (
                 <LoadStatusIndicator
                   key="refresh"
