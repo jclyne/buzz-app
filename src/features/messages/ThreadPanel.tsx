@@ -67,6 +67,7 @@ import {
   type ThreadView,
 } from "../relay/threads";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
+import { useRecoverableRead } from "../relay/RecoveryNotice";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
@@ -310,6 +311,8 @@ function ThreadHeader({
 }
 type SelectionFailure = {
   unavailable: boolean;
+  /** A connectivity failure: recovery retries it and reports it. */
+  transient?: boolean;
   pending: boolean;
   retry(): void;
 };
@@ -348,6 +351,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     unavailable: boolean;
     messageId: string;
     needsTarget?: boolean;
+    transient?: boolean;
   }>();
   // Retry keeps its control mounted and focused until the new attempt settles.
   const [pending, setPending] = useState(false);
@@ -417,7 +421,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       setFailure(undefined);
     }
     const settle = (
-      next?: { unavailable: boolean; needsTarget?: boolean },
+      next?: { unavailable: boolean; needsTarget?: boolean; transient?: boolean },
       message?: string,
     ) => {
       retrying.current = false;
@@ -503,7 +507,14 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           }
         }
         if (result !== "different") {
-          settle({ unavailable: result === "unavailable", needsTarget });
+          settle({
+            unavailable: result === "unavailable",
+            needsTarget,
+            // A connectivity failure is recovery's to retry and report.
+            ...((result === "offline" || result === "transient") && {
+              transient: true,
+            }),
+          });
           navigation?.complete({
             status: "failed",
             reason: result === "unavailable" ? "not-found" : "unavailable",
@@ -2901,10 +2912,25 @@ function ThreadMessages({
     captureOlderAnchor(element);
     void view.loadMore();
   };
+  // Opening a thread selects its message by itself. While the relay is
+  // unreachable that failure joins session recovery, whose notice is the one
+  // report, so neither its message nor its Try again shows.
+  const selection = useRecoverableRead(
+    session.recovery,
+    selectionFailure?.transient
+      ? {
+          status: selectionFailure.pending ? "loading" : "error",
+          error: "offline",
+          transient: true,
+        }
+      : {},
+    () => selectionFailure?.retry(),
+  );
   const selectionNotice =
     selectionFailure &&
     !snapshot.error &&
     !snapshot.recovering &&
+    !selection.quiet &&
     !(snapshot.status === "loading" && snapshot.readKind !== "older")
       ? selectionFailure
       : undefined;

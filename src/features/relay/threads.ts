@@ -97,6 +97,9 @@ export type ThreadRetarget =
   | "unavailable"
   | "transient"
   | "error"
+  /** The selected message's read failed with a connectivity failure
+   * (`isRetryableRead`), unlike `error`, which is not retried by recovery. */
+  | "offline"
   | "cancelled";
 export type ThreadView = {
   snapshot(): ThreadSnapshot;
@@ -878,7 +881,7 @@ export function createThreadView({
         return "cancelled";
       if (recover && canAccess() && isTransientThreadError(error))
         return "transient";
-      return "error";
+      return isRetryableRead(error) ? "offline" : "error";
     } finally {
       // Stops a read started alongside another that this ended without.
       owned.abort();
