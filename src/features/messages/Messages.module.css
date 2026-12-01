@@ -2307,17 +2307,21 @@ button.mediaPreview {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* A quiet log line: member names keep the caption color at rest, carry
-   medium weight as their only resting cue, and take the inline-reference
-   color while hovered or keyboard-focused. The shared chip fill and ring stay. */
-.membership .membershipName {
-  --link-text: var(--text-subtle);
+/* A quiet log line: member names rest in their surrounding text color (the
+   row's caption, the list's body), keep the link underline, add medium weight,
+   and take the inline-reference color while hovered or keyboard-focused. The
+   shared chip fill and ring stay. The "N others" list renders in a portal,
+   outside the row, so it is named too. */
+:is(.membership, .membershipPeople) .membershipName {
+  --link-text: currentColor;
   /* Restated over the channel host's button reset. */
   color: var(--link-text);
   font-weight: var(--type-weight-medium);
 }
-.membership .membershipName:hover,
-html[data-keyboard-navigation] .membership .membershipName:focus-visible {
+:is(.membership, .membershipPeople) .membershipName:hover,
+html[data-keyboard-navigation]
+  :is(.membership, .membershipPeople)
+  .membershipName:focus-visible {
   --link-text: var(--text-link);
 }
 .membershipPeople {
@@ -2325,7 +2329,14 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
   overflow-y: auto;
   overscroll-behavior: contain;
   margin-top: var(--space-2);
+  /* Inline room in the scrollport for each name's hover overhang. */
+  padding-inline: var(--space-half);
+  margin-inline: calc(-1 * var(--space-half));
   @apply text-body-sm text-standard;
+}
+/* The scrollport would clip an offset ring, so the names' ring is inset. */
+html[data-keyboard-navigation] .membershipPeople .membershipName:focus-visible {
+  outline-offset: -2px;
 }
 .membershipPeople ul {
   list-style: none;
