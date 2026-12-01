@@ -416,6 +416,7 @@ export function MessageLink({
       <Content
         url={url}
         written={written}
+        label={current ?? label}
         messageId={messageId}
         interactive={interactive}
         dismiss={dismiss}

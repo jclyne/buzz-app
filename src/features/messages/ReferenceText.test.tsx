@@ -7,6 +7,7 @@ import type {
   ChannelReference,
   ChannelSummary,
 } from "../relay/contracts";
+import type { ConversationExtensions } from "../conversation/contracts";
 import type { RelaySession } from "../relay/session";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { ReferenceText, useReferenceDirectory } from "./ReferenceText";
@@ -55,7 +56,15 @@ function session(joined: readonly ChannelSummary[]) {
   };
 }
 
-function Body({ text, session }: { text: string; session: RelaySession }) {
+function Body({
+  text,
+  session,
+  extensions,
+}: {
+  text: string;
+  session: RelaySession;
+  extensions?: ConversationExtensions;
+}) {
   const directory = useReferenceDirectory(session);
   return (
     <ReferenceText
@@ -65,6 +74,7 @@ function Body({ text, session }: { text: string; session: RelaySession }) {
       renderText={(part) => part}
       onOpenLink={() => true}
       session={session}
+      extensions={extensions}
     />
   );
 }
@@ -117,6 +127,31 @@ it("links #name prose to an unjoined open channel once the public directory has 
   expect(screen.getByRole("link", { name: "#design" })).toHaveAttribute(
     "href",
     "buzz://channel/joined",
+  );
+});
+
+it("tells a matching link renderer a channel reference's name, though the author wrote it bare", () => {
+  const h = session([{ id: "joined", name: "design" }]);
+  const probe = vi.fn((_props: object) => <span>Channel face</span>);
+  const renderers = [
+    {
+      id: "test.channel",
+      title: "Channel",
+      matches: (url: string) => url.startsWith("buzz://channel/"),
+      component: probe,
+    },
+  ];
+  const links = { snapshot: () => renderers, subscribe: () => () => {} };
+  render(
+    <Body
+      text="See #design"
+      session={h.session}
+      extensions={{ links } as never}
+    />,
+  );
+  expect(probe).toHaveBeenLastCalledWith(
+    expect.objectContaining({ written: "bare", label: "#design" }),
+    undefined,
   );
 });
 

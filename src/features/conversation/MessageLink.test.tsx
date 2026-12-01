@@ -761,14 +761,20 @@ const messageRow = (extra: object = {}) => ({
 });
 
 it.each([
-  ["See URL", "bare", true],
-  ["See <URL>", "angle", true],
-  ["See [URL](URL)", "labeled", true],
-  ["See [the docs](URL)", "labeled", true],
-  ["See URL", "bare", false],
+  ["See URL", "bare", undefined, true],
+  [
+    "See example.com/path?query=yes",
+    "bare",
+    "example.com/path?query=yes",
+    true,
+  ],
+  ["See <URL>", "angle", undefined, true],
+  ["See [URL](URL)", "labeled", undefined, true],
+  ["See [the docs](URL)", "labeled", "the docs", true],
+  ["See URL", "bare", undefined, false],
 ] as const)(
-  "tells a link renderer how %s was written, and its message",
-  (content, written, interactive) => {
+  "tells a link renderer how %s was written, its label, and its message",
+  (content, written, label, interactive) => {
     probe.mockClear();
     render(
       <MessageMarkdown
@@ -783,6 +789,7 @@ it.each([
       {
         url,
         written,
+        label,
         messageId: interactive ? "message" : undefined,
         interactive,
         dismiss: undefined,
