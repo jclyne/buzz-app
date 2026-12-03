@@ -22,13 +22,22 @@ test("profile Settings opens after a failed connection", async ({
     });
   });
   await page.clock.install();
+  const failedSession = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/relay/primary/session" &&
+      response.status() === 502,
+  );
   await page.goto(app.origin);
+  await failedSession;
   // Messages waits out its opening deadline while the connection retries.
+  // Automatic recovery owns this failure; Settings does not wait for its notice.
   await page.clock.runFor(15_000);
+  await expect
+    .poll(() => app.report.startupFailures.length)
+    .toBeGreaterThan(1);
   await expect(
-    page.getByRole("heading", { name: "Can’t connect", exact: true }),
-  ).toBeVisible();
-  // The card offers only Try again; the account menu still reaches Settings.
+    page.getByRole("button", { name: /Retry connection|Try again/ }),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "Your profile", exact: true }).click();
   await page
     .locator("[data-profile-menu]")

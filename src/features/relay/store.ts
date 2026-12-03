@@ -124,6 +124,9 @@ type WindowState = {
   sent: Set<string>;
   generation: number;
   controller?: AbortController | undefined;
+  /** An older-page refusal's admission deadline. Recovery and scrolling must
+   * not dispatch that cursor again until the relay's pause has elapsed. */
+  olderRetryAt?: number | undefined;
   /** Rows came from IndexedDB and no relay read has replaced them. Freshness
    * cannot say this: a dropped socket also marks relay rows `cached`. */
   restored?: boolean;
@@ -1897,6 +1900,12 @@ export function createChannelStore(
         readErrorKind(error) === "invalid-response"
       )
         return loadPage(state, cursor, WINDOW_PAGE_SIZE);
+      if (
+        cursor &&
+        error instanceof ReadError &&
+        error.retryAfterMs !== undefined
+      )
+        state.olderRetryAt = performance.now() + error.retryAfterMs;
       // Say when a retry can clear the failure, so the timeline can leave it to
       // session recovery: an older page, or a first read with nothing to show.
       // A failed head revalidation under shown rows belongs to live catch-up.
@@ -4825,6 +4834,7 @@ export function createChannelStore(
         !state.snapshot.hasMore ||
         state.snapshot.loadingOlder ||
         state.snapshot.historyLimited ||
+        performance.now() < (state.olderRetryAt ?? 0) ||
         !state.cursor ||
         state.controller ||
         (ahead && state.aheadFull)

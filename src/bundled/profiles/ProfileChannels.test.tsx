@@ -33,7 +33,20 @@ function fixture() {
   } as unknown as ChannelQueries;
   const open = vi.fn(async () => ({ status: "opened" as const }));
   const navigation = { open } as unknown as Navigation;
-  const session = { channels } as RelaySession;
+  const liveSnapshot: ReturnType<RelaySession["live"]["snapshot"]> = {
+    status: "unavailable",
+    routes: [],
+    roster: { state: "idle" },
+    heads: [],
+  };
+  const session = {
+    channels,
+    live: {
+      snapshot: () => liveSnapshot,
+      subscribe: () => () => {},
+      retry() {},
+    },
+  } as RelaySession;
   const update = (next: ChannelList) =>
     act(() => {
       list = next;

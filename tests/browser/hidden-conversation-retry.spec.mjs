@@ -1,3 +1,4 @@
+import { pauseClock } from "./clock.mjs";
 import { openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 
@@ -8,10 +9,10 @@ test.use({
   historyCounts: { alpha: 1, beta: 1 },
 });
 
-// App/session/broker wiring must expose exhausted visibility reads on the
-// sidebar and let the existing action recover. Timing/error matrices stay in
+// App/session/broker wiring must hand exhausted visibility reads to automatic
+// recovery without a duplicate sidebar error. Timing/error matrices stay in
 // service and mounted component tests.
-test("hidden-conversation exhaustion exposes the existing action and manual retry recovers", async ({
+test("hidden-conversation exhaustion recovers automatically without a local retry", async ({
   page,
   app,
 }) => {
@@ -50,37 +51,65 @@ test("hidden-conversation exhaustion exposes the existing action and manual retr
       json: { error: "Fixture visibility unavailable" },
     });
   });
-  await page.evaluate(() =>
-    window.fixtureRelay.snapshot().session.channelLifecycle.refreshVisibility(),
-  );
+  await page.clock.install();
+  await pauseClock(page);
+  await page.evaluate(() => {
+    const session = window.fixtureRelay.snapshot().session;
+    window.visibilityExhaustion = undefined;
+    void session.channelLifecycle.refreshVisibility().then(() => {
+      // Capture this finite read's result before automatic recovery starts
+      // another one; a global request count races that next owner.
+      window.visibilityExhaustion = {
+        status: session.channelLifecycle.snapshot().status,
+        transient: session.channelLifecycle.snapshot().transient,
+        recovering: session.recovery.snapshot().recovering,
+      };
+    });
+  });
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(1000);
+      return page.evaluate(() => window.visibilityExhaustion);
+    })
+    .toEqual({ status: "error", transient: true, recovering: true });
+  expect(reads).toBeGreaterThan(1);
   const retry = page.getByRole("button", {
     name: "Retry hidden conversations",
     exact: true,
   });
-  await expect(retry).toBeVisible();
-  expect(reads).toBe(4);
-  await expect(
-    page.getByRole("alert").filter({
-      hasText: "Hidden conversations could not be refreshed.",
-    }),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(
-      () =>
-        window.fixtureRelay.snapshot().session.recovery.snapshot().recovering,
-    ),
-  ).toBe(false);
-  failing = false;
-  await retry.click();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          window.fixtureRelay.snapshot().session.channelLifecycle.snapshot()
-            .status,
-      ),
-    )
-    .toBe("ready");
+  const localError = page.getByRole("alert").filter({
+    hasText: "Hidden conversations could not be refreshed.",
+  });
   await expect(retry).toHaveCount(0);
-  expect(reads).toBe(5);
+  await expect(localError).toHaveCount(0);
+  await page.clock.fastForward(30_000);
+  const notice = page.getByRole("dialog", {
+    name: "Buzz is having trouble connecting",
+    exact: true,
+  });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("Retrying automatically.");
+  await expect(retry).toHaveCount(0);
+  await expect(localError).toHaveCount(0);
+
+  const failedReads = reads;
+  failing = false;
+  // No click or explicit refresh: the scheduled recovery read sees the server.
+  await page.clock.fastForward(30_000);
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(1000);
+      return page.evaluate(() => {
+        const session = window.fixtureRelay.snapshot().session;
+        return {
+          status: session.channelLifecycle.snapshot().status,
+          recovering: session.recovery.snapshot().recovering,
+        };
+      });
+    })
+    .toEqual({ status: "ready", recovering: false });
+  expect(reads).toBeGreaterThan(failedReads);
+  await expect(notice).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await expect(localError).toHaveCount(0);
 });

@@ -1445,6 +1445,73 @@ describe("channel store", () => {
     expect(pending.length).toBe(0);
     expect(listener.mock.calls.length).toBeGreaterThanOrEqual(4);
   });
+  it("retains an older-page quota failure until its admission deadline", async () => {
+    const { store, queries, next, pending } = setup();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    try {
+      const newer = message(alice, "c", "newer", 20);
+      const older = message(alice, "c", "older", 10);
+      queries.ensure("c");
+      next().respond([
+        newer,
+        bounds(relay, "c", "head", {
+          has_more: true,
+          next_cursor: { created_at: 20, id: newer.id },
+        }),
+      ]);
+      await flush();
+      next().respond([]); // Optional author profile.
+      await flush();
+      queries.loadOlder("c");
+      next().fail(new ReadError("unavailable", "Quota", 429, 7_000));
+      await flush();
+      const failed = queries.window("c");
+      expect(failed).toMatchObject({
+        status: "ready",
+        loadingOlder: false,
+        transient: true,
+        error: "Quota",
+        rows: [{ id: newer.id }],
+      });
+      // Recovery timers, wake signals and repeated scroll demand share this
+      // deadline; none may clear the error or dispatch a premature read.
+      for (const at of [2_000, 4_000, 7_999]) {
+        clock.mockReturnValue(at);
+        queries.loadOlder("c");
+        queries.loadOlder("c", 120, true);
+        expect(pending).toHaveLength(0);
+        expect(queries.window("c")).toBe(failed);
+      }
+      clock.mockReturnValue(8_000);
+      queries.loadOlder("c");
+      queries.loadOlder("c");
+      expect(pending).toHaveLength(1);
+      expect(queries.window("c").error).toBeUndefined();
+      expect(queries.window("c").transient).toBeUndefined();
+      const retry = next();
+      expect(retry.filters[0]).toMatchObject({
+        until: 20,
+        before_id: newer.id,
+      });
+      retry.respond([
+        older,
+        bounds(relay, "c", `20:${newer.id}`, {
+          has_more: false,
+          next_cursor: null,
+        }),
+      ]);
+      await flush();
+      expect(queries.window("c")).toMatchObject({
+        loadingOlder: false,
+        hasMore: false,
+        error: undefined,
+        rows: [{ id: older.id }, { id: newer.id }],
+      });
+    } finally {
+      store.dispose();
+      clock.mockRestore();
+    }
+  });
   it("cancelling an older read aborts it and leaves the window to read it again", async () => {
     const { queries, next, pending } = setup();
     queries.ensure("c");

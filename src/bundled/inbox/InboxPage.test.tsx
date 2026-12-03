@@ -973,7 +973,10 @@ it("retries the card's connection, activity and read-state failures", async () =
   // page offers what fixes it, so Activity neither shows the relay's raw text
   // nor a retry of the same request.
   act(() =>
-    h.failConnection("restricted: authorization denied", { denied: true }),
+    h.failConnection("restricted: authorization denied", {
+      denied: true,
+      retrying: false,
+    }),
   );
   expect(
     await screen.findByText("You don’t have access to this community"),

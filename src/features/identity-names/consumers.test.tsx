@@ -104,7 +104,14 @@ function fixture() {
     };
   };
   const visibility = { status: "ready" as const, hidden: [] };
+  const liveSnapshot: ReturnType<RelaySession["live"]["snapshot"]> = {
+    status: "unavailable",
+    routes: [],
+    roster: { state: "verified" },
+    heads: [],
+  };
   const session = {
+    live: { snapshot: () => liveSnapshot, subscribe, retry() {} },
     presence: {
       status: () => presenceStatus,
       limited: () => false,

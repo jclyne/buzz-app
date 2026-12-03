@@ -44,14 +44,18 @@ const catalogPlugin = (id: string, name: string) => ({
 });
 const member = keypair();
 const relayA = "https://relay-a.example";
-// Its channel list never arrives: a presenter that waits on it never finishes.
+// Hold its reads through the visit deadline, then let recovery reopen it.
 const relayB = "https://relay-b.example";
+let relayBReadsReady = false;
+const heldRelayBReads = new Set<() => void>();
 const relaySelf: Record<string, string> = {
   [relayA]: keypair().pubkey,
   [relayB]: keypair().pubkey,
 };
 let services: AppServices | undefined;
 beforeEach(() => {
+  relayBReadsReady = false;
+  heldRelayBReads.clear();
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubEnv("VITE_BUZZ_LIVE", "0");
   vi.stubEnv("VITE_BUZZ_OPEN_RELAY", "");
@@ -120,6 +124,8 @@ afterEach(async () => {
   cleanup();
   await services?.dispose();
   services = undefined;
+  for (const release of heldRelayBReads) release();
+  heldRelayBReads.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -128,7 +134,7 @@ afterEach(async () => {
   window.history.replaceState(null, "", "/");
 });
 
-/** Both relays answer discovery; only relay-a answers reads, with nothing in them. */
+/** Both answer discovery; relay-b's empty read responses can be held. */
 function relayAnswer(args: unknown) {
   const request = args as { community: string; path: string };
   const answer = (status: number, value?: unknown) => ({
@@ -140,7 +146,10 @@ function relayAnswer(args: unknown) {
   if (!self) return answer(404);
   if (request.path === "/") return answer(200, { name: "Buzz Relay", self });
   if (request.path === "/query") {
-    if (request.community === relayB) return new Promise(() => {});
+    if (request.community === relayB && !relayBReadsReady)
+      return new Promise((resolve) => {
+        heldRelayBReads.add(() => resolve(answer(200, [])));
+      });
     return answer(200, []);
   }
   return answer(404);
@@ -200,7 +209,7 @@ it("presents the startup visit as-is however long the first-run gate stays up", 
   expect(notice()).not.toBeInTheDocument();
 });
 
-it("still times out a visit the mounted presenter never finishes", async () => {
+it("times out a stalled visit without duplicating recovery’s failure and reopens when reads recover", async () => {
   const current = await firstRun();
   await openGate(current);
   const pending = current.navigation.open({
@@ -227,8 +236,42 @@ it("still times out a visit the mounted presenter never finishes", async () => {
     status: "failed",
     reason: "timeout",
   });
+  const timedOutAttempt = current.navigation.snapshot().attempt.id;
+  expect(current.navigation.snapshot()).toMatchObject({
+    status: "failed",
+    reason: "timeout",
+  });
+  const recovery = current.relay.snapshot().session?.recovery;
+  if (!recovery) throw new Error("Missing session recovery");
+  expect(recovery.snapshot().recovering).toBe(true);
+  expect(await screen.findByText("Loading…")).toBeVisible();
   expect(
-    await screen.findByRole("heading", { name: "This page isn’t available" }),
-  ).toBeVisible();
-  expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    screen.queryByRole("heading", { name: "This page isn’t available" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Try again" }),
+  ).not.toBeInTheDocument();
+  expect(notice()).not.toBeInTheDocument();
+
+  await act(async () => {
+    relayBReadsReady = true;
+    for (const release of heldRelayBReads) release();
+    heldRelayBReads.clear();
+  });
+  await waitFor(() =>
+    expect(current.navigation.snapshot().status).toBe("opened"),
+  );
+  expect(current.navigation.snapshot().attempt.id).not.toBe(timedOutAttempt);
+  expect(current.communities.snapshot().selected).toBe(relayB);
+  expect(current.navigation.snapshot().entry.target).toMatchObject({
+    kind: "page",
+    pluginId: "buzz.channels",
+    pageId: "channels",
+    scope: { communityOrigin: communityDestination(relayB).url },
+  });
+  expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("heading", { name: "This page isn’t available" }),
+  ).not.toBeInTheDocument();
+  expect(notice()).not.toBeInTheDocument();
 });

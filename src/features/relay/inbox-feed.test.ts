@@ -174,20 +174,42 @@ it("surfaces read denial without treating it as empty, then retries", async () =
 });
 
 it("marks a connectivity failure transient and clears it on retry", async () => {
-  const h = setup();
-  h.admit([h.viewer.pubkey]);
-  const work = h.session.inboxFeed.ensure();
-  (await take(h, 9)).reject(new TypeError("offline"));
-  await work;
-  expect(h.session.inboxFeed.snapshot()).toMatchObject({
-    status: "error",
-    transient: true,
-  });
-  const again = h.session.inboxFeed.refresh();
-  expect(h.session.inboxFeed.snapshot().transient).toBeUndefined();
-  (await take(h, 9)).resolve([]);
-  await again;
-  expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const random = vi.spyOn(Math, "random").mockReturnValue(1);
+  try {
+    const h = setup();
+    h.admit([h.viewer.pubkey]);
+    const query = h.query.getMockImplementation();
+    if (!query) throw new Error("Missing query fixture");
+    let failures = 0;
+    h.query.mockImplementation((filters) => {
+      if (filters.some((filter) => filter["#p"] && filter.kinds?.includes(9))) {
+        failures++;
+        return Promise.reject(new TypeError("offline"));
+      }
+      return query(filters);
+    });
+    const work = h.session.inboxFeed.ensure();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failures).toBe(1);
+    for (const delay of [1_000, 2_000, 4_000])
+      await vi.advanceTimersByTimeAsync(delay);
+    await work;
+    expect(failures).toBe(4);
+    expect(h.session.inboxFeed.snapshot()).toMatchObject({
+      status: "error",
+      transient: true,
+    });
+    h.query.mockImplementation(query);
+    const again = h.session.inboxFeed.refresh();
+    expect(h.session.inboxFeed.snapshot().transient).toBeUndefined();
+    (await take(h, 9)).resolve([]);
+    await again;
+    expect(h.session.inboxFeed.snapshot().status).toBe("ready");
+    expect(h.session.inboxFeed.snapshot().transient).toBeUndefined();
+  } finally {
+    random.mockRestore();
+  }
 });
 
 async function discover(h: ReturnType<typeof setup>) {

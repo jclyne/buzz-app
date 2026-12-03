@@ -1796,7 +1796,7 @@ export function ChannelMembersDialog({
   const administrationError =
     administration.status !== "loading" &&
     administration.operation?.status !== "pending" &&
-    ((administration.error && !adminRead.quiet) ||
+    ((!adminRead.quiet && administration.error) ||
       (changeError?.session === session &&
         changeError.channelId === channelId &&
         changeError.message));

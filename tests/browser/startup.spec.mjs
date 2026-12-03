@@ -301,14 +301,26 @@ test.describe("one saved community", () => {
       app.report.startupFailures.push(route.request().url());
       await route.fulfill({ status: 502, json: { error: "Fixture offline" } });
     });
+    await page.clock.install();
+    const failedSession = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname.endsWith("/session") &&
+        response.status() === 502,
+    );
     await page.reload({ waitUntil: "domcontentloaded" });
+    await failedSession;
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.fixtureRelay.snapshot().retrying),
+      )
+      .toBe(true);
     const history = page.getByRole("region", {
       name: "Channel message history",
     });
     await expect(history).toContainText("primary alpha message 0");
     await expect(
-      page.getByRole("button", { name: "Retry connection", exact: true }),
-    ).toBeVisible();
+      page.getByRole("button", { name: /Retry connection|Try again/ }),
+    ).toHaveCount(0);
     await expect(
       page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
     ).toBeDisabled();
@@ -318,8 +330,14 @@ test.describe("one saved community", () => {
     await expect(
       page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
     ).toBeEditable();
+    await expect
+      .poll(() =>
+        page.evaluate(() => !!window.fixtureRelay.snapshot().retrying),
+      )
+      .toBe(false);
+    await expect(history).toContainText("primary alpha message 0");
     await expect(
-      page.getByRole("button", { name: "Retry connection", exact: true }),
+      page.getByRole("button", { name: /Retry connection|Try again/ }),
     ).toHaveCount(0);
     expect(await retained.evaluate((node) => node.isConnected)).toBe(true);
     await retained.dispose();

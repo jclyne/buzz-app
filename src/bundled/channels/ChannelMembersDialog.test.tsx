@@ -1496,23 +1496,69 @@ it("does not promote saved agents after a client inventory failure and recovers"
 
 it("leaves an agent inventory connectivity failure to session recovery", async () => {
   const t = await setup();
-  t.readAgentLibrary.mockRejectedValue(new TypeError("Failed to fetch"));
-  await act(async () => {
-    await t.session.agentChoices.refresh();
-  });
-  await vi.waitFor(() =>
-    expect(t.session.agentChoices.snapshot().transient).toBe(true),
-  );
-  expect(screen.queryByText("Some agents could not load.")).toBeNull();
+  const query = t.query.getMockImplementation();
+  if (!query) throw new Error("Missing query fixture");
   t.readAgentLibrary.mockResolvedValue({
     definitions: [],
     identities: [t.agent],
   });
-  act(() => t.session.recovery?.retryAll());
-  await vi.waitFor(() =>
-    expect(t.session.agentChoices.snapshot().status).toBe("ready"),
-  );
-  expect(screen.queryByText("Some agents could not load.")).toBeNull();
+  let failures = 0;
+  t.query.mockImplementation(async (filters) => {
+    if (
+      filters.some(
+        (filter) =>
+          filter.authors?.includes(t.viewer.pubkey) &&
+          filter.kinds?.some((kind) => kind === 30175 || kind === 30177),
+      )
+    ) {
+      failures++;
+      throw new TypeError("Failed to fetch");
+    }
+    return query(filters);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const random = vi.spyOn(Math, "random").mockReturnValue(1);
+  try {
+    let refreshing!: Promise<void>;
+    await act(async () => {
+      refreshing = t.session.agentChoices.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(failures).toBe(1);
+    // Exhaust the finite read's three quiet retries before recovery owns it.
+    for (const delay of [1_000, 2_000, 4_000])
+      await act(() => vi.advanceTimersByTimeAsync(delay));
+    await act(async () => refreshing);
+    expect(failures).toBe(4);
+    expect(t.session.agentChoices.snapshot()).toMatchObject({
+      status: "ready",
+      transient: true,
+      identities: [expect.objectContaining({ pubkey: t.agent.pubkey })],
+    });
+    expect(screen.queryByText("Some agents could not load.")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^Add Fixture agent/ }),
+    ).toBeVisible();
+
+    const recovery = t.session.recovery;
+    if (!recovery) throw new Error("Missing session recovery");
+    expect(recovery.snapshot().recovering).toBe(true);
+    t.query.mockImplementation(query);
+    // Only the scheduled recovery retry may reread the inventory.
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await vi.waitFor(() =>
+      expect(t.session.agentChoices.snapshot().complete).toBe(true),
+    );
+    expect(t.session.agentChoices.snapshot()).toMatchObject({
+      status: "ready",
+      complete: true,
+    });
+    expect(t.session.agentChoices.snapshot().transient).toBeUndefined();
+    expect(t.session.agentChoices.snapshot().error).toBeUndefined();
+    expect(screen.queryByText("Some agents could not load.")).toBeNull();
+  } finally {
+    random.mockRestore();
+  }
 });
 
 it("keeps archived agents out of the default invitations", async () => {
