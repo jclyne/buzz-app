@@ -463,19 +463,24 @@ function fixture({
     complete,
     resolve: () => true,
   };
+  const entry = {
+    id: navigation.entryId,
+    target: (behindSettings
+      ? { version: 1, kind: "settings", scope: null }
+      : navigation.target) as OpenTarget,
+  };
+  const navigationSnapshot = {
+    entry,
+    attempt: { id: "attempt", entry, signal: abort.signal },
+  };
   const open = vi.fn<Navigation["open"]>(async (target) => {
-    navigationSnapshot.entry.target = target;
+    entry.target = target;
+    navigationSnapshot.attempt = {
+      ...navigationSnapshot.attempt,
+      id: crypto.randomUUID(),
+    };
     return { status: "opened" as const };
   });
-  const navigationSnapshot = {
-    entry: {
-      id: navigation.entryId,
-      target: behindSettings
-        ? { version: 1, kind: "settings", scope: null }
-        : (navigation.target as OpenTarget),
-    },
-    attempt: { signal: abort.signal },
-  };
   const navigator = {
     open,
     retry() {},

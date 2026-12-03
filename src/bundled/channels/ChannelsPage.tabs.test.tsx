@@ -1880,8 +1880,19 @@ it.each(["Share access", "Chat actions"])(
 );
 
 it("sends a message from a Solo side tab's Share access", async () => {
-  const open = vi.fn(async () => ({ status: "opened" as const }));
-  const snapshot = { entry: { id: "visit" }, attempt: {} };
+  const entry = {
+    id: "visit",
+    target: { version: 1, kind: "home" } as OpenTarget,
+  };
+  const snapshot = {
+    entry,
+    attempt: { id: "attempt", entry, signal: new AbortController().signal },
+  };
+  const open = vi.fn<Navigation["open"]>(async (target) => {
+    entry.target = target;
+    snapshot.attempt = { ...snapshot.attempt, id: crypto.randomUUID() };
+    return { status: "opened" as const };
+  });
   const h = await page("stream", {
     open,
     snapshot: () => snapshot,
