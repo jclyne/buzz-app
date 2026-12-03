@@ -2577,7 +2577,11 @@ it("a hidden retained thread tab's rows re-render for new panels, not channel-li
     true,
   );
   // No return target: the row's own control survives.
-  expect(latest).toHaveBeenCalledWith("https://example.com/", "side", undefined);
+  expect(latest).toHaveBeenCalledWith(
+    "https://example.com/",
+    "side",
+    undefined,
+  );
   expect(first).not.toHaveBeenCalled();
   // Rows decide which links are openable while rendering, so new panels reach them.
   available = [{ key: "app", title: "App" } as RegisteredPanel];

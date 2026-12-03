@@ -438,7 +438,7 @@ it("opens comment mentions, avatars and links through its host, then closes", as
   const { link, rootId, sam, tyler, props } = linkedComment();
   const opener = document.body.appendChild(document.createElement("button"));
   // The comment leaves with the review; its opener is the return target.
-  const origin = { rootId, returnFocus: opener };
+  const origin = { rootId, view: { rootId: undefined }, returnFocus: opener };
   const calls: unknown[][] = [];
   let accept = true;
   render(

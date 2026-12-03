@@ -283,7 +283,7 @@ async function followMediaCommentLink({ page, app, context }, width, floating) {
   app.append(
     "primary",
     "alpha",
-    `See <buzz://message?channel=alpha&id=${linked.id}&thread=${linked.id}>`,
+    `Media review destination <buzz://message?channel=alpha&id=${linked.id}&thread=${linked.id}>`,
     true,
     false,
     post.id,
@@ -293,7 +293,7 @@ async function followMediaCommentLink({ page, app, context }, width, floating) {
   await inbox
     .getByRole("list", { name: "Activity", exact: true })
     .getByRole("listitem")
-    .filter({ hasText: "See buzz://message" })
+    .filter({ hasText: "Media review destination" })
     .getByRole("button", { name: /^Open / })
     .click();
   const threads = inbox.getByRole("region", {

@@ -14,6 +14,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
+import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
 import { createNavigationController } from "../../features/navigation/controller";
 import { createMemoryHistory } from "../../features/navigation/history";
 import { conversationTarget } from "../../features/channel-navigation/routes";
@@ -43,7 +44,13 @@ vi.mock("virtua", async () => {
   const { Children, forwardRef, useImperativeHandle } = await import("react");
   return {
     Virtualizer: forwardRef(function Virtualizer(
-      { children }: { children: ReactNode },
+      {
+        children,
+        data = [],
+      }: {
+        children: ReactNode | ((row: unknown, index: number) => ReactNode);
+        data?: readonly unknown[];
+      },
       ref,
     ) {
       useImperativeHandle(ref, () => ({
@@ -58,7 +65,9 @@ vi.mock("virtua", async () => {
       }));
       return (
         <ol>
-          {Children.toArray(children).map((child) => (
+          {Children.toArray(
+            typeof children === "function" ? data.map(children) : children,
+          ).map((child) => (
             <li key={(child as ReactElement).key}>{child}</li>
           ))}
         </ol>
@@ -73,6 +82,8 @@ composerDOMFixture();
 const owners: ReturnType<typeof createRelaySession>[] = [];
 const frames: FrameRequestCallback[] = [];
 beforeEach(() => {
+  // These scenarios follow links into tabs, rather than inline threads.
+  setThreadPlacementPreference("side");
   // jsdom has no layout. Only geometry and frame timing are substituted; the
   // page, review, session, tab store and focus handoffs are production owners.
   vi.stubGlobal(
