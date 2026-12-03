@@ -1900,11 +1900,7 @@ export function createChannelStore(
         readErrorKind(error) === "invalid-response"
       )
         return loadPage(state, cursor, WINDOW_PAGE_SIZE);
-      if (
-        cursor &&
-        error instanceof ReadError &&
-        error.retryAfterMs !== undefined
-      )
+      if (cursor && error instanceof ReadError && error.retryAfterMs !== undefined)
         state.olderRetryAt = performance.now() + error.retryAfterMs;
       // Say when a retry can clear the failure, so the timeline can leave it to
       // session recovery: an older page, or a first read with nothing to show.

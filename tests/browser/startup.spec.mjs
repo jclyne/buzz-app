@@ -310,9 +310,7 @@ test.describe("one saved community", () => {
     await page.reload({ waitUntil: "domcontentloaded" });
     await failedSession;
     await expect
-      .poll(() =>
-        page.evaluate(() => window.fixtureRelay.snapshot().retrying),
-      )
+      .poll(() => page.evaluate(() => window.fixtureRelay.snapshot().retrying))
       .toBe(true);
     const history = page.getByRole("region", {
       name: "Channel message history",

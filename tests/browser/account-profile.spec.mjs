@@ -32,9 +32,7 @@ test("profile Settings opens after a failed connection", async ({
   // Messages waits out its opening deadline while the connection retries.
   // Automatic recovery owns this failure; Settings does not wait for its notice.
   await page.clock.runFor(15_000);
-  await expect
-    .poll(() => app.report.startupFailures.length)
-    .toBeGreaterThan(1);
+  await expect.poll(() => app.report.startupFailures.length).toBeGreaterThan(1);
   await expect(
     page.getByRole("button", { name: /Retry connection|Try again/ }),
   ).toHaveCount(0);
