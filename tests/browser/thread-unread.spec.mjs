@@ -1821,6 +1821,20 @@ test.describe("Solo Activity", () => {
       "Summarize the release notes.",
     );
     const failure = publishAbsorbedFailure(app, soloChannel, root.id, key);
+    // Publishing does not await ingestion; hover is enabled only once Activity
+    // has unread evidence. Wait for this exact reply before the first hover.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (channelId) =>
+            window.fixtureRelay
+              .snapshot()
+              .session.unread.activity(channelId)
+              .items?.map((item) => item.latestMessageId),
+          soloChannel,
+        ),
+      )
+      .toContain(failure.id);
     await chat.hover();
     const popover = page.getByRole("dialog", {
       name: "Activity in Alpha",
