@@ -392,30 +392,7 @@ function linkedComment() {
     profile(sam, { name: "Sam" }),
     profile(tyler, { name: "Tyler" }),
   ];
-  const owner = createRelaySession({
-    viewer: viewer.pubkey,
-    relayAuthor: keypair().pubkey,
-    media: (url) => url,
-    async query(filters) {
-      return filters.flatMap((filter) => {
-        if (filter.kinds?.includes(0))
-          return profiles.filter((event) =>
-            filter.authors?.includes(event.pubkey),
-          );
-        if (filter.ids)
-          return [root, reply].filter((event) =>
-            filter.ids?.includes(event.id),
-          );
-        if (filter.depth_limit)
-          return filter.thread_cursor === undefined ||
-            reply.created_at > filter.thread_cursor
-            ? [reply]
-            : [];
-        return [];
-      });
-    },
-  });
-  owners.push(owner);
+  const owner = reviewSession(viewer, [root, reply], { profiles });
   return {
     link,
     rootId: root.id,

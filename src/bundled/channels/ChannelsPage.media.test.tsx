@@ -30,6 +30,7 @@ import {
   profile,
   roster,
   signed,
+  threadWindowQuery,
 } from "../../features/relay/testing";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import type { PageTabTarget } from "../../features/conversation/contracts";
@@ -154,6 +155,15 @@ async function channels(comment: (target: string) => string) {
       media: (url) => url,
       scope: "https://fixture.test",
       query: async (filters) =>
+        threadWindowQuery(
+          {
+            relay: authority,
+            scope: "https://fixture.test",
+            viewer: viewer.pubkey,
+          },
+          filters,
+          posts,
+        ) ??
         filters.flatMap((filter) => {
           if (filter.ids)
             return posts.filter((event) => filter.ids?.includes(event.id));
@@ -166,8 +176,6 @@ async function channels(comment: (target: string) => string) {
                 next_cursor: null,
               }),
             ];
-          if (filter.depth_limit)
-            return filter.thread_cursor === undefined ? [reply] : [];
           return directory.filter(
             (event) =>
               filter.kinds?.includes(event.kind) &&
