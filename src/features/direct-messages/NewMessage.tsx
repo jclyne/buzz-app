@@ -57,6 +57,7 @@ import {
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { RecipientPicker } from "./RecipientPicker";
+import { draftTokens, signMessageTokens } from "../messages/message-tokens";
 import { recipientView, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
@@ -608,26 +609,28 @@ export function NewMessage({
         ]);
         const tagged = draft.recipients.map((person) => person.pubkey);
         const mentions = tagged.filter((key) => members.has(key));
-        const messageId = sendWithOwnerMentions(
-          session,
-          explicitRecipientIds?.filter((key) => members.has(key)),
-          () =>
-            session.messages.send(
-              id,
-              content,
-              mentions,
-              uploaded,
-              {
-                key: recoveryKey,
-                value: JSON.stringify({
-                  people: recipients.map(recipientView),
-                  draft,
-                  ...(workspace ? { workspace } : {}),
-                  ...(starred ? { starred } : {}),
-                }),
-              },
-              tagged.filter((key) => !members.has(key)),
-            ),
+        const messageId = signMessageTokens(draftTokens(draft), () =>
+          sendWithOwnerMentions(
+            session,
+            explicitRecipientIds?.filter((key) => members.has(key)),
+            () =>
+              session.messages.send(
+                id,
+                content,
+                mentions,
+                uploaded,
+                {
+                  key: recoveryKey,
+                  value: JSON.stringify({
+                    people: recipients.map(recipientView),
+                    draft,
+                    ...(workspace ? { workspace } : {}),
+                    ...(starred ? { starred } : {}),
+                  }),
+                },
+                tagged.filter((key) => !members.has(key)),
+              ),
+          ),
         );
         current = {
           id: messageId,

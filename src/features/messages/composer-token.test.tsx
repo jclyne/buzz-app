@@ -161,6 +161,61 @@ it("writes a skill chip as `$name` and shows the name alone", () => {
   expect(chips(f.draft())).toEqual([{ token: skill, start: 4, end: 11 }]);
 });
 
+it("keeps a plugin's chips signable: inserts, updates and removes in place, refuses a duplicate or an overfull tag, and restores from a saved draft", () => {
+  const plan = (id: string, context = "Ship it"): ComposerToken => ({
+    kind: "plugin",
+    id,
+    label: `Plan ${id}`,
+    owner: "example/plans",
+    context,
+  });
+  const isPlan = (id: string) => (token: ComposerToken) =>
+    token.kind === "plugin" && token.id === id;
+  const f = mount("Review ", 40_000);
+  act(() => {
+    expect(f.input.insertChip(plan("a"))).toBe(true);
+    // Same handler, before React renders: the editor itself sees the first.
+    expect(f.input.insertChip(plan("a"))).toBe(false);
+  });
+  expect(f.input).toHaveValue("Review Plan a ");
+  act(() => {
+    expect(
+      f.input.updateChips(isPlan("a"), {
+        ...plan("a", "Revised"),
+        label: "Plan v2",
+      }),
+    ).toBe(true);
+  });
+  expect(f.input).toHaveValue("Review Plan v2 ");
+  expect(chips(f.draft()).map(({ token }) => token)).toEqual([
+    { ...plan("a", "Revised"), label: "Plan v2" },
+  ]);
+  const saved = mentionDraft(JSON.parse(JSON.stringify(f.draft())));
+  f.view.unmount();
+  const restored = mount(saved, 40_000);
+  expect(restored.input).toHaveValue("Review Plan v2 ");
+  // Each fits alone; the message's one chip tag holds 16 KB in all.
+  const full = "x".repeat(4096);
+  act(() => {
+    expect(restored.input.insertChip(plan("b", full))).toBe(true);
+    expect(restored.input.insertChip(plan("c", full))).toBe(true);
+    expect(restored.input.insertChip(plan("d", full))).toBe(true);
+    expect(restored.input.insertChip(plan("e", full))).toBe(false);
+    expect(restored.input.updateChips(isPlan("a"), plan("a", full))).toBe(
+      false,
+    );
+  });
+  expect(chips(restored.draft())).toHaveLength(4);
+  act(() => {
+    expect(restored.input.removeChips(isPlan("a"))).toBe(true);
+  });
+  expect(chips(restored.draft()).map(({ token }) => token.id)).toEqual([
+    "b",
+    "c",
+    "d",
+  ]);
+});
+
 it("refuses an unknown kind, a stale or literal range, and edits beyond the chip or length bounds", () => {
   const f = mount("`@no` @no", 18);
   const before = f.draft();

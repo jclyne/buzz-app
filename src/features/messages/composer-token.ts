@@ -77,7 +77,8 @@ export function composerToken(value: unknown): ComposerToken | undefined {
       !token.owner ||
       token.owner.length > 512 ||
       (token.context !== undefined &&
-        (typeof token.context !== "string" || token.context.length > 4096)))
+        (typeof token.context !== "string" ||
+          new TextEncoder().encode(token.context).length > 4096)))
   )
     return;
   const freeze = (item: object) => {

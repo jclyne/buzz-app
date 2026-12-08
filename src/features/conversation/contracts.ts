@@ -445,8 +445,9 @@ export type ComposerAccessoryProps = Readonly<{
   open(target: string): boolean;
 }>;
 /** A chip a plugin puts in the composer draft. `label` shows in the chip and
- * stands in the message text; `context` (up to 4 KB) rides hidden with the
- * message, in its signed chip tag, for agents. */
+ * stands in the message text; `context` (up to 4 KB of UTF-8, and the whole
+ * chip, JSON-escaped, within 8 KB) rides with the message, unshown, in its
+ * signed chip tag, which channel readers can see. */
 export type ComposerChip = Readonly<{
   id: string;
   label: string;
@@ -454,10 +455,12 @@ export type ComposerChip = Readonly<{
 }>;
 export type ComposerChips = Readonly<{
   list: readonly ComposerChip[];
-  /** At the caret; false when the draft can't take it or `id` is in use. */
+  /** At the caret; false when the draft can't take it, `id` is in use, or
+   * the message's chips would outgrow its 16 KB chip tag. */
   insert(chip: ComposerChip): boolean;
   remove(id: string): boolean;
-  /** Change a chip's label or context in place; false when it isn't there. */
+  /** Change a chip's label or context in place; false when it isn't there
+   * or the change wouldn't fit. */
   update(chip: ComposerChip): boolean;
 }>;
 export type ComposerChipProps = Readonly<{

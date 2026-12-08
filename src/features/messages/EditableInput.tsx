@@ -72,6 +72,7 @@ import {
   type ComposerToken,
 } from "./composer-token";
 import { ComposerSkillChip } from "./ComposerSkillChip";
+import { messageTokenTags } from "./message-tokens";
 import {
   activeBlockFormats,
   apply,
@@ -1807,8 +1808,36 @@ export function EditableInput({
       editor.focus();
       return true;
     };
+    /** The draft's chips as `doc` holds them, so commands made before React
+     * renders again see each other's edits. */
+    const docTokens = (doc: typeof editor.state.doc) => {
+      const tokens: { token: ComposerToken; pos: number }[] = [];
+      doc.descendants((node, pos) => {
+        if (node.type.name !== "token") return;
+        const token = composerToken(node.attrs.semantic);
+        if (token) tokens.push({ token, pos });
+      });
+      return tokens;
+    };
+    /** False when the message couldn't sign these chips: a duplicate, or
+     * more than the message's chip tag holds. */
+    const signable = (tokens: readonly ComposerToken[]) => {
+      try {
+        messageTokenTags(tokens);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const insertChip = (value: ComposerToken) => {
       if (!editable() || composing.current || editor.composing) return false;
+      if (
+        !signable([
+          ...docTokens(editor.state.doc).map(({ token }) => token),
+          value,
+        ])
+      )
+        return false;
       const source = projection();
       const { from, to } = editor.state.selection;
       const start = source.source(from),
@@ -1856,7 +1885,8 @@ export function EditableInput({
       if (!hit) return false;
       if (
         projectComposerDocument(tr.doc).draft.text.length >
-        current.current.maxLength
+          current.current.maxLength ||
+        !signable(docTokens(tr.doc).map(({ token }) => token))
       )
         return false;
       editor.dispatch(tr);

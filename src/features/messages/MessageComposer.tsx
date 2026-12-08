@@ -4910,15 +4910,6 @@ function Composer({
     open: (target: string) => onOpenLink?.(target) ?? false,
     insertChip: (owner: string, chip: ComposerChip) => {
       if (editing.target || !input.current) return false;
-      if (
-        chips.some(
-          ({ token }) =>
-            token.kind === "plugin" &&
-            token.owner === owner &&
-            token.id === chip?.id,
-        )
-      )
-        return false;
       const token = composerToken({
         kind: "plugin",
         id: chip?.id,

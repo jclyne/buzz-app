@@ -26,7 +26,7 @@ import type {
 import type { RelayData } from "../../src/features/relay/service";
 import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { PanelSubview } from "../../src/features/panels/PanelSubview";
-import { FolderOpenIcon } from "../../src/shared/design-system/icons";
+import { FolderOpenIcon, NoteIcon } from "../../src/shared/design-system/icons";
 import { Dialog } from "../../src/shared/design-system/ui/Dialog";
 import { Button } from "../../src/shared/design-system/ui/Button";
 import type { SidebarCardBodyProps } from "../../src/features/channel-navigation/sidebar-sections-service";
@@ -256,6 +256,56 @@ function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
   );
 }
 
+// A plugin that owns chips in the draft: attach, revise and remove a plan.
+const chipsFixture: BundledPlugin = {
+  manifest: { id: "fixture.chips", name: "Plan chips", apiVersion: 1 },
+  enabledByDefault: false,
+  module: {
+    inject: ["conversation"],
+    apply(ctx) {
+      ctx.conversation.registerAccessory({
+        id: "plans",
+        title: "Plans",
+        chip: {
+          icon: () => <NoteIcon size={14} />,
+          component: ({ chip, remove, close }) => (
+            <div data-chip-popover>
+              <p>{chip.context}</p>
+              <button type="button" onClick={close}>
+                Done
+              </button>
+              <button type="button" onClick={() => void remove()}>
+                Remove plan
+              </button>
+            </div>
+          ),
+        },
+        component: ({ chips }) =>
+          chips ? (
+            <button
+              type="button"
+              onClick={() =>
+                chips.list.some((chip) => chip.id === "launch")
+                  ? chips.update({
+                      id: "launch",
+                      label: "Launch plan v2",
+                      context: "Revised launch plan",
+                    })
+                  : chips.insert({
+                      id: "launch",
+                      label: "Launch plan",
+                      context: "Ship the launch plan",
+                    })
+              }
+            >
+              {chips.list.length ? "Revise plan" : "Attach plan"}
+            </button>
+          ) : null,
+      });
+    },
+  },
+};
+
 // A page that claims message links; with offerThreadOpens it is also offered
 // the threads the reader opens.
 function messageLinkFixture(
@@ -333,6 +383,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
       },
     },
   },
+  chipsFixture,
   messageLinkFixture("fixture.message-link", "Message link fixture", true),
   messageLinkFixture(
     "fixture.message-link-only",

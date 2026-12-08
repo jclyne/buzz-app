@@ -42,6 +42,14 @@ import type { RelaySession } from "../relay/session";
 import { NewMessage } from "./NewMessage";
 import { readView, writeView } from "../../shared/view-state";
 import { mentionDraft } from "../messages/mention-draft";
+import {
+  MESSAGE_TOKENS_TAG,
+  signedMessageTokenTags,
+} from "../messages/message-tokens";
+import {
+  projectComposerDocument,
+  readComposerDocument,
+} from "../messages/composer-document";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
 
@@ -1248,6 +1256,53 @@ it("sends someone named outside the new DM as a reference", async () => {
   const [, , mentions, , , references] = t.messages.send.mock.calls[0] ?? [];
   expect(mentions).toEqual([first.pubkey]);
   expect(references).toEqual([third.pubkey]);
+});
+
+it("signs a draft's chips into the first message of a new DM", async () => {
+  const t = setup();
+  const [first] = people;
+  if (!first) throw new Error("No people");
+  const chip = { kind: "folder", id: "/repo", label: "@repo" };
+  // The relay writer reads the chips the draft is signing as it sends.
+  let signed: string[][] = [];
+  t.messages.send.mockImplementation(() => {
+    signed = signedMessageTokenTags();
+    return "e".repeat(64);
+  });
+  const own = projectComposerDocument(
+    readComposerDocument(mentionDraft({ text: "Fix ", recipients: [] }), []),
+  ).draft;
+  const doc = own.document?.content as {
+    content: { content: unknown[] }[];
+  };
+  const [paragraph] = doc.content;
+  if (!paragraph) throw new Error("No paragraph");
+  writeView(scope, `direct-message:draft:${first.pubkey}`, {
+    ...own,
+    document: {
+      version: 1,
+      content: {
+        ...doc,
+        content: [
+          {
+            ...paragraph,
+            content: [
+              ...paragraph.content,
+              { type: "token", attrs: { source: "/repo", semantic: chip } },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  t.mount(undefined, first.pubkey);
+  expect(
+    await screen.findByRole("img", { name: "Folder @repo" }),
+  ).toBeVisible();
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe("Fix /repo");
+  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([chip])]]);
 });
 
 it("keeps a draft for whom it was while its recipient is replaced", async () => {
