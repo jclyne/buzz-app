@@ -22,7 +22,11 @@ function checked(value: unknown): readonly ComposerToken[] {
       JSON.stringify([
         token?.kind,
         token?.id,
-        token?.kind === "skill" ? token.target : "",
+        token?.kind === "skill"
+          ? token.target
+          : token?.kind === "plugin"
+            ? token.owner
+            : "",
       ]),
     ),
   );

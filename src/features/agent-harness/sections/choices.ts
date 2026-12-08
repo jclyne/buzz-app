@@ -47,7 +47,7 @@ export function textProblem(text: string) {
 
 /** The tags Buzz prints around parts of a prompt or a turn. */
 const HOST_TAGS =
-  /<(\/?)(owner-section|plugin-section|base-section-updates|base|identity|workspace|agent-instructions|team-instructions|team|core-memory|recent-notes|community-repositories|plugin-instructions|owner-instructions|workspace-canvas|referenced-folders|referenced-skills|thread-context|conversation-context|context|mention|interest|self-handoff|plugin-wake|app-wake|buzz-events?|new-message-arrived-while-you-were-working)(?![\w-])/gi;
+  /<(\/?)(owner-section|plugin-section|base-section-updates|base|identity|workspace|agent-instructions|team-instructions|team|core-memory|recent-notes|community-repositories|plugin-instructions|owner-instructions|workspace-canvas|referenced-folders|referenced-skills|message-chips|thread-context|conversation-context|context|mention|interest|self-handoff|plugin-wake|app-wake|buzz-events?|new-message-arrived-while-you-were-working)(?![\w-])/gi;
 /** The tags that frame a section's text, which no replacement may print. */
 const FRAMES = /^(owner-section|plugin-section|base-section-updates|base)$/i;
 /** Inline code, as a default text names a tag in it: `<mention>`. */

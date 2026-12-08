@@ -273,7 +273,7 @@ it("restores a chip only from chip data its snapshot keeps", () => {
         attrs: {
           source: "**Launch**",
           semantic: {
-            kind: "plugin",
+            kind: "poll",
             id: "plan",
             label: "**Launch**",
             owner: "example/plans",

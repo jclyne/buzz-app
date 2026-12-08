@@ -432,12 +432,37 @@ export type ComposerAccessoryProps = Readonly<{
   openThread?: (() => boolean) | undefined;
   /** Return keyboard focus to a stable host control when a focused accessory retires. */
   onFocusedRemoval?: (() => void) | undefined;
+  /** A composer accessory that registered `chip`: its own chips in this
+   * draft, in draft order. They ride with the sent message (their `context`
+   * in its signed chip tag, for agents) and leave the draft when it sends.
+   * The commands return false once the draft can't take the edit. */
+  chips?: ComposerChips | undefined;
   /** Presentation only; the host re-resolves targets. No editor or access grant. */
   canOpen(target: string): boolean;
   /** False after contribution removal or the originating composer retires.
    * A message-placed accessory's target opens in that message's thread, like
    * a link in its body. */
   open(target: string): boolean;
+}>;
+/** A chip a plugin puts in the composer draft. `label` shows in the chip and
+ * stands in the message text; `context` (up to 4 KB) rides hidden with the
+ * message, in its signed chip tag, for agents. */
+export type ComposerChip = Readonly<{
+  id: string;
+  label: string;
+  context?: string | undefined;
+}>;
+export type ComposerChips = Readonly<{
+  list: readonly ComposerChip[];
+  /** At the caret; false when the draft can't take it or `id` is in use. */
+  insert(chip: ComposerChip): boolean;
+  remove(id: string): boolean;
+}>;
+export type ComposerChipProps = Readonly<{
+  chip: ComposerChip;
+  remove(): boolean;
+  /** Close the chip's popover and put the caret after the chip. */
+  close(): void;
 }>;
 export type ComposerAccessory = Readonly<{
   /** Defaults to the composer. Message accessories sit beside reactions;
@@ -453,6 +478,15 @@ export type ComposerAccessory = Readonly<{
   title: string;
   order?: number;
   component: ComponentType<ComposerAccessoryProps>;
+  /** Composer accessories only: this accessory owns chips in the draft
+   * (`props.chips`). Pressing one opens `component` in a popover from the
+   * chip, or calls `open` instead. With neither, the chip only shows. */
+  chip?:
+    | Readonly<{
+        component?: ComponentType<ComposerChipProps> | undefined;
+        open?: ((chip: ComposerChip) => void) | undefined;
+      }>
+    | undefined;
 }>;
 /** A whole message body, not an inline Markdown segment. No data or delivery ownership. */
 export type MessageRenderer = Readonly<{

@@ -211,3 +211,58 @@ it("gives only one decorator the host summary and restores the fallback on remov
   expect(screen.getAllByRole("button", { name: "6 replies" })).toHaveLength(1);
   expect(screen.queryByText("Activity preview")).toBeNull();
 });
+
+it("gives a chip-owning accessory only its own chips, with commands that end with it", () => {
+  const seen = new Map<string, ComposerAccessoryProps["chips"]>();
+  const make = (
+    id: string,
+    chip: boolean,
+  ): Contribution<ComposerAccessory> => ({
+    id,
+    key: `test:${id}`,
+    pluginId: "test",
+    revision: "one",
+    title: id,
+    component: (props: ComposerAccessoryProps) => {
+      seen.set(id, props.chips);
+      return null;
+    },
+    ...(chip ? { chip: {} } : {}),
+  });
+  const owner = make("owner", true);
+  const plain = make("plain", false);
+  let entries = [owner, plain];
+  const registry = {
+    snapshot: () => entries,
+    subscribe: () => () => {},
+  };
+  const insert = vi.fn(() => true);
+  const remove = vi.fn(() => true);
+  render(
+    <ComposerAccessories
+      registry={registry}
+      session={{} as RelaySession}
+      scope="scope"
+      channelId="channel"
+      open={() => false}
+      canOpen={() => false}
+      draftChips={{
+        list: [
+          { id: "a", label: "A", context: "ctx", owner: "test:owner" },
+          { id: "b", label: "B", owner: "test:someone-else" },
+        ],
+        insert,
+        remove,
+      }}
+    />,
+  );
+  const chips = seen.get("owner");
+  expect(seen.get("plain")).toBeUndefined();
+  expect(chips?.list).toEqual([{ id: "a", label: "A", context: "ctx" }]);
+  expect(chips?.insert({ id: "c", label: "C" })).toBe(true);
+  expect(insert).toHaveBeenCalledWith("test:owner", { id: "c", label: "C" });
+  expect(chips?.remove("a")).toBe(true);
+  expect(remove).toHaveBeenCalledWith("test:owner", "a");
+  entries = [plain];
+  expect(chips?.insert({ id: "d", label: "D" })).toBe(false);
+});

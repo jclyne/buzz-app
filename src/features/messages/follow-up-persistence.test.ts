@@ -365,7 +365,7 @@ it("sends a queued message from a newer build with the chips this build knows", 
     id: "/example/repos/notes",
     label: "notes",
   };
-  const newer = { kind: "plugin", id: "plan", label: "Plan", owner: "o" };
+  const newer = { kind: "poll", id: "plan", label: "Plan", owner: "o" };
   followUpStorage(scope).save({
     ...message,
     id: "newer-tokens",

@@ -10,17 +10,29 @@ import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerAccessory,
   ComposerAccessoryProps,
+  ComposerChip,
+  ComposerChips,
   ContributionReader,
 } from "./contracts";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
 
+/** The composer's commands for plugin chips, keyed by the owning
+ * contribution; `ComposerAccessories` hands each owner only its own. */
+export type DraftChips = Readonly<{
+  list: readonly (ComposerChip & { owner: string })[];
+  insert(owner: string, chip: ComposerChip): boolean;
+  remove(owner: string, id: string): boolean;
+}>;
+
 export function ComposerAccessories({
   registry,
   placement,
+  draftChips,
   ...props
 }: ComposerAccessoryProps & {
   registry: ContributionReader<ComposerAccessory>;
   placement?: ComposerAccessory["placement"];
+  draftChips?: DraftChips | undefined;
 }) {
   const entries = useSyncExternalStore(
     registry.subscribe,
@@ -60,6 +72,7 @@ export function ComposerAccessories({
             entry={entry}
             registry={registry}
             {...props}
+            draftChips={entry.chip ? draftChips : undefined}
             renderMessageSummary={
               entry === decorator ? props.renderMessageSummary : undefined
             }
@@ -72,10 +85,12 @@ export function ComposerAccessories({
 const OwnedAccessory = memo(function OwnedAccessory({
   entry,
   registry,
+  draftChips,
   ...props
 }: ComposerAccessoryProps & {
   entry: Contribution<ComposerAccessory>;
   registry: ContributionReader<ComposerAccessory>;
+  draftChips?: DraftChips | undefined;
 }) {
   const current = useRef(props);
   useLayoutEffect(() => {
@@ -123,10 +138,60 @@ const OwnedAccessory = memo(function OwnedAccessory({
       hostCanOpen(target),
     [registry, entry, hostCanOpen],
   );
+  const owned = useOwnedChips(draftChips, entry, registry);
   const Accessory = entry.component;
   return commands ? (
-    <Accessory {...props} {...commands} canOpen={canOpen} />
+    <Accessory
+      {...props}
+      {...commands}
+      canOpen={canOpen}
+      {...(owned ? { chips: owned } : {})}
+    />
   ) : (
     (props.renderMessageSummary?.() ?? null)
   );
 });
+
+/** One owner's chips: the list keeps its identity while they don't change,
+ * and the commands end when the contribution retires. */
+function useOwnedChips(
+  draft: DraftChips | undefined,
+  entry: Contribution<ComposerAccessory>,
+  registry: ContributionReader<ComposerAccessory>,
+): ComposerChips | undefined {
+  const latest = useRef(draft);
+  useLayoutEffect(() => {
+    latest.current = draft;
+  });
+  const mine = (draft?.list ?? []).filter((chip) => chip.owner === entry.key);
+  const signature = JSON.stringify(
+    mine.map(({ id, label, context }) => [id, label, context ?? null]),
+  );
+  // Parsed back from the signature, so the list changes only when it does.
+  const list = useMemo(
+    () =>
+      Object.freeze(
+        (JSON.parse(signature) as [string, string, string | null][]).map(
+          ([id, label, context]) =>
+            Object.freeze({
+              id,
+              label,
+              ...(context !== null ? { context } : {}),
+            }),
+        ),
+      ),
+    [signature],
+  );
+  const enabled = !!draft;
+  return useMemo(() => {
+    if (!enabled) return undefined;
+    const live = () => registry.snapshot().includes(entry);
+    return Object.freeze({
+      list,
+      insert: (chip: ComposerChip) =>
+        live() && (latest.current?.insert(entry.key, chip) ?? false),
+      remove: (id: string) =>
+        live() && (latest.current?.remove(entry.key, id) ?? false),
+    });
+  }, [enabled, list, entry, registry]);
+}
