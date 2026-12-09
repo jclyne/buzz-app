@@ -19,6 +19,7 @@ import {
 } from "./composer-token";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
 import { composerMarkdown } from "./composer-markdown";
+import { messageTokenTags } from "./message-tokens";
 
 composerDOMFixture();
 afterEach(cleanup);
@@ -214,6 +215,58 @@ it("keeps a plugin's chips signable: inserts, updates and removes in place, refu
     "c",
     "d",
   ]);
+});
+
+it("keeps a draft sendable whichever path adds the chip", () => {
+  const chip = (id: string, context: string): ComposerToken => ({
+    kind: "plugin",
+    id,
+    label: id,
+    owner: "example/plans",
+    context,
+  });
+  const f = mount("Use /no", 40_000);
+  // Fill the 16 KB chip tag with plugin chips until no more fit.
+  act(() => {
+    let n = 0;
+    while (f.input.insertChip(chip(`big${n}`, "x".repeat(4000)))) n++;
+    while (f.input.insertChip(chip(`small${n}`, "x".repeat(40)))) n++;
+  });
+  const before = f.draft();
+  // A folder completion goes through the same check, so it can't make the
+  // draft unsendable.
+  act(() => {
+    expect(
+      f.input.insertToken(
+        { kind: "folder", id: `/example/${"n".repeat(400)}`, label: "notes" },
+        { start: 4, end: 7 },
+      ),
+    ).toBe(false);
+  });
+  expect(f.draft()).toEqual(before);
+  expect(() =>
+    messageTokenTags(chips(f.draft()).map(({ token }) => token)),
+  ).not.toThrow();
+});
+
+it("reports an update only when the editor keeps it", () => {
+  const f = mount("", 30);
+  const chip: ComposerToken = {
+    kind: "plugin",
+    id: "c",
+    label: "a",
+    owner: "example/plans",
+  };
+  act(() => {
+    expect(f.input.insertChip(chip)).toBe(true);
+  });
+  // 21 characters of text, but more than 30 once its Markdown is escaped.
+  act(() => {
+    expect(
+      f.input.updateChips(() => true, { ...chip, label: "*".repeat(20) }),
+    ).toBe(false);
+  });
+  expect(chips(f.draft()).map(({ token }) => token)).toEqual([chip]);
 });
 
 it("refuses an unknown kind, a stale or literal range, and edits beyond the chip or length bounds", () => {

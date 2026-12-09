@@ -876,17 +876,19 @@ export function EditableInput({
         .setMeta("addToHistory", false);
       editor.dispatch(editor.hasFocus() ? tr.scrollIntoView() : tr);
     };
+    /** The editor's own length rule: what a command checks before it
+     * reports success is what the transaction filter enforces. */
+    const fits = (doc: EditorNode) => {
+      const { markdownMode, maxLength, serializeDraft } = current.current;
+      const length = markdownMode === "chat" ? plainChatLength(doc) : undefined;
+      return (
+        (length ?? serializeDraft(projectComposerDocument(doc).draft).length) <=
+        maxLength
+      );
+    };
     const normalize = new Plugin({
       filterTransaction(tr) {
-        if (!tr.docChanged) return true;
-        const { markdownMode, maxLength, serializeDraft } = current.current;
-        const length =
-          markdownMode === "chat" ? plainChatLength(tr.doc) : undefined;
-        return (
-          (length ??
-            serializeDraft(projectComposerDocument(tr.doc).draft).length) <=
-          maxLength
-        );
+        return !tr.docChanged || fits(tr.doc);
       },
       appendTransaction(transactions, old, state) {
         for (const tr of transactions) {
@@ -1795,29 +1797,13 @@ export function EditableInput({
           composerSchema.text(" "),
         ]),
       );
-      const next = projectComposerDocument(tr.doc);
-      if (
-        next.tokens.filter((item) => item.node.attrs.semantic).length > 32 ||
-        next.draft.text.length > current.current.maxLength
-      )
-        return false;
+      if (!accepts(tr.doc)) return false;
       tr.setSelection(
         Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1),
       );
       editor.dispatch(tr.scrollIntoView());
       editor.focus();
       return true;
-    };
-    /** The draft's chips as `doc` holds them, so commands made before React
-     * renders again see each other's edits. */
-    const docTokens = (doc: typeof editor.state.doc) => {
-      const tokens: { token: ComposerToken; pos: number }[] = [];
-      doc.descendants((node, pos) => {
-        if (node.type.name !== "token") return;
-        const token = composerToken(node.attrs.semantic);
-        if (token) tokens.push({ token, pos });
-      });
-      return tokens;
     };
     /** False when the message couldn't sign these chips: a duplicate, or
      * more than the message's chip tag holds. */
@@ -1829,15 +1815,22 @@ export function EditableInput({
         return false;
       }
     };
+    /** Every chip edit, a plugin's or a folder or skill completion's, keeps
+     * the draft sendable: within the editor's length and signable as a
+     * whole. */
+    const accepts = (doc: EditorNode) => {
+      let chips = 0;
+      const tokens: ComposerToken[] = [];
+      doc.descendants((node) => {
+        if (node.type.name !== "token" || !node.attrs.semantic) return;
+        chips++;
+        const token = composerToken(node.attrs.semantic);
+        if (token) tokens.push(token);
+      });
+      return chips <= 32 && fits(doc) && (!tokens.length || signable(tokens));
+    };
     const insertChip = (value: ComposerToken) => {
       if (!editable() || composing.current || editor.composing) return false;
-      if (
-        !signable([
-          ...docTokens(editor.state.doc).map(({ token }) => token),
-          value,
-        ])
-      )
-        return false;
       const source = projection();
       const { from, to } = editor.state.selection;
       const start = source.source(from),
@@ -1882,13 +1875,7 @@ export function EditableInput({
           semantic: token,
         });
       });
-      if (!hit) return false;
-      if (
-        projectComposerDocument(tr.doc).draft.text.length >
-          current.current.maxLength ||
-        !signable(docTokens(tr.doc).map(({ token }) => token))
-      )
-        return false;
+      if (!hit || !accepts(tr.doc)) return false;
       editor.dispatch(tr);
       return true;
     };
