@@ -1455,6 +1455,11 @@ export type RemoteAgentType = Readonly<{
     /** Calls `listener` when `session()` may answer differently. */
     subscribe?(listener: () => void): () => void;
   }>;
+  /** Whether its provider lets the signed-in owner delete the agent. False
+   * hides Delete; undefined, as from a provider that can't say, leaves it. */
+  canDelete?(
+    input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
+  ): Promise<boolean | undefined>;
   /** Stops it and deletes its key. An agent already gone counts as removed. */
   remove(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
@@ -2135,6 +2140,9 @@ export type Agents = {
    * community it is in this way, one at a time; one whose community cannot
    * be reached stays, and the rejection names it. */
   remove(agent: AgentKey): Promise<void>;
+  /** Whether Delete is offered for the agent: false only when its hosted
+   * provider says its owner can't delete it. Any doubt answers true. */
+  canDelete?(agent: AgentKey, signal: AbortSignal): Promise<boolean>;
   /** The communities the owner's agent `pubkey` is in on this device, as
    * Delete leaves them: each one's origin, whether it is connected, and
    * whether a Delete or Remove there started and hasn't finished. */

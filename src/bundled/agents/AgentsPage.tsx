@@ -64,6 +64,7 @@ import { NewAgentTile } from "./NewAgentTile";
 import type { ChannelChoice } from "../../features/agents/attention";
 import {
   AgentDelete,
+  useCanDelete,
   AgentRemoveHere,
   inSeveral,
   sharedAgentSettings,
@@ -1525,6 +1526,7 @@ function InventoryCard({
     | undefined;
 }) {
   const agent = props.agent;
+  const canDelete = useCanDelete(service, agent);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [sharing, setSharing] = useState(false);
@@ -1666,7 +1668,7 @@ function InventoryCard({
   );
   return (
     <>
-      {agent.place === "elsewhere" ? (
+      {agent.place === "elsewhere" || !canDelete ? (
         card()
       ) : (
         <AgentDelete

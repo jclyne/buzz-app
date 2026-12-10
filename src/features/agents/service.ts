@@ -5957,6 +5957,21 @@ export class AgentsService extends Service implements Agents {
   }
   /** A hosted agent shown now, finished or not, and its provider when its
    * type is installed: an unfinished setup's may not be. */
+  async canDelete(key: AgentKey, signal: AbortSignal) {
+    const agent = this.find(key);
+    if (agent?.place !== "hosted") return true;
+    try {
+      const { remote } = this.hostedListing(agent.pubkey);
+      const answer = await remote?.canDelete?.({
+        pubkey: agent.pubkey,
+        community: agent.relay,
+        signal,
+      });
+      return answer !== false;
+    } catch {
+      return true;
+    }
+  }
   private hostedListing(pubkey: string) {
     const agent = this.state.agents.find(
       (entry) => entry.pubkey === pubkey && entry.place === "hosted",

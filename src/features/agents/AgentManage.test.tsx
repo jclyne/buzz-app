@@ -167,3 +167,36 @@ it.each(["delete", "remove"] as const)(
     expect(onRemoved).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ["false", async () => false, false],
+  ["true", async () => true, true],
+  ["unknown", async () => undefined as unknown as boolean, true],
+  ["unavailable", undefined, true],
+])(
+  "offers Delete for a hosted agent whose provider says %s",
+  async (_case, canDelete, offered) => {
+    const asked = vi.fn(canDelete);
+    render(
+      <AgentDelete
+        agents={
+          {
+            memberships: () => [],
+            ...(canDelete ? { canDelete: asked } : {}),
+          } as unknown as Agents
+        }
+        agent={{ ...agent, place: "hosted" }}
+        onRemoved={() => {}}
+      />,
+    );
+    if (canDelete)
+      await waitFor(() =>
+        expect(asked).toHaveBeenCalledWith(agent.key, expect.any(AbortSignal)),
+      );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Delete agent" }) !== null,
+      ).toBe(offered),
+    );
+  },
+);

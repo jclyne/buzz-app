@@ -272,6 +272,15 @@ export function builderlabType(
               : await validateCreation(config, signal);
           return finishShared(pubkey, community, draft, saved, signal);
         }),
+      canDelete: ({ pubkey, signal }) =>
+        pinned(signal, async (signal) => {
+          // Not an interactive sign-in: with none, Delete is left as it was.
+          if (session.snapshot().status !== "signed-in") return undefined;
+          const row = (await client.list(signal)).find(
+            (agent) => agent.pubkey === pubkey,
+          );
+          return row ? row.canDelete !== false : undefined;
+        }),
       profile: ({ signal, ...profile }) =>
         pinned(signal, async (signal) => {
           await session.ensureSignedIn(signal);

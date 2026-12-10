@@ -242,6 +242,21 @@ it("lists the authenticated account through the configured native host", async (
     body: JSON.stringify({ include_instructions: true }),
   });
 });
+it.each([
+  [{ can_delete: false }, { canDelete: false }],
+  [{ can_delete: true }, {}],
+  [{}, {}],
+])(
+  "reads whether the owner can delete an agent from %j",
+  async (field, read) => {
+    const h = await fixture();
+    vi.mocked(h.host.request).mockResolvedValueOnce(
+      response({ status: 1, agents: [{ ...row, ...field }] }),
+    );
+    const [listed] = await h.client.list(h.signal);
+    expect(listed?.canDelete).toBe((read as { canDelete?: false }).canDelete);
+  },
+);
 it.each([{}, { agents: [] }])(
   "accepts an empty protobuf list %j",
   async (value) => {

@@ -19758,6 +19758,31 @@ describe("a new hosted creation beside an unfinished setup of the other kind", (
   });
 });
 
+it.each([
+  [false, false],
+  [true, true],
+  [undefined, true],
+])(
+  "asks a hosted agent's provider whether it can be deleted: %s",
+  async (answer, expected) => {
+    const { service, plugin } = await setup();
+    const { type, remote } = cloud();
+    const canDelete = vi.fn(async (_: { pubkey: string }) => answer);
+    plugin.agents.register({ ...type, remote: { ...remote, canDelete } });
+    await service.create({ type: "example/cloud", name: "Sky" });
+    await expect(
+      service.canDelete(hostedKey, new AbortController().signal),
+    ).resolves.toBe(expected);
+    expect(canDelete).toHaveBeenCalledWith(
+      expect.objectContaining({ pubkey: hostedKey }),
+    );
+    canDelete.mockRejectedValueOnce(new Error("offline"));
+    await expect(
+      service.canDelete(hostedKey, new AbortController().signal),
+    ).resolves.toBe(true);
+  },
+);
+
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {
   const { service, plugin, session, authorize, native, storage } =
     await setup();
