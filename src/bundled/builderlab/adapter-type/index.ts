@@ -245,6 +245,12 @@ export function builderlabType(
       deletionAnswers.byKey.clear();
     }
   }
+  /** The agent's last settled answer under this sign-in, if there is one. */
+  function lastKnown(credential: Credential, key: string) {
+    return deletionAnswers.credential === credential
+      ? deletionAnswers.byKey.get(key)
+      : undefined;
+  }
   /** Takes a settled read's answers, telling only the controls of agents
    * whose answer is new or changed. */
   function settleDeletions(
@@ -419,10 +425,11 @@ export function builderlabType(
           // A read that failed or was capped says nothing; a card or sign-in
           // that went away says so.
           if (signal.aborted || signedIn() !== credential) throw error;
-          return undefined;
+          return lastKnown(credential, pubkey);
         }
-        // Until a read settles, the control shows the offered fallback.
-        if (!found) return undefined;
+        // Until a read settles, the control shows what was last known for
+        // this sign-in, else the offered fallback.
+        if (!found) return lastKnown(credential, pubkey);
         // Another account's answer is no answer here.
         if (signedIn() !== credential)
           throw new DOMException("Builderlab session changed.", "AbortError");
