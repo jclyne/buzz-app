@@ -280,10 +280,13 @@ export function useConversationTabs({
   routed?:
     | { channelId: string; messageId: string; navigation: PageNavigation }
     | undefined;
+  /** `returnFocus` is the return target the thread's link named, as a media
+   * review's comment does; a page that returns focus itself prefers it. */
   onCloseThread?(
     tab: Extract<Tab, { kind: "thread" }>,
     active: boolean,
     last: boolean,
+    returnFocus?: HTMLElement,
   ): void;
   /** Move inline: the thread's tab closes and the thread reads inline over
    * its conversation. `can` says whether this page can hold it there now. */
@@ -357,9 +360,15 @@ export function useConversationTabs({
   // review's comment does (LinkThreadTabContext), while that thread's tab
   // stays open; no target when that link named none. Keyed by threadKey, it
   // follows the thread's verified root. `order` ranks links by when they were
-  // followed, so the latest one wins when two tabs merge.
+  // followed, so the latest one wins when two tabs merge. A link's root is a
+  // hint: `messageId` names the linked message and `displaced` holds the
+  // target that thread had before, for a hint that named the wrong thread.
+  type LinkedReturn = { order: number; target: HTMLElement | undefined };
   const linkedReturn = useRef(
-    new Map<string, { order: number; target: HTMLElement | undefined }>(),
+    new Map<
+      string,
+      LinkedReturn & { messageId?: string; displaced?: LinkedReturn }
+    >(),
   );
   const linkOrder = useRef(0);
   const mounted = useRef(false);
@@ -726,12 +735,20 @@ export function useConversationTabs({
         ? tabState.mainSelected === id
         : tabState.paneOpen && selectedTab === id;
     tabState.setTabs((tabs) => tabs.filter((tab) => tab.id !== id));
+    // The return target a linked thread's link named, such as the media that
+    // opened a review.
+    const linked =
+      closing?.kind === "thread"
+        ? linkedReturn.current.get(
+            threadKey(closing.channelId, rootOfTab(closing)),
+          )?.target
+        : undefined;
     // Once its pane empties, the page's own focus return (to the opener) is
     // the last word; until then focus stays with the remaining tabs.
     const notify = (last: boolean) => {
       if (closing?.kind !== "thread") return;
       if (inline && moveThreadInline) moveThreadInline.run(closing);
-      else onCloseThread?.(closing, !!wasActive, last);
+      else onCloseThread?.(closing, !!wasActive, last, linked);
     };
     if (closing && tabPane(closing) === "main") {
       // The conversation remains; neighbours keep their order.
@@ -743,14 +760,8 @@ export function useConversationTabs({
       notify(!remaining.length);
       return;
     }
-    // A linked thread whose link named a return target, such as the media
-    // that opened a review, returns focus there as its pane empties.
-    const linked =
-      closing?.kind === "thread"
-        ? linkedReturn.current.get(
-            threadKey(closing.channelId, rootOfTab(closing)),
-          )?.target
-        : undefined;
+    // A linked thread returns focus to that target as the side pane empties.
+    // In the main pane the page decides, with the target it is handed.
     const returnTarget = () =>
       linked?.isConnected &&
       !linked.closest('[inert], [hidden], [aria-hidden="true"]')
@@ -995,9 +1006,15 @@ export function useConversationTabs({
         threadPane ?? (mainThread(channelId) ? undefined : "side"),
       );
       // Only this thread's target changes; other open threads keep theirs.
-      linkedReturn.current.set(threadKey(channelId, rootId), {
+      const key = threadKey(channelId, rootId);
+      const previous = linkedReturn.current.get(key);
+      linkedReturn.current.set(key, {
         order: ++linkOrder.current,
         target: returnFocus,
+        messageId,
+        ...(previous && {
+          displaced: { order: previous.order, target: previous.target },
+        }),
       });
       if (
         opening.current &&
@@ -1420,14 +1437,34 @@ export function useConversationTabs({
                 const moving = targets.get(hinted);
                 if (hinted !== verified && moving) {
                   if (moving.order > (targets.get(verified)?.order ?? 0))
-                    targets.set(verified, moving);
+                    targets.set(verified, {
+                      order: moving.order,
+                      target: moving.target,
+                    });
                   targets.delete(hinted);
                 }
                 tabState.resolveThreadRoot(tab.id, rootId);
               }}
-              onDifferentThread={(requested, kept) =>
-                tabState.divertThread(tab.id, requested, kept)
-              }
+              onDifferentThread={(requested, kept) => {
+                // A link's root hint named this thread, but its message is in
+                // another. The link's return target leaves with the
+                // provisional tab that resolves it, and this thread takes
+                // back the target it had before.
+                const hinted = threadKey(tab.channelId, rootOfTab(tab));
+                const provisional = threadKey(tab.channelId, requested);
+                const targets = linkedReturn.current;
+                const moving = targets.get(hinted);
+                if (moving?.messageId === requested) {
+                  if (moving.order > (targets.get(provisional)?.order ?? 0))
+                    targets.set(provisional, {
+                      order: moving.order,
+                      target: moving.target,
+                    });
+                  if (moving.displaced) targets.set(hinted, moving.displaced);
+                  else targets.delete(hinted);
+                }
+                tabState.divertThread(tab.id, requested, kept);
+              }}
               openLink={(url, origin) =>
                 openConversationLink(target.id, url, origin, tabPane(tab))
               }

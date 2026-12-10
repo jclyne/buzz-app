@@ -86,6 +86,12 @@ import {
 import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
 import styles from "./PinnedBestie.module.css";
 
+/** Whether `element` can take focus now: mounted, under nothing inert. */
+const reachable = (
+  element: HTMLElement | null | undefined,
+): element is HTMLElement =>
+  !!element?.isConnected && !element.closest('[inert], [aria-hidden="true"]');
+
 /** Bestie owns its pinned destination; Messages owns conversation tabs and readers. */
 export function BestieConversation({
   session,
@@ -143,6 +149,9 @@ export function BestieConversation({
     [layer],
   );
   const trigger = useRef<HTMLElement | null>(null);
+  // A closed thread's return target that its own tab still covered: the
+  // conversation is inert under a main-pane thread until the close commits.
+  const covered = useRef<HTMLElement>(undefined);
   const main = useRef<HTMLElement>(null);
   const dismissedTo = useRef<{
     from: string;
@@ -341,18 +350,23 @@ export function BestieConversation({
     onVisitPanel: visitPanel,
     onClosePanel: (entry) =>
       dismissContent([], [entry], entryPane(state.mainEntries, entry)),
-    onCloseThread: (tab, active, last) => {
+    onCloseThread: (tab, active, last, returnFocus) => {
       dismissContent([tab], [], tabPane(tab));
       if (!active || !last) return;
-      const opener = trigger.current;
-      if (
-        opener?.isConnected &&
-        !opener.closest('[inert], [aria-hidden="true"]')
-      )
-        opener.focus({ preventScroll: true });
+      // A linked thread returns to the target its link named, such as the
+      // media that opened a review, rather than to an earlier thread's opener.
+      const opener = returnFocus ?? trigger.current;
+      if (reachable(opener)) opener.focus({ preventScroll: true });
+      else if (returnFocus?.isConnected) covered.current = returnFocus;
       else focusComposer((value) => value + 1);
     },
     onCloseTabs: (tabs, entries) => dismissContent(tabs, entries, "main"),
+  });
+  useLayoutEffect(() => {
+    const target = covered.current;
+    covered.current = undefined;
+    if (reachable(target)) target.focus({ preventScroll: true });
+    else if (target) focusComposer((value) => value + 1);
   });
   const { readingOnly } = useComposerWrites(session, channel.id, false);
   const composes = composesIn(channel, readingOnly);

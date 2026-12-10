@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -35,6 +36,7 @@ import {
   metadata,
   roster,
   signed,
+  threadWindowQuery,
 } from "../../features/relay/testing";
 import type { RelayEvent } from "../../features/relay/events";
 import { setDefaultAgent } from "../../features/solo/default-agent";
@@ -138,6 +140,7 @@ async function fixture({
   archived = false,
   withReply = false,
   hasOlder = false,
+  mediaComment = false,
 } = {}) {
   // jsdom has no native scrolling; thread reveals still use this DOM boundary.
   HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -180,6 +183,19 @@ async function fixture({
     1_700_000_001,
     [["e", root.id, "", "reply"]],
   );
+  // An image post whose one comment links another message in the DM.
+  const image = message(viewer, pollenDM, "Image", 1_700_000_001, [
+    ["imeta", "url https://test.example/image.png", "m image/png"],
+  ]);
+  const linked = message(viewer, pollenDM, "Linked message", 1_700_000_003);
+  const comment = message(
+    keypair(),
+    pollenDM,
+    `See <buzz://message?channel=${pollenDM}&id=${linked.id}&thread=${linked.id}>`,
+    1_700_000_002,
+    [["e", image.id, "", "reply"]],
+  );
+  const mediaPosts = [image, comment, linked];
   const gate = deferred();
   const olderGate = deferred();
   const olderStarted = vi.fn();
@@ -197,8 +213,32 @@ async function fixture({
       relayAuthor: relayKey.pubkey,
       ...(archived ? { archiveAuthority: relayKey.pubkey } : {}),
       scope: "https://test.example",
-      media: () => undefined,
+      media: (url) => (mediaComment ? url : undefined),
       query: async (filters) => {
+        if (mediaComment) {
+          const thread = threadWindowQuery(
+            {
+              relay: relayKey,
+              scope: "https://test.example",
+              viewer: viewer.pubkey,
+            },
+            filters,
+            mediaPosts,
+          );
+          if (thread) return thread;
+          const ids = filters.flatMap((filter) => filter.ids ?? []);
+          if (ids.length)
+            return mediaPosts.filter((event) => ids.includes(event.id));
+          if (filters.some((filter) => filter.top_level))
+            return [
+              image,
+              linked,
+              bounds(relayKey, pollenDM, "head", {
+                has_more: false,
+                next_cursor: null,
+              }),
+            ];
+        }
         if (archived && filters.some((filter) => filter.kinds?.includes(13535)))
           return [
             signed(relayKey, {
@@ -1106,6 +1146,44 @@ it("keeps the welcome, DM and draft mounted beside a thread and retains the repl
   );
   expect(f.send).not.toHaveBeenCalled();
 });
+
+it.each(["main", "side"] as const)(
+  "returns focus to the image that opened a review when its comment link's thread closes in the %s pane",
+  async (pane) => {
+    setThreadPlacementPreference(pane);
+    const f = await fixture({ existing: true, mediaComment: true });
+    f.choose(pollen);
+    f.mount();
+    const attachment = await screen.findByRole("link", {
+      name: "Open image attachment",
+    });
+    attachment.focus();
+    fireEvent.click(attachment);
+    const comments = await within(
+      await screen.findByRole("dialog", { name: "Image viewer" }),
+    ).findByRole("region", { name: "Media comments" });
+    fireEvent.contextMenu(await within(comments).findByRole("link"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open link" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Image viewer" })).toBeNull(),
+    );
+    const tab = await screen.findByRole("tab", { name: /Linked message/ });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(
+      tab.closest(
+        pane === "main" ? "[data-main-workspace]" : "[data-panel-workspace]",
+      ),
+    ).not.toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Close .*Linked message.* tab$/ }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: /Linked message/ })).toBeNull(),
+    );
+    await waitFor(() => expect(attachment).toHaveFocus());
+  },
+);
 
 it.each(["side", "bottom", "tab"] as const)(
   "offers DM plugin controls and opens their %s content in Bestie",

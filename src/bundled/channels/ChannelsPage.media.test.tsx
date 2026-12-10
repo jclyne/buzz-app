@@ -257,6 +257,7 @@ async function mount(h: Awaited<ReturnType<typeof channels>>) {
   const page = (entryId: string, target: OpenTarget) => {
     const navigation: PageNavigation = {
       entryId,
+      openingId: entryId,
       target,
       signal: new AbortController().signal,
       position: () => undefined,

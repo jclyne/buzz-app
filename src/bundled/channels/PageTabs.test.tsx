@@ -63,6 +63,7 @@ vi.mock("./ConversationTab", async () => {
       channel,
       visit,
       onResolvedRoot,
+      onDifferentThread,
       parent,
       intro,
       trailing,
@@ -76,6 +77,7 @@ vi.mock("./ConversationTab", async () => {
       channel: { name: string };
       visit: boolean;
       onResolvedRoot?: (rootId: string) => void;
+      onDifferentThread?: (requested: string, kept: string) => void;
       parent?: { label: string; open(): void };
       canOpenLink(target: string): boolean;
       openLink(target: string): boolean;
@@ -104,6 +106,14 @@ vi.mock("./ConversationTab", async () => {
         {onResolvedRoot && (
           <button type="button" onClick={() => onResolvedRoot("older")}>
             Resolve root
+          </button>
+        )}
+        {onDifferentThread && tab.messageId && (
+          <button
+            type="button"
+            onClick={() => onDifferentThread(tab.messageId as string, "root")}
+          >
+            Different thread
           </button>
         )}
         {parent && (
@@ -560,6 +570,55 @@ it("an ordinary reply link that merges into its thread's tab replaces the earlie
   expect(page.isOpen({ channelId: "alpha", threadId: "older" })).toBe(false);
   expect(media).not.toHaveFocus();
 });
+
+it.each([
+  ["the linked thread returns focus where its link named", true],
+  ["the hinted thread returns focus where its own link named", false],
+] as const)(
+  "a link whose root hint named another open thread takes its return target to the thread it resolves to: %s",
+  (_, linkedLast) => {
+    setThreadPlacementPreference("side");
+    const page = fixture();
+    const target = () => {
+      const media = document.createElement("button");
+      document.body.append(media);
+      onTestFinished(() => media.remove());
+      return media;
+    };
+    const own = target();
+    const media = target();
+    expect(page.openLinked("alpha", "root", "root", own)).toBe(true);
+    // A comment's link names a reply in another thread, hinting this one.
+    expect(page.openLinked("alpha", "reply", "root", media)).toBe(true);
+    const reader = (id: string) =>
+      screen
+        .getAllByText("thread in alpha")
+        .find((item) => item.dataset.tab === id) as HTMLElement;
+    // The hinted thread's reader rejects the reply; a provisional tab takes it.
+    fireEvent.click(
+      within(reader("thread:alpha:root")).getByRole("button", {
+        name: "Different thread",
+      }),
+    );
+    fireEvent.click(
+      within(reader("thread:alpha:reply")).getByRole("button", {
+        name: "Resolve root",
+      }),
+    );
+    expect(side()).toEqual(["Root text", "Thread · alpha"]);
+
+    const close = (name: string) =>
+      fireEvent.click(
+        screen.getByRole("button", { name: `Close ${name} tab` }),
+      );
+    // Only the side pane's last tab returns focus to its link's target.
+    close(linkedLast ? "Root text" : "Thread · alpha");
+    expect(own).not.toHaveFocus();
+    expect(media).not.toHaveFocus();
+    close(linkedLast ? "Thread · alpha" : "Root text");
+    expect(linkedLast ? media : own).toHaveFocus();
+  },
+);
 
 // jsdom applies no stylesheet; the dock's computed position is what tells the
 // page that its side pane floats over it (useCoveredByDock).

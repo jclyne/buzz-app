@@ -228,10 +228,12 @@ it("closing a main thread selects the adjacent app and keeps focus in its pane",
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Close Thread tab" }));
   expect(workspace.selectedMain).toBe("app:app:one");
+  // No link named a return target for this thread.
   expect(onCloseThread).toHaveBeenCalledWith(
     expect.objectContaining({ kind: "thread" }),
     true,
     false,
+    undefined,
   );
   expect(screen.getByRole("tab", { name: "App" })).toHaveFocus();
 });
