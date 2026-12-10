@@ -1358,6 +1358,32 @@ it("names a pasted key once a later search returns its new verified head", async
   );
 });
 
+it("adds an agent the provider owns, such as a shared agent, from Other agents", async () => {
+  const t = await setup();
+  const shared = keypair();
+  const query = t.query.getMockImplementation();
+  if (!query) throw new Error("Missing query fixture");
+  t.query.mockImplementation(async (filters) =>
+    filters.some((filter) => filter.search)
+      ? [profile(shared, { name: "Team helper", is_agent: true })]
+      : query(filters),
+  );
+  await t.user.type(screen.getByRole("searchbox"), "Team helper");
+  const others = await screen.findByRole("region", { name: "Other agents" });
+  await t.user.click(
+    within(others).getByRole("button", { name: /^Add Team helper/ }),
+  );
+  await vi.waitFor(() =>
+    expect(
+      t.publish.mock.calls.some(
+        ([event]) =>
+          event.kind === 9000 &&
+          event.tags.some((tag) => tag[0] === "p" && tag[1] === shared.pubkey),
+      ),
+    ).toBe(true),
+  );
+});
+
 it("starts every invitation group at four and expands only the selected group", async () => {
   const t = await setup();
   const client = Array.from({ length: 5 }, (_, index) => ({

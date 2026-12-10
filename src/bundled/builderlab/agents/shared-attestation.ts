@@ -13,6 +13,8 @@ const refusals = new Map<unknown, string>([
     "Only members of this community can create a shared agent here. Join it, then try again.",
   ],
 ]);
+const REFUSED =
+  "This community refused to set up the shared agent. Delete it and ask a community admin for help.";
 const GONE = "This agent no longer exists. Delete it and create a new one.";
 const UNFINISHED = "The provider couldn't set up this shared agent. Try again.";
 
@@ -44,5 +46,8 @@ export function readSharedAttestation(
     throw new SharedAttestationError(SHARED_AGENT_NOT_READY);
   if (status === 3 || status === "ATTEST_AGENT_STATUS_AGENT_NOT_FOUND")
     throw new SharedAttestationError(GONE, true);
+  // The relay refused Beekeeper outright, for a reason no retry changes.
+  if (status === 11 || status === "ATTEST_AGENT_STATUS_INVALID_AUTHORIZATION")
+    throw new SharedAttestationError(REFUSED, true);
   throw new SharedAttestationError(refusals.get(status) ?? UNFINISHED);
 }

@@ -1381,6 +1381,12 @@ export type RemoteAgentType = Readonly<{
       signal: AbortSignal;
     }>,
   ): Promise<void>;
+  /** Whether the provider holds the agent as a shared one: its answer
+   * decides how setup finishes, over the saved `shared` hint, which a build
+   * that predates it may have dropped. Undefined when it can't say. */
+  shared?(
+    input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
+  ): Promise<boolean | undefined>;
   /** Activates an agent `provision` made `shared`, which its owner signs
    * nothing for. Without it, a provider cannot make shared agents. */
   activateShared?(

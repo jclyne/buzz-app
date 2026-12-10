@@ -4468,7 +4468,11 @@ export class AgentsService extends Service implements Agents {
       ...(config !== undefined ? { config } : {}),
       signal,
     };
-    if (setup.shared) {
+    // The provider knows whether it owns the agent; the saved flag is a hint.
+    const shared =
+      (await remote.shared?.({ pubkey, community: setup.relay, signal })) ??
+      setup.shared;
+    if (shared) {
       // The provider owns it: nothing of its creator's is signed.
       if (!remote.activateShared)
         throw new Error("That agent type can't make shared agents");

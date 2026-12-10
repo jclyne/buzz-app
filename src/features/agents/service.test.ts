@@ -19636,6 +19636,45 @@ it("finishes a shared hosted agent without signing anything for its creator, and
   expect(service.find(hostedKey)?.unfinished).toBeUndefined();
 });
 
+it("finishes a hosted agent by what its provider says it is, even when the saved shared hint was lost", async () => {
+  const storage = memoryStorage();
+  const shared = vi.fn(async () => true as boolean | undefined);
+  const activateShared = vi.fn(async (_: { pubkey: string }) => {});
+  const register = (plugin: Awaited<ReturnType<typeof setup>>["plugin"]) => {
+    const { type, remote } = cloud();
+    plugin.agents.register({
+      ...type,
+      remote: { ...remote, shared, activateShared },
+    });
+    return remote;
+  };
+  {
+    const { service, plugin } = await setup({ storage });
+    register(plugin).provision.mockResolvedValue({
+      pubkey: hostedKey,
+      shared: true,
+    });
+    activateShared.mockRejectedValueOnce(new Error("not ready"));
+    await expect(
+      service.create({ type: "example/cloud", name: "Sky" }),
+    ).rejects.toThrow("not ready");
+  }
+  // Another build rewrote the list without the flag.
+  const saved = JSON.parse(storage.get("buzz.agents.unfinished.v1") ?? "{}");
+  for (const agent of saved.agents) delete agent.shared;
+  storage.set("buzz.agents.unfinished.v1", JSON.stringify(saved));
+  const { service, plugin, authorize } = await setup({ storage });
+  const remote = register(plugin);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  expect(activateShared).toHaveBeenCalledTimes(2);
+  expect(authorize).not.toHaveBeenCalled();
+  expect(remote.activate).not.toHaveBeenCalled();
+  expect(service.find(hostedKey)?.unfinished).toBeUndefined();
+  expect(shared).toHaveBeenCalledWith(
+    expect.objectContaining({ pubkey: hostedKey }),
+  );
+});
+
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {
   const { service, plugin, session, authorize, native, storage } =
     await setup();

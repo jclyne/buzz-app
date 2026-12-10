@@ -1,6 +1,10 @@
 import { createTestSession } from "../test-helpers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Host, HostResponse } from "../../../features/host/service";
+import type {
+  Host,
+  HostRequest,
+  HostResponse,
+} from "../../../features/host/service";
 import { createAgentClient, type OwnerIdentity } from "../agents/client";
 import type { BuilderlabSession } from "../session";
 import type { RelayData } from "../../../features/relay/service";
@@ -589,31 +593,121 @@ it("keeps a shared agent's registration until its provider ends the setup", asyn
     await expect(activate(sharedActivation)).rejects.toThrow();
     expect((await register()) && h.bodies().at(-1)?.idempotency_key).toBe(key);
   }
-  h.request.mockResolvedValueOnce(activeShared).mockResolvedValue(response({}));
+  h.request
+    .mockResolvedValueOnce(activeShared)
+    .mockImplementation(providerHolding(pubkey));
   await activate(sharedActivation);
-  expect(
+  const sent = (endpoint: string) =>
     h.request.mock.calls
-      .filter(([input]) => input.url.endsWith("/attest-agent"))
-      .map(([input]) => JSON.parse(input.body ?? "{}"))
-      .at(-1),
-  ).toEqual({ agent_pubkey: pubkey });
+      .filter(([input]) => input.url.endsWith(endpoint))
+      .map(([input]) => JSON.parse(input.body ?? "{}"));
+  expect(sent("/attest-agent").at(-1)).toEqual({ agent_pubkey: pubkey });
+  // Its settings are saved to this agent, not another.
+  expect(sent("/update-agent")).toEqual([
+    expect.objectContaining({ agent_pubkey: pubkey, model_id: "one" }),
+  ]);
   // Active: the registration is spent.
   await register();
   expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
 });
 
-it("drops a shared agent's registration once its provider no longer has the agent", async () => {
+/** A provider that updates only the agent it holds for the account. */
+const providerHolding = (held: string) => async (input: HostRequest) => {
+  const body = JSON.parse(input.body ?? "{}");
+  return input.url.endsWith("/update-agent") && body.agent_pubkey !== held
+    ? { status: 404, headers: {}, body: "{}" }
+    : response({});
+};
+
+it.each([
+  [{ status: 3 }, "no longer exists"],
+  [
+    { status: "ATTEST_AGENT_STATUS_INVALID_AUTHORIZATION" },
+    "refused to set up",
+  ],
+])(
+  "drops a shared agent's registration once its setup can't succeed: %o",
+  async (reply, message) => {
+    const h = await fixture("account-a", community());
+    h.request.mockResolvedValueOnce(response(registration));
+    await h.remote.provision({ ...provision, config: sharedConfig });
+    const key = h.bodies()[0]?.idempotency_key;
+    h.request.mockResolvedValueOnce(response(reply));
+    await expect(h.remote.activateShared?.(sharedActivation)).rejects.toThrow(
+      message,
+    );
+    h.request.mockResolvedValueOnce(response(registration));
+    await h.remote.provision({ ...provision, config: sharedConfig });
+    expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
+  },
+);
+
+it("keeps a shared agent unfinished with a retryable message when saving its settings fails", async () => {
   const h = await fixture("account-a", community());
-  h.request.mockResolvedValueOnce(response(registration));
-  await h.remote.provision({ ...provision, config: sharedConfig });
-  const key = h.bodies()[0]?.idempotency_key;
-  h.request.mockResolvedValueOnce(response({ status: 3 }));
-  await expect(h.remote.activateShared?.(sharedActivation)).rejects.toThrow(
-    "no longer exists",
+  const activate = h.remote.activateShared;
+  if (!activate) throw new Error("Missing shared activation");
+  h.request
+    .mockResolvedValueOnce(activeShared)
+    .mockResolvedValueOnce({ status: 403, headers: {}, body: "{}" });
+  await expect(activate(sharedActivation)).rejects.toThrow(
+    "settings weren't saved. Try again.",
   );
-  h.request.mockResolvedValueOnce(response(registration));
-  await h.remote.provision({ ...provision, config: sharedConfig });
-  expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
+  // The retry attests the active agent again and saves them.
+  h.request
+    .mockResolvedValueOnce(activeShared)
+    .mockImplementation(providerHolding(pubkey));
+  await activate(sharedActivation);
+  expect(h.request.mock.calls.at(-1)?.[0].url).toMatch(/\/update-agent$/);
+});
+
+it("asks its provider whether an agent is shared, and finishes one it holds as shared when the personal attest is refused", async () => {
+  const h = await fixture("account-a", community());
+  const listed = (shared: boolean) =>
+    response({
+      status: 1,
+      agents: [
+        {
+          agent_id: "provider-id",
+          agent_pubkey: pubkey,
+          agent_name: "Helper",
+          status: 1,
+          ...(shared ? { shared: true } : {}),
+        },
+      ],
+    });
+  h.request.mockResolvedValueOnce(listed(true));
+  await expect(
+    h.remote.shared?.({
+      pubkey,
+      community: provision.community,
+      signal: provision.signal,
+    }),
+  ).resolves.toBe(true);
+  h.request.mockResolvedValueOnce(response({ status: 1, agents: [] }));
+  await expect(
+    h.remote.shared?.({
+      pubkey,
+      community: provision.community,
+      signal: provision.signal,
+    }),
+  ).resolves.toBeUndefined();
+  // Without that answer, the personal attest is refused for a shared agent.
+  h.request
+    .mockResolvedValueOnce({ status: 400, headers: {}, body: "{}" })
+    .mockResolvedValueOnce(listed(true))
+    .mockResolvedValueOnce(activeShared)
+    .mockImplementation(providerHolding(pubkey));
+  await h.remote.activate({ ...sharedActivation, auth: proof });
+  expect(
+    h.request.mock.calls.map(([input]) => input.url.split("/").at(-1)),
+  ).toEqual([
+    "list-agents",
+    "list-agents",
+    "attest-agent",
+    "list-agents",
+    "attest-agent",
+    "update-agent",
+  ]);
 });
 
 it("registers nothing as shared where the relay offers no shared agents", async () => {

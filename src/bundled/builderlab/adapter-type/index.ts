@@ -141,6 +141,39 @@ export function builderlabType(
       );
     return current.session.workflowAuthority;
   }
+  /** Has Beekeeper attest a shared agent, then saves its settings. Its
+   * registration stays until Beekeeper has ended the setup: a retry before
+   * then recovers the same agent. */
+  async function finishShared(
+    pubkey: string,
+    community: string,
+    draft: CreationConfig | undefined,
+    saved: Identity | undefined,
+    signal: AbortSignal,
+  ) {
+    try {
+      await client.activateShared(pubkey, sharingRelay(community), signal);
+    } catch (error) {
+      if (
+        saved?.registration &&
+        error instanceof SharedAttestationError &&
+        error.terminal
+      )
+        clearRegistration(saved.registration);
+      throw error;
+    }
+    if (saved?.registration) clearRegistration(saved.registration);
+    if (!draft) return;
+    try {
+      await client.configure(pubkey, draft, signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // The agent is active: it stays unfinished here, to save these again.
+      throw new Error(
+        "The shared agent is ready, but its settings weren't saved. Try again.",
+      );
+    }
+  }
   async function validateCreation(config: unknown, signal: AbortSignal) {
     await session.ensureSignedIn(signal);
     const catalog = await client.modelCatalog(signal);
@@ -212,6 +245,20 @@ export function builderlabType(
             ...(agent.shared ? { shared: true as const } : {}),
           };
         }),
+      shared: ({ pubkey, signal }) =>
+        pinned(signal, async (signal) => {
+          try {
+            await session.ensureSignedIn(signal);
+            const row = (await client.list(signal)).find(
+              (agent) => agent.pubkey === pubkey,
+            );
+            return row ? row.shared === true : undefined;
+          } catch (error) {
+            // Setup then goes by what it saved, and a refusal below says more.
+            if (signal.aborted) throw error;
+            return undefined;
+          }
+        }),
       activate: ({ pubkey, auth, community, config, signal }) =>
         pinned(signal, async (signal) => {
           await session.ensureSignedIn(signal);
@@ -224,7 +271,23 @@ export function builderlabType(
           // Until here, a failed setup write must still replay the original
           // provision.
           if (saved?.registration) clearRegistration(saved.registration);
-          await client.activate(pubkey, auth, community, signal);
+          try {
+            await client.activate(pubkey, auth, community, signal);
+          } catch (error) {
+            // Beekeeper refuses an owner's authorization for a shared agent.
+            // If it holds this one as shared, finish it that way.
+            const refused =
+              error instanceof Error &&
+              "status" in error &&
+              error.status === 400;
+            const row = refused
+              ? (await client.list(signal).catch(() => [])).find(
+                  (agent) => agent.pubkey === pubkey,
+                )
+              : undefined;
+            if (!row?.shared) throw error;
+            return finishShared(pubkey, community, draft, saved, signal);
+          }
           if (draft) await client.configure(pubkey, draft, signal);
         }),
       activateShared: ({ pubkey, community, config, signal }) =>
@@ -235,25 +298,7 @@ export function builderlabType(
             config === undefined
               ? undefined
               : await validateCreation(config, signal);
-          // Its registration stays until Beekeeper has ended the setup: a
-          // retry before then recovers the same agent.
-          try {
-            await client.activateShared(
-              pubkey,
-              sharingRelay(community),
-              signal,
-            );
-          } catch (error) {
-            if (
-              saved?.registration &&
-              error instanceof SharedAttestationError &&
-              error.terminal
-            )
-              clearRegistration(saved.registration);
-            throw error;
-          }
-          if (saved?.registration) clearRegistration(saved.registration);
-          if (draft) await client.configure(pubkey, draft, signal);
+          return finishShared(pubkey, community, draft, saved, signal);
         }),
       profile: ({ signal, ...profile }) =>
         pinned(signal, async (signal) => {

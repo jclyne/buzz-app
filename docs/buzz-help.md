@@ -502,6 +502,8 @@ if that desktop app is up and running.
   agent, which comes with two groups, one for its admins and one for the people
   who can use it; you own both. The choice can't be changed later, and
   **Only you** is the default. Builderlab lists shared agents as **Shared**.
+  Add a shared agent to a channel from the channel's **Members** so people can
+  mention it there.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.
