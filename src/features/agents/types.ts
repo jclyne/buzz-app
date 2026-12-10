@@ -1381,6 +1381,9 @@ export type RemoteAgentType = Readonly<{
       signal: AbortSignal;
     }>,
   ): Promise<void>;
+  /** Whether creating with `config` asks for a shared agent. A new creation
+   * resumes only an unfinished setup of the same kind. */
+  asksShared?(config: unknown): boolean;
   /** Activates an agent `provision` made `shared`, which its owner signs
    * nothing for. Without it, a provider cannot make shared agents. */
   activateShared?(

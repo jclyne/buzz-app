@@ -228,6 +228,8 @@ export function builderlabType(
       },
     ],
     remote: {
+      asksShared: (config) =>
+        (config as CreationConfig | undefined)?.shared === true,
       provision: ({ name, picture, community, config, signal }) =>
         pinned(signal, async (signal) => {
           const { shared } = await validateCreation(config, signal);
