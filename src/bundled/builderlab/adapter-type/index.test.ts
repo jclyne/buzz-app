@@ -1,5 +1,5 @@
 import { createTestSession } from "../test-helpers";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Host,
   HostRequest,
@@ -755,6 +755,46 @@ it("tells core when the sign-in behind its answers changes", async () => {
   stop?.();
   await h.session.signIn();
   expect(changed).toHaveBeenCalledOnce();
+});
+
+describe("a slow read of who can delete", () => {
+  afterEach(() => vi.useRealTimers());
+  const held = () => {
+    let release = (_response: HostResponse) => {};
+    const pending = new Promise<HostResponse>((resolve) => {
+      release = resolve;
+    });
+    return { pending, release: (value: HostResponse) => release(value) };
+  };
+
+  it("is shared with a card that asks after the read has outlasted its reuse time", async () => {
+    const h = await fixture();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const slow = held();
+    h.request.mockReturnValueOnce(slow.pending);
+    const early = asked(h, pubkey);
+    await vi.advanceTimersByTimeAsync(4_000);
+    const late = asked(h, pubkey);
+    slow.release(agentList({ agent_pubkey: pubkey, can_delete: false }));
+    await expect(Promise.all([early, late])).resolves.toEqual([false, false]);
+    expect(h.request).toHaveBeenCalledOnce();
+  });
+
+  it("leaves Delete offered when the read never answers", async () => {
+    const h = await fixture();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    h.request.mockReturnValueOnce(held().pending);
+    const answer = asked(h, pubkey);
+    await vi.advanceTimersByTimeAsync(7_999);
+    let settled = false;
+    void answer?.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(answer).resolves.toBeUndefined();
+  });
 });
 
 it("offers no attention session once the account loses remote agents in the same sign-in", async () => {

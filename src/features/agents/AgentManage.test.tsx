@@ -294,3 +294,38 @@ it("offers Delete at once where nothing is asked of the provider", () => {
   );
   expect(screen.getByRole("button", { name: "Delete agent" })).toBeEnabled();
 });
+
+it.each([
+  ["while the new account's check is pending", undefined],
+  ["after the new account is denied", false],
+])(
+  "won't delete from a confirmation opened for another account, %s",
+  async (_case, answer) => {
+    const user = userEvent.setup();
+    const h = asking();
+    const remove = vi.fn(async () => {});
+    render(
+      <AgentDelete
+        agents={{ ...h.agents, remove } as unknown as Agents}
+        agent={hosted}
+        onRemoved={() => {}}
+      />,
+    );
+    h.answer(true);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Delete agent" }),
+      ).toBeEnabled(),
+    );
+    await user.click(screen.getByRole("button", { name: "Delete agent" }));
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    act(() => h.changeAccount());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    if (answer !== undefined) {
+      await waitFor(() => expect(h.ask).toHaveBeenCalledTimes(2));
+      h.answer(answer);
+    }
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+  },
+);

@@ -102,6 +102,8 @@ export function AgentDelete({
     (membership) => membership.deleting && !membership.connected,
   );
   const remove = async () => {
+    // Only for the account the provider has just allowed.
+    if (deletion !== "allowed") return;
     setRemoving(true);
     setError("");
     setForgot(false);
@@ -146,6 +148,11 @@ export function AgentDelete({
   const open = () => {
     if (deletion === "allowed") setConfirming(true);
   };
+  // An account change or a refusal ends a confirmation already open, unless
+  // its Delete has started.
+  useEffect(() => {
+    if (deletion !== "allowed" && !busy) setConfirming(false);
+  }, [deletion, busy]);
   if (!trigger && deletion === "denied") return null;
   return (
     <>
@@ -193,7 +200,7 @@ export function AgentDelete({
             <Button
               variant="destructive"
               loading={removing}
-              disabled={dropping}
+              disabled={dropping || deletion !== "allowed"}
               onClick={() => void remove()}
             >
               Delete

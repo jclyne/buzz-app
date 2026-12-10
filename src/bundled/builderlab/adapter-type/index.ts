@@ -24,7 +24,16 @@ import {
 } from "../session";
 
 const PREFIX = "buzz.builderlab.adapter-identity.v1:";
-const DELETION_READ_MS = 5_000;
+const DELETION_READ_MS = 3_000;
+const DELETION_WAIT_MS = 8_000;
+
+/** `work`'s result, or undefined once `ms` has passed without one. */
+function withinTime<T>(work: Promise<T>, ms: number) {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
 
 /** `read`'s result, or the rejection of `signal` first. */
 function abortable<T>(read: Promise<T>, signal: AbortSignal) {
@@ -202,12 +211,15 @@ export function builderlabType(
     }
   }
   /** Which agents their owner can delete, for every card at once: one read
-   * without instructions for each sign-in, reused for a few seconds. It
-   * belongs to no card, so a card going away doesn't cancel it. */
+   * without instructions for each sign-in. A read still under way is shared
+   * by whoever asks, however long it takes; one that finished is reused for a
+   * few seconds. It belongs to no card, so a card going away doesn't cancel
+   * it, and only another sign-in does. */
   let deletionRead:
     | {
         credential: Credential;
-        at: number;
+        /** When it settled; undefined while it is under way. */
+        settled?: number;
         read: Promise<ReadonlyMap<string, boolean>>;
         stop(): void;
       }
@@ -216,7 +228,8 @@ export function builderlabType(
     const held = deletionRead;
     if (
       held?.credential === credential &&
-      Date.now() - held.at < DELETION_READ_MS
+      (held.settled === undefined ||
+        Date.now() - held.settled < DELETION_READ_MS)
     )
       return held.read;
     held?.stop();
@@ -229,15 +242,19 @@ export function builderlabType(
       );
     const next = {
       credential,
-      at: Date.now(),
       read,
       stop: () => controller.abort(),
-    };
+    } as NonNullable<typeof deletionRead>;
     deletionRead = next;
-    // A failed read is asked again, not remembered.
-    read.catch(() => {
-      if (deletionRead === next) deletionRead = undefined;
-    });
+    read.then(
+      () => {
+        next.settled = Date.now();
+      },
+      () => {
+        // A failed read is asked again, not remembered.
+        if (deletionRead === next) deletionRead = undefined;
+      },
+    );
     return read;
   }
   async function validateCreation(config: unknown, signal: AbortSignal) {
@@ -342,7 +359,13 @@ export function builderlabType(
         const credential = signedIn();
         // With no sign-in, Delete is left as it was; the server decides.
         if (!credential) return undefined;
-        const found = await abortable(deletions(credential), signal);
+        // A read that hangs must not hold Delete back for good: the server
+        // refuses what isn't allowed, so no answer in time leaves it offered.
+        const found = await withinTime(
+          abortable(deletions(credential), signal),
+          DELETION_WAIT_MS,
+        );
+        if (!found) return undefined;
         // Another account's answer is no answer here.
         if (signedIn() !== credential)
           throw new DOMException("Builderlab session changed.", "AbortError");
