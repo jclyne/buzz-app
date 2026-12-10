@@ -5980,7 +5980,8 @@ export class AgentsService extends Service implements Agents {
           return true;
         }
       },
-      watch: (listener) => remote.canDeleteChanges?.(listener) ?? (() => {}),
+      watch: (listener) =>
+        remote.canDeleteChanges?.(agent.pubkey, listener) ?? (() => {}),
     };
   }
   /** A hosted agent shown now, finished or not, and its provider when its

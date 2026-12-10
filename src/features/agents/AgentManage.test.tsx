@@ -172,7 +172,7 @@ it.each(["delete", "remove"] as const)(
 /** An agents service whose provider answers when the test says so. */
 function asking() {
   let answer = (_allowed: boolean) => {};
-  let changed = () => {};
+  let changed = (_allowed?: boolean) => {};
   const ask = vi.fn(
     (_signal: AbortSignal) =>
       new Promise<boolean>((resolve) => {
@@ -183,7 +183,7 @@ function asking() {
     memberships: () => [],
     deletion: () => ({
       ask,
-      watch: (listener: () => void) => {
+      watch: (listener: (allowed: boolean | undefined) => void) => {
         changed = listener;
         return () => {};
       },
@@ -193,7 +193,9 @@ function asking() {
     agents,
     ask,
     answer: (allowed: boolean) => answer(allowed),
-    changeAccount: () => changed(),
+    changeAccount: () => changed(undefined),
+    /** A read settled with a new answer for this agent. */
+    settled: (allowed: boolean) => changed(allowed),
   };
 }
 const hosted = { ...agent, place: "hosted" } satisfies Agent;
@@ -329,3 +331,25 @@ it.each([
     expect(remove).not.toHaveBeenCalled();
   },
 );
+
+it("applies a new answer as it is, closing an open confirmation on no without asking again", async () => {
+  const user = userEvent.setup();
+  const h = asking();
+  const remove = vi.fn(async () => {});
+  render(
+    <AgentDelete
+      agents={{ ...h.agents, remove } as unknown as Agents}
+      agent={hosted}
+      onRemoved={() => {}}
+    />,
+  );
+  h.answer(true);
+  await user.click(await screen.findByRole("button", { name: "Delete agent" }));
+  expect(await screen.findByRole("dialog")).toBeVisible();
+  act(() => h.settled(false));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Delete agent" })).toBeNull();
+  // Not pending, and nothing asked again.
+  expect(h.ask).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
+});

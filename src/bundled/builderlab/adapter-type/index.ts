@@ -222,14 +222,48 @@ export function builderlabType(
         credential: Credential;
         /** When it settled; undefined while it is under way. */
         settled?: number;
-        /** Some ask gave up waiting and took the offered-Delete fallback. */
-        timedOut?: true;
         read: Promise<ReadonlyMap<string, boolean>>;
         stop(): void;
       }
     | undefined;
-  /** Mounted cards to tell that the answers may have changed. */
-  const deletionListeners = new Set<() => void>();
+  /** The latest settled answer for each agent, under one sign-in. Every read
+   * that settles fills it, whoever started it, and every control shows its
+   * agent's entry, so what a control shows never depends on which read it
+   * waited for. */
+  const deletionAnswers = {
+    credential: undefined as Credential | undefined,
+    byKey: new Map<string, boolean>(),
+  };
+  const deletionWatchers = new Map<
+    string,
+    Set<(allowed: boolean | undefined) => void>
+  >();
+  /** Forgets every answer unless they are the sign-in's own. */
+  function ownAnswers(credential: Credential | undefined) {
+    if (deletionAnswers.credential !== credential) {
+      deletionAnswers.credential = credential;
+      deletionAnswers.byKey.clear();
+    }
+  }
+  /** Takes a settled read's answers, telling only the controls of agents
+   * whose answer is new or changed. */
+  function settleDeletions(
+    credential: Credential,
+    found: ReadonlyMap<string, boolean>,
+  ) {
+    // An account that has gone has no say.
+    if (signedIn() !== credential) return;
+    ownAnswers(credential);
+    const changed: [string, boolean][] = [];
+    for (const [key, allowed] of found)
+      if (deletionAnswers.byKey.get(key) !== allowed) {
+        deletionAnswers.byKey.set(key, allowed);
+        changed.push([key, allowed]);
+      }
+    for (const [key, allowed] of changed)
+      for (const listener of [...(deletionWatchers.get(key) ?? [])])
+        listener(allowed);
+  }
   function deletions(credential: Credential) {
     const held = deletionRead;
     if (
@@ -261,9 +295,7 @@ export function builderlabType(
       (found) => {
         clearTimeout(cap);
         next.settled = Date.now();
-        // Cards that gave up waiting offered Delete: tell them what came.
-        if (next.timedOut && [...found.values()].includes(false))
-          for (const listener of [...deletionListeners]) listener();
+        settleDeletions(credential, found);
       },
       () => {
         clearTimeout(cap);
@@ -389,27 +421,31 @@ export function builderlabType(
           if (signal.aborted || signedIn() !== credential) throw error;
           return undefined;
         }
-        if (!found) {
-          if (deletionRead?.credential === credential)
-            deletionRead.timedOut = true;
-          return undefined;
-        }
+        // Until a read settles, the control shows the offered fallback.
+        if (!found) return undefined;
         // Another account's answer is no answer here.
         if (signedIn() !== credential)
           throw new DOMException("Builderlab session changed.", "AbortError");
         return found.get(pubkey);
       },
-      canDeleteChanges: (listener) => {
+      canDeleteChanges: (pubkey, listener) => {
         let last = signedIn();
-        deletionListeners.add(listener);
+        const watchers =
+          deletionWatchers.get(pubkey) ??
+          new Set<(allowed: boolean | undefined) => void>();
+        deletionWatchers.set(pubkey, watchers);
+        watchers.add(listener);
         const stop = session.subscribe(() => {
           const now = signedIn();
           if (now === last) return;
           last = now;
-          listener();
+          ownAnswers(now);
+          listener(undefined);
         });
         return () => {
-          deletionListeners.delete(listener);
+          watchers.delete(listener);
+          if (!watchers.size && deletionWatchers.get(pubkey) === watchers)
+            deletionWatchers.delete(pubkey);
           stop();
         };
       },

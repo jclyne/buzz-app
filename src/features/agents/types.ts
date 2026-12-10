@@ -1460,9 +1460,14 @@ export type RemoteAgentType = Readonly<{
   canDelete?(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
   ): Promise<boolean | undefined>;
-  /** Calls `listener` when the answers of `canDelete` may have changed, as
-   * when the owner signs in or switches account. Returns how to stop. */
-  canDeleteChanges?(listener: () => void): () => void;
+  /** Calls `listener` with what the provider now says of the agent `pubkey`
+   * whenever a read of it settles with a different answer than before, and
+   * with undefined when the owner signs in or switches account, which
+   * forgets every answer: ask again. Returns how to stop. */
+  canDeleteChanges?(
+    pubkey: string,
+    listener: (allowed: boolean | undefined) => void,
+  ): () => void;
   /** Stops it and deletes its key. An agent already gone counts as removed. */
   remove(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
@@ -1499,7 +1504,9 @@ export type RegisteredAgentType = Contribution<HostedAgentType>;
 /** A hosted provider's say on whether its owner can delete an agent. */
 export type DeletionCheck = Readonly<{
   ask(signal: AbortSignal): Promise<boolean>;
-  watch(listener: () => void): () => void;
+  /** `listener` gets the agent's new answer, or undefined once the account
+   * changed and `ask` must be called again. */
+  watch(listener: (allowed: boolean | undefined) => void): () => void;
 }>;
 export type RetypePreview = Readonly<{
   /** Destination settings after applying the target type's migration policy. */

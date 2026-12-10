@@ -749,9 +749,10 @@ it("drops an answer read for an account that is no longer signed in", async () =
 it("tells core when the sign-in behind its answers changes", async () => {
   const h = await fixture();
   const changed = vi.fn();
-  const stop = h.remote.canDeleteChanges?.(changed);
+  const stop = h.remote.canDeleteChanges?.(pubkey, changed);
   h.session.signOut();
-  expect(changed).toHaveBeenCalledOnce();
+  // Every answer is forgotten: ask again.
+  expect(changed).toHaveBeenCalledExactlyOnceWith(undefined);
   stop?.();
   await h.session.signIn();
   expect(changed).toHaveBeenCalledOnce();
