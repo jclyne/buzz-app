@@ -17,9 +17,26 @@ import {
   type RegistrationIntent,
 } from "../agents/registration";
 import { SharedAttestationError } from "../agents/shared-attestation";
-import { sessionTarget, type BuilderlabSession } from "../session";
+import {
+  sessionTarget,
+  type BuilderlabSession,
+  type Credential,
+} from "../session";
 
 const PREFIX = "buzz.builderlab.adapter-identity.v1:";
+const DELETION_READ_MS = 5_000;
+
+/** `read`'s result, or the rejection of `signal` first. */
+function abortable<T>(read: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    read
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 type Identity = {
   target: string;
   subject: string;
@@ -174,6 +191,55 @@ export function builderlabType(
       );
     }
   }
+  /** The sign-in's credential, or undefined without one. */
+  function signedIn() {
+    try {
+      return session.snapshot().status === "signed-in"
+        ? session.credential()
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  /** Which agents their owner can delete, for every card at once: one read
+   * without instructions for each sign-in, reused for a few seconds. It
+   * belongs to no card, so a card going away doesn't cancel it. */
+  let deletionRead:
+    | {
+        credential: Credential;
+        at: number;
+        read: Promise<ReadonlyMap<string, boolean>>;
+        stop(): void;
+      }
+    | undefined;
+  function deletions(credential: Credential) {
+    const held = deletionRead;
+    if (
+      held?.credential === credential &&
+      Date.now() - held.at < DELETION_READ_MS
+    )
+      return held.read;
+    held?.stop();
+    const controller = new AbortController();
+    const read = client
+      .list(controller.signal, { instructions: false })
+      .then(
+        (rows) =>
+          new Map(rows.map((row) => [row.pubkey, row.canDelete !== false])),
+      );
+    const next = {
+      credential,
+      at: Date.now(),
+      read,
+      stop: () => controller.abort(),
+    };
+    deletionRead = next;
+    // A failed read is asked again, not remembered.
+    read.catch(() => {
+      if (deletionRead === next) deletionRead = undefined;
+    });
+    return read;
+  }
   async function validateCreation(config: unknown, signal: AbortSignal) {
     await session.ensureSignedIn(signal);
     const catalog = await client.modelCatalog(signal);
@@ -272,15 +338,25 @@ export function builderlabType(
               : await validateCreation(config, signal);
           return finishShared(pubkey, community, draft, saved, signal);
         }),
-      canDelete: ({ pubkey, signal }) =>
-        pinned(signal, async (signal) => {
-          // Not an interactive sign-in: with none, Delete is left as it was.
-          if (session.snapshot().status !== "signed-in") return undefined;
-          const row = (await client.list(signal)).find(
-            (agent) => agent.pubkey === pubkey,
-          );
-          return row ? row.canDelete !== false : undefined;
-        }),
+      canDelete: async ({ pubkey, signal }) => {
+        const credential = signedIn();
+        // With no sign-in, Delete is left as it was; the server decides.
+        if (!credential) return undefined;
+        const found = await abortable(deletions(credential), signal);
+        // Another account's answer is no answer here.
+        if (signedIn() !== credential)
+          throw new DOMException("Builderlab session changed.", "AbortError");
+        return found.get(pubkey);
+      },
+      canDeleteChanges: (listener) => {
+        let last = signedIn();
+        return session.subscribe(() => {
+          const now = signedIn();
+          if (now === last) return;
+          last = now;
+          listener();
+        });
+      },
       profile: ({ signal, ...profile }) =>
         pinned(signal, async (signal) => {
           await session.ensureSignedIn(signal);

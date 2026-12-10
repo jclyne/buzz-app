@@ -350,6 +350,7 @@ import type {
   AgentCreationRequest,
   AgentInstructions,
   AgentReadout,
+  DeletionCheck,
   Agents,
   AgentsSnapshot,
   AgentType,
@@ -5955,23 +5956,35 @@ export class AgentsService extends Service implements Agents {
       ? { agent, provider, binding }
       : undefined;
   }
+  deletion(key: AgentKey): DeletionCheck | undefined {
+    const agent = this.find(key);
+    if (agent?.place !== "hosted") return undefined;
+    const remote = this.types().find(
+      (entry) => entry.key === agent.type,
+    )?.remote;
+    const canDelete = remote?.canDelete;
+    if (!remote || !canDelete) return undefined;
+    return {
+      ask: async (signal) => {
+        try {
+          const answer = await canDelete.call(remote, {
+            pubkey: agent.pubkey,
+            community: agent.relay,
+            signal,
+          });
+          return answer !== false;
+        } catch (error) {
+          // A stale answer is dropped, not turned into "can delete".
+          if (error instanceof Error && error.name === "AbortError")
+            throw error;
+          return true;
+        }
+      },
+      watch: (listener) => remote.canDeleteChanges?.(listener) ?? (() => {}),
+    };
+  }
   /** A hosted agent shown now, finished or not, and its provider when its
    * type is installed: an unfinished setup's may not be. */
-  async canDelete(key: AgentKey, signal: AbortSignal) {
-    const agent = this.find(key);
-    if (agent?.place !== "hosted") return true;
-    try {
-      const { remote } = this.hostedListing(agent.pubkey);
-      const answer = await remote?.canDelete?.({
-        pubkey: agent.pubkey,
-        community: agent.relay,
-        signal,
-      });
-      return answer !== false;
-    } catch {
-      return true;
-    }
-  }
   private hostedListing(pubkey: string) {
     const agent = this.state.agents.find(
       (entry) => entry.pubkey === pubkey && entry.place === "hosted",

@@ -1460,6 +1460,9 @@ export type RemoteAgentType = Readonly<{
   canDelete?(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
   ): Promise<boolean | undefined>;
+  /** Calls `listener` when the answers of `canDelete` may have changed, as
+   * when the owner signs in or switches account. Returns how to stop. */
+  canDeleteChanges?(listener: () => void): () => void;
   /** Stops it and deletes its key. An agent already gone counts as removed. */
   remove(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
@@ -1493,6 +1496,11 @@ export type HostedInstructions = Readonly<{
   set(instructions: string, base: string, signal?: AbortSignal): Promise<void>;
 }>;
 export type RegisteredAgentType = Contribution<HostedAgentType>;
+/** A hosted provider's say on whether its owner can delete an agent. */
+export type DeletionCheck = Readonly<{
+  ask(signal: AbortSignal): Promise<boolean>;
+  watch(listener: () => void): () => void;
+}>;
 export type RetypePreview = Readonly<{
   /** Destination settings after applying the target type's migration policy. */
   config: unknown;
@@ -2140,9 +2148,12 @@ export type Agents = {
    * community it is in this way, one at a time; one whose community cannot
    * be reached stays, and the rejection names it. */
   remove(agent: AgentKey): Promise<void>;
-  /** Whether Delete is offered for the agent: false only when its hosted
-   * provider says its owner can't delete it. Any doubt answers true. */
-  canDelete?(agent: AgentKey, signal: AbortSignal): Promise<boolean>;
+  /** How to ask whether Delete is offered for a hosted agent whose provider
+   * can say; undefined for any other. Until `ask` answers, Delete waits. It
+   * answers false only when the provider says its owner can't delete the
+   * agent, and true for any doubt. A change to the account the provider
+   * answers for rejects `ask` with an AbortError and calls `watch`ers. */
+  deletion?(agent: AgentKey): DeletionCheck | undefined;
   /** The communities the owner's agent `pubkey` is in on this device, as
    * Delete leaves them: each one's origin, whether it is connected, and
    * whether a Delete or Remove there started and hasn't finished. */

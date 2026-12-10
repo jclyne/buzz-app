@@ -662,6 +662,23 @@ it("keeps a shared agent unfinished with a retryable message when saving its set
   expect(h.request.mock.calls.at(-1)?.[0].url).toMatch(/\/update-agent$/);
 });
 
+const agentList = (...rows: Record<string, unknown>[]) =>
+  response({
+    status: 1,
+    agents: rows.map((row, index) => ({
+      agent_id: `id-${index}`,
+      agent_name: `Helper ${index}`,
+      status: 2,
+      ...row,
+    })),
+  });
+const asked = (h: Awaited<ReturnType<typeof fixture>>, key: string) =>
+  h.remote.canDelete?.({
+    pubkey: key,
+    community: provision.community,
+    signal: new AbortController().signal,
+  });
+
 it.each([
   [{ can_delete: false }, false],
   [{ can_delete: true }, true],
@@ -671,28 +688,74 @@ it.each([
   async (field, expected) => {
     const h = await fixture();
     h.request.mockResolvedValueOnce(
-      response({
-        status: 1,
-        agents: [
-          {
-            agent_id: "provider-id",
-            agent_pubkey: pubkey,
-            agent_name: "Helper",
-            status: 2,
-            ...field,
-          },
-        ],
-      }),
+      agentList({ agent_pubkey: pubkey, ...field }),
     );
-    await expect(
-      h.remote.canDelete?.({
-        pubkey,
-        community: provision.community,
-        signal: provision.signal,
-      }),
-    ).resolves.toBe(expected);
+    await expect(asked(h, pubkey)).resolves.toBe(expected);
   },
 );
+
+it("answers every card from one read without instructions, and asks again for a new sign-in", async () => {
+  const h = await fixture();
+  const others = ["cd", "ef", "12"].map((byte) => byte.repeat(32));
+  h.request.mockResolvedValue(
+    agentList(
+      { agent_pubkey: pubkey },
+      ...others.map((agent_pubkey) => ({ agent_pubkey, can_delete: false })),
+    ),
+  );
+  await expect(
+    Promise.all([pubkey, ...others].map((key) => asked(h, key))),
+  ).resolves.toEqual([true, false, false, false]);
+  expect(h.bodies()).toEqual([{ include_instructions: false }]);
+  // A later card in the same moment still shares it.
+  await asked(h, pubkey);
+  expect(h.request).toHaveBeenCalledOnce();
+  // Signing in again is a new credential: it is read again.
+  h.session.signOut();
+  await h.session.signIn();
+  await expect(asked(h, others[0] ?? "")).resolves.toBe(false);
+  expect(h.request).toHaveBeenCalledTimes(2);
+});
+
+it("remembers no failed read, and says nothing without a sign-in", async () => {
+  const h = await fixture();
+  h.request.mockRejectedValueOnce(new Error("offline"));
+  await expect(asked(h, pubkey)).rejects.toThrow();
+  h.request.mockResolvedValueOnce(
+    agentList({ agent_pubkey: pubkey, can_delete: false }),
+  );
+  await expect(asked(h, pubkey)).resolves.toBe(false);
+  h.session.signOut();
+  await expect(asked(h, pubkey)).resolves.toBeUndefined();
+});
+
+it("drops an answer read for an account that is no longer signed in", async () => {
+  const h = await fixture();
+  let release = (_response: HostResponse) => {};
+  h.request.mockReturnValueOnce(
+    new Promise<HostResponse>((resolve) => {
+      release = resolve;
+    }),
+  );
+  const settled = expect(asked(h, pubkey)).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  h.session.signOut();
+  await h.session.signIn();
+  release(agentList({ agent_pubkey: pubkey, can_delete: false }));
+  await settled;
+});
+
+it("tells core when the sign-in behind its answers changes", async () => {
+  const h = await fixture();
+  const changed = vi.fn();
+  const stop = h.remote.canDeleteChanges?.(changed);
+  h.session.signOut();
+  expect(changed).toHaveBeenCalledOnce();
+  stop?.();
+  await h.session.signIn();
+  expect(changed).toHaveBeenCalledOnce();
+});
 
 it("offers no attention session once the account loses remote agents in the same sign-in", async () => {
   const h = await fixture();

@@ -870,10 +870,15 @@ export function createAgentClient(
         ...(intent.picture ? { picture: intent.picture } : {}),
       };
     },
-    async list(signal: AbortSignal): Promise<readonly RemoteAgent[]> {
+    /** The account's agents. A read that only needs who can do what can leave
+     * out the instructions, which are most of the response. */
+    async list(
+      signal: AbortSignal,
+      options: Readonly<{ instructions?: boolean }> = {},
+    ): Promise<readonly RemoteAgent[]> {
       const result = await readRequest(
         "list-agents",
-        { include_instructions: true },
+        { include_instructions: options.instructions !== false },
         signal,
       );
       if (![1, "SUCCESS"].includes(resultStatus(result.status)))

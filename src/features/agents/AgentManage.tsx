@@ -21,23 +21,39 @@ export const inSeveral = (agents: Agents, agent: Agent) =>
     .memberships(agent.pubkey)
     .some((membership) => membership.key !== agent.key && !membership.deleting);
 
-/** Whether Delete is offered for the agent. Offered until its provider says
- * the owner can't delete it, so nothing changes where it can't say. */
-export function useCanDelete(agents: Agents, agent: Agent) {
-  const [denied, setDenied] = useState<string>();
+/** Whether Delete is offered: `allowed`, `pending` while the provider is
+ * still being asked, which holds Delete unavailable so a click can't start a
+ * Delete it would refuse, or `denied` when it says the owner can't. Where
+ * nothing is asked, as for a provider that can't say, it is `allowed`. */
+export type Deletion = "pending" | "allowed" | "denied";
+export function useDeletion(agents: Agents, agent: Agent): Deletion {
+  const asked = !!agents.deletion?.(agent.key);
+  const [epoch, setEpoch] = useState(0);
+  const [answer, setAnswer] = useState<{ key: string; allowed: boolean }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: epoch asks again after the account changed.
   useEffect(() => {
-    if (agent.place !== "hosted" || !agents.canDelete) return;
+    const check = agents.deletion?.(agent.key);
+    if (!check) return;
     const controller = new AbortController();
-    void agents.canDelete(agent.key, controller.signal).then(
+    // Another account answers for itself: wait for it.
+    const stop = check.watch(() => {
+      setAnswer(undefined);
+      setEpoch((count) => count + 1);
+    });
+    void check.ask(controller.signal).then(
       (allowed) => {
-        if (!controller.signal.aborted)
-          setDenied(allowed === false ? agent.key : undefined);
+        if (!controller.signal.aborted) setAnswer({ key: agent.key, allowed });
       },
       () => {},
     );
-    return () => controller.abort();
-  }, [agents, agent.key, agent.place]);
-  return denied !== agent.key;
+    return () => {
+      controller.abort();
+      stop();
+    };
+  }, [agents, agent.key, asked, epoch]);
+  if (!asked) return "allowed";
+  if (answer?.key !== agent.key) return "pending";
+  return answer.allowed ? "allowed" : "denied";
 }
 
 /** One field list for every surface explaining shared settings. */
@@ -63,7 +79,9 @@ export function AgentDelete({
   agents: Agents;
   agent: Agent;
   onRemoved(): void;
-  trigger?: (open: () => void) => ReactNode;
+  /** Draws Delete's trigger. `deletion` says whether it may be used: a
+   * `pending` or `denied` one must not open. */
+  trigger?: (open: () => void, deletion: Deletion) => ReactNode;
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
@@ -73,7 +91,7 @@ export function AgentDelete({
   const busy = removing || dropping;
   const [error, setError] = useState("");
   const alert = error || agent.strandedError;
-  const allowed = useCanDelete(agents, agent);
+  const deletion = useDeletion(agents, agent);
   // Forgot where it couldn't reach, so Delete is what is left to press.
   const [forgot, setForgot] = useState(false);
   const memberships =
@@ -125,16 +143,20 @@ export function AgentDelete({
       setRemoving(false);
     }
   };
-  if (!allowed) return null;
+  const open = () => {
+    if (deletion === "allowed") setConfirming(true);
+  };
+  if (!trigger && deletion === "denied") return null;
   return (
     <>
       {trigger ? (
-        trigger(() => setConfirming(true))
+        trigger(open, deletion)
       ) : (
         <Button
           size="compact"
           variant="ghost"
-          onClick={() => setConfirming(true)}
+          disabled={deletion === "pending"}
+          onClick={open}
         >
           <TrashIcon size={14} aria-hidden="true" /> Delete agent
         </Button>

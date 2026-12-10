@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -168,35 +169,128 @@ it.each(["delete", "remove"] as const)(
   },
 );
 
-it.each([
-  ["false", async () => false, false],
-  ["true", async () => true, true],
-  ["unknown", async () => undefined as unknown as boolean, true],
-  ["unavailable", undefined, true],
-])(
-  "offers Delete for a hosted agent whose provider says %s",
-  async (_case, canDelete, offered) => {
-    const asked = vi.fn(canDelete);
-    render(
-      <AgentDelete
-        agents={
-          {
-            memberships: () => [],
-            ...(canDelete ? { canDelete: asked } : {}),
-          } as unknown as Agents
-        }
-        agent={{ ...agent, place: "hosted" }}
-        onRemoved={() => {}}
-      />,
-    );
-    if (canDelete)
-      await waitFor(() =>
-        expect(asked).toHaveBeenCalledWith(agent.key, expect.any(AbortSignal)),
-      );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Delete agent" }) !== null,
-      ).toBe(offered),
-    );
-  },
-);
+/** An agents service whose provider answers when the test says so. */
+function asking() {
+  let answer = (_allowed: boolean) => {};
+  let changed = () => {};
+  const ask = vi.fn(
+    (_signal: AbortSignal) =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const agents = {
+    memberships: () => [],
+    deletion: () => ({
+      ask,
+      watch: (listener: () => void) => {
+        changed = listener;
+        return () => {};
+      },
+    }),
+  } as unknown as Agents;
+  return {
+    agents,
+    ask,
+    answer: (allowed: boolean) => answer(allowed),
+    changeAccount: () => changed(),
+  };
+}
+const hosted = { ...agent, place: "hosted" } satisfies Agent;
+
+/** Delete beside an action that isn't Delete's, as on an agent card. */
+function Card({ agents }: { agents: Agents }) {
+  return (
+    <AgentDelete
+      agents={agents}
+      agent={hosted}
+      onRemoved={() => {}}
+      trigger={(open, deletion) => (
+        <>
+          <button type="button">Remove from this community</button>
+          {deletion !== "denied" && (
+            <button
+              type="button"
+              disabled={deletion === "pending"}
+              onClick={open}
+            >
+              Delete agent
+            </button>
+          )}
+        </>
+      )}
+    />
+  );
+}
+
+it("holds Delete unavailable until the provider answers, without disturbing the rest", async () => {
+  const user = userEvent.setup();
+  const h = asking();
+  render(<Card agents={h.agents} />);
+  const sibling = screen.getByRole("button", {
+    name: "Remove from this community",
+  });
+  const remove = screen.getByRole("button", { name: "Delete agent" });
+  expect(remove).toBeDisabled();
+  // A click while it is pending opens nothing.
+  await user.click(remove);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  sibling.focus();
+  h.answer(true);
+  await waitFor(() => expect(remove).toBeEnabled());
+  // The same controls: nothing remounted, focus stayed.
+  expect(screen.getByRole("button", { name: "Delete agent" })).toBe(remove);
+  expect(
+    screen.getByRole("button", { name: "Remove from this community" }),
+  ).toBe(sibling);
+  expect(sibling).toHaveFocus();
+  await user.click(remove);
+  expect(await screen.findByRole("dialog")).toBeVisible();
+});
+
+it("withdraws Delete when the provider says no, keeping the other actions", async () => {
+  const h = asking();
+  render(<Card agents={h.agents} />);
+  const sibling = screen.getByRole("button", {
+    name: "Remove from this community",
+  });
+  sibling.focus();
+  h.answer(false);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Delete agent" })).toBeNull(),
+  );
+  expect(sibling).toBeVisible();
+  expect(sibling).toHaveFocus();
+});
+
+it("holds Delete again for a new account, and drops the old account's answer", async () => {
+  const h = asking();
+  render(<Card agents={h.agents} />);
+  h.answer(true);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Delete agent" })).toBeEnabled(),
+  );
+  const firstSignal = h.ask.mock.calls[0]?.[0];
+  act(() => h.changeAccount());
+  expect(screen.getByRole("button", { name: "Delete agent" })).toBeDisabled();
+  expect(firstSignal?.aborted).toBe(true);
+  await waitFor(() => expect(h.ask).toHaveBeenCalledTimes(2));
+  h.answer(false);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Delete agent" })).toBeNull(),
+  );
+});
+
+it("offers Delete at once where nothing is asked of the provider", () => {
+  render(
+    <Card
+      agents={
+        {
+          memberships: () => [],
+          deletion: () => undefined,
+        } as unknown as Agents
+      }
+    />,
+  );
+  expect(screen.getByRole("button", { name: "Delete agent" })).toBeEnabled();
+});

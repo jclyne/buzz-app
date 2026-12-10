@@ -19770,18 +19770,29 @@ it.each([
     const canDelete = vi.fn(async (_: { pubkey: string }) => answer);
     plugin.agents.register({ ...type, remote: { ...remote, canDelete } });
     await service.create({ type: "example/cloud", name: "Sky" });
-    await expect(
-      service.canDelete(hostedKey, new AbortController().signal),
-    ).resolves.toBe(expected);
+    const check = service.deletion(hostedKey);
+    await expect(check?.ask(new AbortController().signal)).resolves.toBe(
+      expected,
+    );
     expect(canDelete).toHaveBeenCalledWith(
       expect.objectContaining({ pubkey: hostedKey }),
     );
     canDelete.mockRejectedValueOnce(new Error("offline"));
-    await expect(
-      service.canDelete(hostedKey, new AbortController().signal),
-    ).resolves.toBe(true);
+    await expect(check?.ask(new AbortController().signal)).resolves.toBe(true);
+    // A stale answer is dropped, not read as "can delete".
+    canDelete.mockRejectedValueOnce(new DOMException("changed", "AbortError"));
+    await expect(check?.ask(new AbortController().signal)).rejects.toThrow(
+      "changed",
+    );
   },
 );
+
+it("asks nothing of a provider that can't say whether an agent can be deleted", async () => {
+  const { service, plugin } = await setup();
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  expect(service.deletion(hostedKey)).toBeUndefined();
+});
 
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {
   const { service, plugin, session, authorize, native, storage } =
