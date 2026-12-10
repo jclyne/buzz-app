@@ -26,6 +26,8 @@ import {
 const PREFIX = "buzz.builderlab.adapter-identity.v1:";
 const DELETION_READ_MS = 3_000;
 const DELETION_WAIT_MS = 8_000;
+/** A read still unanswered by now is given up on. */
+const DELETION_CAP_MS = 30_000;
 
 /** `work`'s result, or undefined once `ms` has passed without one. */
 function withinTime<T>(work: Promise<T>, ms: number) {
@@ -220,10 +222,14 @@ export function builderlabType(
         credential: Credential;
         /** When it settled; undefined while it is under way. */
         settled?: number;
+        /** Some ask gave up waiting and took the offered-Delete fallback. */
+        timedOut?: true;
         read: Promise<ReadonlyMap<string, boolean>>;
         stop(): void;
       }
     | undefined;
+  /** Mounted cards to tell that the answers may have changed. */
+  const deletionListeners = new Set<() => void>();
   function deletions(credential: Credential) {
     const held = deletionRead;
     if (
@@ -246,11 +252,21 @@ export function builderlabType(
       stop: () => controller.abort(),
     } as NonNullable<typeof deletionRead>;
     deletionRead = next;
+    // A read that never settles is dropped, so the next ask starts another.
+    const cap = setTimeout(() => {
+      if (deletionRead === next) deletionRead = undefined;
+      controller.abort();
+    }, DELETION_CAP_MS);
     read.then(
-      () => {
+      (found) => {
+        clearTimeout(cap);
         next.settled = Date.now();
+        // Cards that gave up waiting offered Delete: tell them what came.
+        if (next.timedOut && [...found.values()].includes(false))
+          for (const listener of [...deletionListeners]) listener();
       },
       () => {
+        clearTimeout(cap);
         // A failed read is asked again, not remembered.
         if (deletionRead === next) deletionRead = undefined;
       },
@@ -361,11 +377,23 @@ export function builderlabType(
         if (!credential) return undefined;
         // A read that hangs must not hold Delete back for good: the server
         // refuses what isn't allowed, so no answer in time leaves it offered.
-        const found = await withinTime(
-          abortable(deletions(credential), signal),
-          DELETION_WAIT_MS,
-        );
-        if (!found) return undefined;
+        let found: ReadonlyMap<string, boolean> | undefined;
+        try {
+          found = await withinTime(
+            abortable(deletions(credential), signal),
+            DELETION_WAIT_MS,
+          );
+        } catch (error) {
+          // A read that failed or was capped says nothing; a card or sign-in
+          // that went away says so.
+          if (signal.aborted || signedIn() !== credential) throw error;
+          return undefined;
+        }
+        if (!found) {
+          if (deletionRead?.credential === credential)
+            deletionRead.timedOut = true;
+          return undefined;
+        }
         // Another account's answer is no answer here.
         if (signedIn() !== credential)
           throw new DOMException("Builderlab session changed.", "AbortError");
@@ -373,12 +401,17 @@ export function builderlabType(
       },
       canDeleteChanges: (listener) => {
         let last = signedIn();
-        return session.subscribe(() => {
+        deletionListeners.add(listener);
+        const stop = session.subscribe(() => {
           const now = signedIn();
           if (now === last) return;
           last = now;
           listener();
         });
+        return () => {
+          deletionListeners.delete(listener);
+          stop();
+        };
       },
       profile: ({ signal, ...profile }) =>
         pinned(signal, async (signal) => {

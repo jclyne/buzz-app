@@ -720,7 +720,7 @@ it("answers every card from one read without instructions, and asks again for a 
 it("remembers no failed read, and says nothing without a sign-in", async () => {
   const h = await fixture();
   h.request.mockRejectedValueOnce(new Error("offline"));
-  await expect(asked(h, pubkey)).rejects.toThrow();
+  await expect(asked(h, pubkey)).resolves.toBeUndefined();
   h.request.mockResolvedValueOnce(
     agentList({ agent_pubkey: pubkey, can_delete: false }),
   );
