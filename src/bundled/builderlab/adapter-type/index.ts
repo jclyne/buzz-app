@@ -245,20 +245,6 @@ export function builderlabType(
             ...(agent.shared ? { shared: true as const } : {}),
           };
         }),
-      shared: ({ pubkey, signal }) =>
-        pinned(signal, async (signal) => {
-          try {
-            await session.ensureSignedIn(signal);
-            const row = (await client.list(signal)).find(
-              (agent) => agent.pubkey === pubkey,
-            );
-            return row ? row.shared === true : undefined;
-          } catch (error) {
-            // Setup then goes by what it saved, and a refusal below says more.
-            if (signal.aborted) throw error;
-            return undefined;
-          }
-        }),
       activate: ({ pubkey, auth, community, config, signal }) =>
         pinned(signal, async (signal) => {
           await session.ensureSignedIn(signal);
@@ -271,23 +257,7 @@ export function builderlabType(
           // Until here, a failed setup write must still replay the original
           // provision.
           if (saved?.registration) clearRegistration(saved.registration);
-          try {
-            await client.activate(pubkey, auth, community, signal);
-          } catch (error) {
-            // Beekeeper refuses an owner's authorization for a shared agent.
-            // If it holds this one as shared, finish it that way.
-            const refused =
-              error instanceof Error &&
-              "status" in error &&
-              error.status === 400;
-            const row = refused
-              ? (await client.list(signal).catch(() => [])).find(
-                  (agent) => agent.pubkey === pubkey,
-                )
-              : undefined;
-            if (!row?.shared) throw error;
-            return finishShared(pubkey, community, draft, saved, signal);
-          }
+          await client.activate(pubkey, auth, community, signal);
           if (draft) await client.configure(pubkey, draft, signal);
         }),
       activateShared: ({ pubkey, community, config, signal }) =>

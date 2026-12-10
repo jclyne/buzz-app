@@ -704,16 +704,31 @@ export type Unfinished = Readonly<{
   picture?: string;
   /** Provider-owned creation settings, retained only until setup succeeds. */
   config?: unknown;
-  /** The provider owns it, so its owner signs nothing to finish its setup. */
+  /** The provider owns it, so its owner signs nothing to finish its setup.
+   * Kept under its own key, which a build without shared agents never reads,
+   * so that build can't try to finish it as the owner's own: the key it is
+   * saved under, never a field, says it is shared. */
   shared?: true;
 }>;
 export const UNFINISHED_KEY = "buzz.agents.unfinished.v1";
+export const SHARED_UNFINISHED_KEY = "buzz.agents.unfinished.shared.v1";
 
 /** Reads every unfinished setup, skipping any that is not one. */
 export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
+  return [
+    ...readUnfinishedAt(storage, UNFINISHED_KEY, false),
+    ...readUnfinishedAt(storage, SHARED_UNFINISHED_KEY, true),
+  ];
+}
+
+function readUnfinishedAt(
+  storage: AgentStore,
+  key: string,
+  shared: boolean,
+): readonly Unfinished[] {
   let stored: unknown;
   try {
-    stored = JSON.parse(storage.get(UNFINISHED_KEY) ?? "null");
+    stored = JSON.parse(storage.get(key) ?? "null");
   } catch {
     return [];
   }
@@ -739,18 +754,38 @@ export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
               ? { picture: agent.picture }
               : {}),
             ...(agent.config !== undefined ? { config: agent.config } : {}),
-            ...(agent.shared === true ? { shared: true as const } : {}),
+            ...(shared ? { shared: true as const } : {}),
           },
         ]
       : [],
   );
 }
 
+/** Saves the setups, the owner's own under one key and shared ones under
+ * another. A key whose setups did not change is not written. */
 export function writeUnfinished(
   storage: AgentStore,
   agents: readonly Unfinished[],
 ) {
-  return storage.set(UNFINISHED_KEY, JSON.stringify({ version: 1, agents }));
+  const save = (key: string, own: readonly Unfinished[]) => {
+    const kept = storage.get(key);
+    if (!own.length && kept === null) return Promise.resolve();
+    const text = JSON.stringify({
+      version: 1,
+      agents: own.map(({ shared: _, ...setup }) => setup),
+    });
+    return kept === text ? Promise.resolve() : storage.set(key, text);
+  };
+  return Promise.all([
+    save(
+      UNFINISHED_KEY,
+      agents.filter(({ shared }) => !shared),
+    ),
+    save(
+      SHARED_UNFINISHED_KEY,
+      agents.filter(({ shared }) => shared),
+    ),
+  ]).then(() => undefined);
 }
 
 /** `state` for the edited `timer`: unchanged unless it was rearmed, or its

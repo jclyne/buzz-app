@@ -602,6 +602,8 @@ it("keeps a shared agent's registration until its provider ends the setup", asyn
       .filter(([input]) => input.url.endsWith(endpoint))
       .map(([input]) => JSON.parse(input.body ?? "{}"));
   expect(sent("/attest-agent").at(-1)).toEqual({ agent_pubkey: pubkey });
+  // Which way to finish was known before asking the provider anything.
+  expect(sent("/list-agents")).toEqual([]);
   // Its settings are saved to this agent, not another.
   expect(sent("/update-agent")).toEqual([
     expect.objectContaining({ agent_pubkey: pubkey, model_id: "one" }),
@@ -658,64 +660,6 @@ it("keeps a shared agent unfinished with a retryable message when saving its set
     .mockImplementation(providerHolding(pubkey));
   await activate(sharedActivation);
   expect(h.request.mock.calls.at(-1)?.[0].url).toMatch(/\/update-agent$/);
-});
-
-it("asks its provider whether an agent is shared, and finishes one it holds as shared when the personal attest is refused", async () => {
-  const h = await fixture("account-a", community());
-  const listed = (shared: boolean) =>
-    response({
-      status: 1,
-      agents: [
-        {
-          agent_id: "provider-id",
-          agent_pubkey: pubkey,
-          agent_name: "Helper",
-          status: 1,
-          ...(shared ? { shared: true } : {}),
-        },
-      ],
-    });
-  h.request.mockResolvedValueOnce(listed(true));
-  await expect(
-    h.remote.shared?.({
-      pubkey,
-      community: provision.community,
-      signal: provision.signal,
-    }),
-  ).resolves.toBe(true);
-  h.request.mockResolvedValueOnce(response({ status: 1, agents: [] }));
-  await expect(
-    h.remote.shared?.({
-      pubkey,
-      community: provision.community,
-      signal: provision.signal,
-    }),
-  ).resolves.toBeUndefined();
-  // Without that answer, the personal attest is refused for a shared agent.
-  h.request
-    .mockResolvedValueOnce({ status: 400, headers: {}, body: "{}" })
-    .mockResolvedValueOnce(listed(true))
-    .mockResolvedValueOnce(activeShared)
-    .mockImplementation(providerHolding(pubkey));
-  await h.remote.activate({ ...sharedActivation, auth: proof });
-  expect(
-    h.request.mock.calls.map(([input]) => input.url.split("/").at(-1)),
-  ).toEqual([
-    "list-agents",
-    "list-agents",
-    "attest-agent",
-    "list-agents",
-    "attest-agent",
-    "update-agent",
-  ]);
-});
-
-it("registers nothing as shared where the relay offers no shared agents", async () => {
-  const h = await fixture("account-a", community(false));
-  await expect(
-    h.remote.provision({ ...provision, config: sharedConfig }),
-  ).rejects.toThrow("Shared agents aren't available here");
-  expect(h.request).not.toHaveBeenCalled();
 });
 
 it("offers no attention session once the account loses remote agents in the same sign-in", async () => {
