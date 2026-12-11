@@ -2790,6 +2790,12 @@ it("keeps a queued chip whose label has Markdown punctuation through an edit els
   });
   await first.queue.edit(id).save("Review \\*\\*Launch\\*\\* tomorrow");
   expect(followUpStorage(scope).load()[0]?.tokens).toEqual([plan]);
+  // An edit the message could no longer send with its chips is refused.
+  const long = first.queue.edit(id);
+  await expect(
+    long.save(`Review \\*\\*Launch\\*\\* ${"x".repeat(40_000)}`),
+  ).rejects.toThrow("too large to send together");
+  long.cancel();
   await first.queue.edit(id).save("Review tomorrow");
   expect(followUpStorage(scope).load()[0]).not.toHaveProperty("tokens");
 });

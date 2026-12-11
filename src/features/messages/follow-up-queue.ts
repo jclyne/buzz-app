@@ -4,6 +4,7 @@ import { followUpMessage } from "./follow-up-message";
 import { composerTokenText, type ComposerToken } from "./composer-token";
 import { composerSchema, projectComposerDocument } from "./composer-document";
 import { composerMarkdown } from "./composer-markdown";
+import { messageTokenTags } from "./message-tokens";
 
 import {
   followUpStorage,
@@ -1351,6 +1352,9 @@ function createQueue(session: RelaySession) {
             const tokens = saved.tokens?.filter((token) =>
               keepsChip(token, originalText, text),
             );
+            // Refuse an edit the message could no longer send, as the
+            // composer does.
+            messageTokenTags(tokens ?? [], text);
             const { tokens: _old, ...rest } = saved;
             storage.save({
               ...rest,
