@@ -1709,6 +1709,8 @@ const CHIP_UNRESOLVED: ChipAddress = {
   id: "9f2c4a1b7e5d8306a4b2c1d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9",
 };
 const CHIP_LONG: ChipAddress = { kind: "person", id: "pk-long" };
+const CHIP_PERSON_AVATAR: ChipAddress = { kind: "person", id: "pk-avatar" };
+const CHIP_AGENT_AVATAR: ChipAddress = { kind: "agent", id: "pk-agent-avatar" };
 
 const CHIP_KIND_ROWS = [
   { label: "Person", address: CHIP_PERSON },
@@ -1793,6 +1795,18 @@ function seedChipFaces() {
     loading: false,
     resolved: true,
   });
+  chipFaces.put(CHIP_PERSON_AVATAR, {
+    label: "Morgan Martin",
+    avatarUrl,
+    loading: false,
+    resolved: true,
+  });
+  chipFaces.put(CHIP_AGENT_AVATAR, {
+    label: "Morgarita",
+    avatarUrl,
+    loading: false,
+    resolved: true,
+  });
   chipFaces.put(CHIP_LONG, {
     label: "A deliberately very long display name that must truncate",
     loading: false,
@@ -1873,14 +1887,30 @@ function InlineChipSpecimen() {
               <InlineChip address={row.address} />
             </Specimen>
           ))}
-          <Specimen prop='kind="folder"'>
+          <Specimen prop='kind: "folder"'>
             <FolderChip />
           </Specimen>
-          <Specimen prop='kind="skill"'>
+          <Specimen prop='kind: "skill"'>
             <SkillChip />
           </Specimen>
-          <Specimen prop='kind="plugin"'>
+          <Specimen prop='kind: "plugin"'>
             <PluginChip />
+          </Specimen>
+        </div>
+      </SpecimenGroup>
+
+      <SpecimenGroup
+        label="With avatar"
+        code={`// A resolved person or agent with a picture shows it in place of the sigil.
+<InlineChip address={CHIP_PERSON_AVATAR} />
+<InlineChip address={CHIP_AGENT_AVATAR} />`}
+      >
+        <div className="component-specimen-row">
+          <Specimen prop='kind: "person", avatar'>
+            <InlineChip address={CHIP_PERSON_AVATAR} />
+          </Specimen>
+          <Specimen prop='kind: "agent", avatar'>
+            <InlineChip address={CHIP_AGENT_AVATAR} />
           </Specimen>
         </div>
       </SpecimenGroup>
@@ -1891,10 +1921,10 @@ function InlineChipSpecimen() {
 <InlineChipFrame kind="plugin" label="Launch plan" />`}
       >
         <div className="component-specimen-row">
-          <Specimen prop="icon={<SparklesIcon />}">
+          <Specimen prop="icon: <SparklesIcon />">
             <PluginChip />
           </Specimen>
-          <Specimen prop="no icon">
+          <Specimen prop="icon: none">
             <PluginChip icon={null} />
           </Specimen>
           <Specimen prop='kind: "link"'>
@@ -1919,10 +1949,10 @@ function InlineChipSpecimen() {
                 icon={<img src={avatarUrl} width={64} height={64} alt="" />}
               />
             </Specimen>
-            <Specimen prop="icon: size={48}">
+            <Specimen prop="icon: size 48">
               <PluginChip label="Oversized" icon={<SparklesIcon size={48} />} />
             </Specimen>
-            <Specimen prop="icon: size={6}">
+            <Specimen prop="icon: size 6">
               <PluginChip label="Undersized" icon={<SparklesIcon size={6} />} />
             </Specimen>
           </div>
@@ -1946,19 +1976,19 @@ function InlineChipSpecimen() {
       >
         <div className="flex flex-col gap-3">
           <div className="component-specimen-row">
-            <Specimen prop="hover / open">
+            <Specimen prop='state: "open", icon'>
               <PluginChip open />
             </Specimen>
-            <Specimen prop="hover / open">
+            <Specimen prop='state: "open", no icon'>
               <SkillChip open />
             </Specimen>
-            <Specimen prop='muted="Not in this channel"'>
+            <Specimen prop='muted: "Not in this channel"'>
               <InlineChip address={CHIP_PERSON} muted="Not in this channel" />
             </Specimen>
-            <Specimen prop="unresolved">
+            <Specimen prop='state: "unresolved"'>
               <InlineChip address={CHIP_UNRESOLVED} />
             </Specimen>
-            <Specimen prop="loading">
+            <Specimen prop='state: "loading"'>
               <InlineChip
                 address={{ kind: "agent", id: "pending-1" }}
                 face={{ label: "Example", loading: true, resolved: false }}
