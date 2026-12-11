@@ -190,6 +190,8 @@
   }
 
   .inline-chip-qualifier {
+    /* On the label's baseline, as the label sets the chip's. */
+    align-self: baseline;
     display: grid;
     grid-template-columns: 1fr;
     flex: 0 0 auto;
@@ -241,16 +243,20 @@
     margin-block-start: -0.05em;
   }
 
-  .inline-chip-icon > * {
+  /* Artwork fills the holder however deeply it is wrapped: every element down
+     to the image is sized to the box. SVG internals keep their own geometry. */
+  .inline-chip-icon :where(:not(svg *)) {
+    display: flex;
     flex: none;
     width: 100%;
     height: 100%;
     object-fit: contain;
   }
 
-  .inline-chip-icon :where(svg, img) {
-    max-width: 100%;
-    max-height: 100%;
+  /* An icon that drew nothing, such as a plugin's that failed or returned
+     null, leaves no holder and no gap. */
+  .inline-chip-icon:empty {
+    display: none;
   }
 
   /**

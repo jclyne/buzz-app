@@ -48,7 +48,7 @@ export function ComposerPluginChip({
   const chip = pluginChip(token);
   const Icon = owner?.chip?.icon;
   const frame = {
-    kind: "plugin",
+    kind: "plugin" as const,
     label: token.label,
     icon: Icon ? (
       <ContributionBoundary fallback={null}>

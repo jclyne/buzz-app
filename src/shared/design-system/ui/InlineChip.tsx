@@ -30,13 +30,16 @@ import { PreviewCard } from "./PreviewCard";
  * Kinds that know their data, such as `InlineChip`, compose it; composer
  * chips (folder, skill, plugin) render it directly.
  */
+/** Every kind of inline chip: the addressable references and the composer's own. */
+export type InlineChipKind = ChipKind | "folder" | "skill" | "plugin";
+
 export type InlineChipFrameProps = Omit<
   HTMLAttributes<HTMLElement>,
   "children" | "className" | "style"
 > & {
   as?: "span" | "button" | undefined;
-  /** What the chip refers to: person, agent, channel, message, link, folder, skill, plugin. */
-  kind?: string | undefined;
+  /** What the chip refers to. */
+  kind?: InlineChipKind | undefined;
   state?: "resolved" | "unresolved" | "loading" | undefined;
   muted?: boolean | undefined;
   /** Artwork for the icon holder. The chip sizes it, whatever it draws. */

@@ -1771,12 +1771,12 @@ function PluginChip({
  */
 function seedChipFaces() {
   chipFaces.put(CHIP_PERSON, {
-    label: "Morgan Martin",
+    label: "Avery Example",
     loading: false,
     resolved: true,
   });
   chipFaces.put(CHIP_AGENT, {
-    label: "Morgarita",
+    label: "Scout",
     loading: false,
     resolved: true,
   });
@@ -1796,13 +1796,13 @@ function seedChipFaces() {
     resolved: true,
   });
   chipFaces.put(CHIP_PERSON_AVATAR, {
-    label: "Morgan Martin",
+    label: "Avery Example",
     avatarUrl,
     loading: false,
     resolved: true,
   });
   chipFaces.put(CHIP_AGENT_AVATAR, {
-    label: "Morgarita",
+    label: "Scout",
     avatarUrl,
     loading: false,
     resolved: true,
@@ -1939,7 +1939,8 @@ function InlineChipSpecimen() {
       <SpecimenGroup
         label="Icon holder"
         code={`<InlineChipFrame kind="plugin" icon={<img src={avatarUrl} width={64} height={64} alt="" />} label="Oversized" />
-<InlineChipFrame kind="plugin" icon={<SparklesIcon size={6} />} label="Undersized" />`}
+<InlineChipFrame kind="plugin" icon={<SparklesIcon size={6} />} label="Undersized" />
+<InlineChipFrame kind="plugin" icon={<span><SparklesIcon size={6} /></span>} label="Undersized" />`}
       >
         <div className="flex flex-col gap-3">
           <div className="component-specimen-row">
@@ -1954,6 +1955,16 @@ function InlineChipSpecimen() {
             </Specimen>
             <Specimen prop="icon: size 6">
               <PluginChip label="Undersized" icon={<SparklesIcon size={6} />} />
+            </Specimen>
+            <Specimen prop="icon: size 6, wrapped">
+              <PluginChip
+                label="Undersized"
+                icon={
+                  <span>
+                    <SparklesIcon size={6} />
+                  </span>
+                }
+              />
             </Specimen>
           </div>
           <p className="max-w-md text-body-sm text-tertiary">
