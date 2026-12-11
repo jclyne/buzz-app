@@ -490,7 +490,7 @@ export type ComposerAccessory = Readonly<{
     | Readonly<{
         component?: ComponentType<ComposerChipProps> | undefined;
         open?: ((chip: ComposerChip) => void) | undefined;
-        /** Drawn before each chip's label, e.g. a 14px icon. */
+        /** Drawn before each chip's label, scaled to the chip's icon box. */
         icon?: ComponentType<{ chip: ComposerChip }> | undefined;
       }>
     | undefined;

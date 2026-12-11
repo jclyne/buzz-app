@@ -4,6 +4,7 @@ import {
   PopoverRoot,
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
+import { InlineChipFrame } from "../../shared/design-system/ui/InlineChip";
 import type {
   ComposerAccessory,
   ComposerChip,
@@ -46,36 +47,24 @@ export function ComposerPluginChip({
   const popup = useRef<HTMLDivElement>(null);
   const chip = pluginChip(token);
   const Icon = owner?.chip?.icon;
-  const label = (
-    <>
-      {Icon && (
-        <span
-          aria-hidden="true"
-          style={{
-            display: "inline-flex",
-            marginInlineEnd: "var(--space-half)",
-          }}
-        >
-          <ContributionBoundary fallback={null}>
-            <Icon chip={chip} />
-          </ContributionBoundary>
-        </span>
-      )}
-      <span className="inline-chip-label">{token.label}</span>
-    </>
-  );
+  const frame = {
+    kind: "plugin",
+    label: token.label,
+    icon: Icon ? (
+      <ContributionBoundary fallback={null}>
+        <Icon chip={chip} />
+      </ContributionBoundary>
+    ) : undefined,
+    "aria-label": token.label,
+  };
   const Component = owner?.chip?.component;
   if (Component)
     return (
       <PopoverRoot open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           ref={trigger}
-          data-buzz-ui=""
-          className="inline-chip"
-          aria-label={token.label}
-        >
-          {label}
-        </PopoverTrigger>
+          render={<InlineChipFrame {...frame} as="button" />}
+        />
         <PopoverPopup
           ref={popup}
           aria-label={token.label}
@@ -114,11 +103,9 @@ export function ComposerPluginChip({
   const onOpen = owner?.chip?.open;
   if (onOpen)
     return (
-      <button
-        type="button"
-        data-buzz-ui=""
-        className="inline-chip"
-        aria-label={token.label}
+      <InlineChipFrame
+        {...frame}
+        as="button"
         onClick={() => {
           try {
             onOpen(chip);
@@ -126,20 +113,9 @@ export function ComposerPluginChip({
             console.warn(`Chip ${owner.key} failed to open`, error);
           }
         }}
-      >
-        {label}
-      </button>
+      />
     );
-  return (
-    <span
-      data-buzz-ui=""
-      className="inline-chip"
-      role="img"
-      aria-label={token.label}
-    >
-      {label}
-    </span>
-  );
+  return <InlineChipFrame {...frame} />;
 }
 
 const none = () => noEntries;

@@ -6,6 +6,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
+import { InlineChipFrame } from "../../shared/design-system/ui/InlineChip";
 import { composerTokenName, type ComposerToken } from "./composer-token";
 import styles from "./EditableInput.module.css";
 
@@ -30,12 +31,11 @@ export function ComposerSkillChip({
     <PopoverRoot>
       <PopoverTrigger
         ref={trigger}
-        data-buzz-ui=""
-        className="inline-chip"
         aria-label={composerTokenName(token)}
-      >
-        <span className="inline-chip-label">{token.label}</span>
-      </PopoverTrigger>
+        render={
+          <InlineChipFrame as="button" kind="skill" label={token.label} />
+        }
+      />
       <PopoverPopup
         ref={popup}
         // Focus bound for the chip goes on to the text after it. Focus the

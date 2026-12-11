@@ -96,7 +96,10 @@ import { Avatar } from "../../../../src/shared/design-system/ui/Avatar";
 import { AvatarStack } from "../../../../src/shared/design-system/ui/AvatarStack";
 import { ShimmerText } from "../../../../src/shared/design-system/ui/ShimmerText";
 import { TypingDots } from "../../../../src/shared/design-system/ui/TypingDots";
-import { InlineChip } from "../../../../src/shared/design-system/ui/InlineChip";
+import {
+  InlineChip,
+  InlineChipFrame,
+} from "../../../../src/shared/design-system/ui/InlineChip";
 import { Button } from "../../../../src/shared/design-system/ui/Button";
 import { IconButton } from "../../../../src/shared/design-system/ui/IconButton";
 import {
@@ -1715,6 +1718,51 @@ const CHIP_KIND_ROWS = [
   { label: "Link", address: CHIP_LINK },
 ] as const;
 
+/* Composer chips: the composer draws these through InlineChipFrame, with the
+   folder inert, the skill a popover trigger and the plugin either one. */
+function FolderChip() {
+  return (
+    <InlineChipFrame
+      kind="folder"
+      label="src/features"
+      aria-label="Folder src/features"
+    />
+  );
+}
+
+function SkillChip({ open }: { open?: boolean }) {
+  return (
+    <InlineChipFrame
+      as="button"
+      kind="skill"
+      label="review"
+      aria-label="Skill review"
+      data-popup-open={open ? "" : undefined}
+    />
+  );
+}
+
+function PluginChip({
+  icon = <SparklesIcon />,
+  label = "Launch plan",
+  open,
+}: {
+  icon?: ReactNode;
+  label?: string;
+  open?: boolean;
+}) {
+  return (
+    <InlineChipFrame
+      as="button"
+      kind="plugin"
+      label={label}
+      icon={icon}
+      aria-label={label}
+      data-popup-open={open ? "" : undefined}
+    />
+  );
+}
+
 /**
  * Seeds faces so the specimens show resolved chips. The product resolves these
  * from real identity; the page only needs the shapes to be visible.
@@ -1811,13 +1859,10 @@ function InlineChipSpecimen() {
     <div className="component-specimen-stack">
       <SpecimenGroup
         label="Kinds"
-        code={`<div className="flex flex-wrap items-center gap-4">
-  {CHIP_KIND_ROWS.map((row) => (
-
-      <InlineChip address={row.address} />
-
-  ))}
-</div>`}
+        code={`{CHIP_KIND_ROWS.map((row) => <InlineChip address={row.address} />)}
+<InlineChipFrame kind="folder" label="src/features" aria-label="Folder src/features" />
+<InlineChipFrame as="button" kind="skill" label="review" aria-label="Skill review" />
+<InlineChipFrame as="button" kind="plugin" icon={<SparklesIcon />} label="Launch plan" aria-label="Launch plan" />`}
       >
         {/* Caption under the sample, not in a fixed-width column beside it: a
             label column wide enough for `kind: "channel"` left the link chip
@@ -1828,6 +1873,115 @@ function InlineChipSpecimen() {
               <InlineChip address={row.address} />
             </Specimen>
           ))}
+          <Specimen prop='kind="folder"'>
+            <FolderChip />
+          </Specimen>
+          <Specimen prop='kind="skill"'>
+            <SkillChip />
+          </Specimen>
+          <Specimen prop='kind="plugin"'>
+            <PluginChip />
+          </Specimen>
+        </div>
+      </SpecimenGroup>
+
+      <SpecimenGroup
+        label="With and without icon"
+        code={`<InlineChipFrame kind="plugin" icon={<SparklesIcon />} label="Launch plan" />
+<InlineChipFrame kind="plugin" label="Launch plan" />`}
+      >
+        <div className="component-specimen-row">
+          <Specimen prop="icon={<SparklesIcon />}">
+            <PluginChip />
+          </Specimen>
+          <Specimen prop="no icon">
+            <PluginChip icon={null} />
+          </Specimen>
+          <Specimen prop='kind: "link"'>
+            <InlineChip address={CHIP_LINK} />
+          </Specimen>
+          <Specimen prop='kind: "channel"'>
+            <InlineChip address={CHIP_CHANNEL} />
+          </Specimen>
+        </div>
+      </SpecimenGroup>
+
+      <SpecimenGroup
+        label="Icon holder"
+        code={`<InlineChipFrame kind="plugin" icon={<img src={avatarUrl} width={64} height={64} alt="" />} label="Oversized" />
+<InlineChipFrame kind="plugin" icon={<SparklesIcon size={6} />} label="Undersized" />`}
+      >
+        <div className="flex flex-col gap-3">
+          <div className="component-specimen-row">
+            <Specimen prop="icon: 64px image">
+              <PluginChip
+                label="Oversized"
+                icon={<img src={avatarUrl} width={64} height={64} alt="" />}
+              />
+            </Specimen>
+            <Specimen prop="icon: size={48}">
+              <PluginChip label="Oversized" icon={<SparklesIcon size={48} />} />
+            </Specimen>
+            <Specimen prop="icon: size={6}">
+              <PluginChip label="Undersized" icon={<SparklesIcon size={6} />} />
+            </Specimen>
+          </div>
+          <p className="max-w-md text-body-sm text-tertiary">
+            The chip owns the icon&apos;s box. Whatever a plugin draws is scaled
+            to it, so every chip keeps the same size and gap.
+          </p>
+        </div>
+      </SpecimenGroup>
+
+      <SpecimenGroup
+        label="States"
+        code={`<InlineChipFrame as="button" kind="plugin" data-popup-open="" … />
+<InlineChip address={CHIP_PERSON} muted="Not in this channel" />
+<InlineChip address={CHIP_UNRESOLVED} />
+<InlineChip
+  address={{ kind: "agent", id: "pending-1" }}
+  face={{ label: "Example", loading: true, resolved: false }}
+  interactive={false}
+/>`}
+      >
+        <div className="flex flex-col gap-3">
+          <div className="component-specimen-row">
+            <Specimen prop="hover / open">
+              <PluginChip open />
+            </Specimen>
+            <Specimen prop="hover / open">
+              <SkillChip open />
+            </Specimen>
+            <Specimen prop='muted="Not in this channel"'>
+              <InlineChip address={CHIP_PERSON} muted="Not in this channel" />
+            </Specimen>
+            <Specimen prop="unresolved">
+              <InlineChip address={CHIP_UNRESOLVED} />
+            </Specimen>
+            <Specimen prop="loading">
+              <InlineChip
+                address={{ kind: "agent", id: "pending-1" }}
+                face={{ label: "Example", loading: true, resolved: false }}
+                interactive={false}
+              />
+            </Specimen>
+          </div>
+          <p className="max-w-md text-body-sm text-tertiary">
+            An unresolved chip has no name or destination, so it stays inert. A
+            resolving mention&apos;s spinner sits in the sigil&apos;s box, so
+            the chip does not move when it settles.
+          </p>
+        </div>
+      </SpecimenGroup>
+
+      <SpecimenGroup
+        label="Long label truncates"
+        code={`<InlineChip address={CHIP_LONG} />
+<InlineChipFrame kind="plugin" icon={<SparklesIcon />} label="A plugin item with a label far too long to fit" />`}
+      >
+        <div className="component-specimen-row">
+          <InlineChip address={CHIP_LONG} />
+          <PluginChip label="A plugin item with a label far too long to fit in one chip" />
         </div>
       </SpecimenGroup>
 
@@ -1838,7 +1992,8 @@ function InlineChipSpecimen() {
   <InlineChip address={CHIP_AGENT} /> to look at{" "}
   <InlineChip address={CHIP_MESSAGE} /> in{" "}
   <InlineChip address={CHIP_CHANNEL} />, alongside{" "}
-  <InlineChip address={CHIP_LINK} /> before the review.
+  <InlineChip address={CHIP_LINK} />, then run <SkillChip /> on{" "}
+  <FolderChip /> against <PluginChip />.
 </p>`}
       >
         <p className="text-body text-primary">
@@ -1846,7 +2001,8 @@ function InlineChipSpecimen() {
           <InlineChip address={CHIP_AGENT} /> to look at{" "}
           <InlineChip address={CHIP_MESSAGE} /> in{" "}
           <InlineChip address={CHIP_CHANNEL} />, alongside{" "}
-          <InlineChip address={CHIP_LINK} /> before the review.
+          <InlineChip address={CHIP_LINK} />, then run <SkillChip /> on{" "}
+          <FolderChip /> against <PluginChip />.
         </p>
       </SpecimenGroup>
 
@@ -1874,69 +2030,6 @@ function InlineChipSpecimen() {
           Use an inert chip when the surface cannot show reference details:{" "}
           <InlineChip address={CHIP_PERSON} interactive={false} />
         </p>
-      </SpecimenGroup>
-
-      <SpecimenGroup
-        label="Unresolved reference"
-        code={`<div className="flex flex-col gap-3">
-  <div className="flex flex-wrap items-center gap-4">
-    <InlineChip address={CHIP_UNRESOLVED} />
-  </div>
-  <p className="max-w-md text-body-sm text-tertiary">
-    An unresolved chip has no name or destination. It stays inert and
-    announces its unresolved state without reading an identity fragment.
-  </p>
-</div>`}
-      >
-        <div className="flex flex-col gap-3">
-          <div className="component-specimen-row">
-            <InlineChip address={CHIP_UNRESOLVED} />
-          </div>
-          <p className="max-w-md text-body-sm text-tertiary">
-            An unresolved chip has no name or destination. It stays inert and
-            announces its unresolved state without reading an identity fragment.
-          </p>
-        </div>
-      </SpecimenGroup>
-
-      <SpecimenGroup
-        label="Resolving mention"
-        code={`<p className="text-body text-primary">
-  Ask{" "}
-  <InlineChip
-    address={{ kind: "agent", id: "pending-1" }}
-    face={{ label: "Example", loading: true, resolved: false }}
-    interactive={false}
-  />{" "}
-  while the recipient is still being decided.
-</p>`}
-      >
-        <div className="flex flex-col gap-3">
-          <p className="text-body text-primary">
-            Ask{" "}
-            <InlineChip
-              address={{ kind: "agent", id: "pending-1" }}
-              face={{ label: "Example", loading: true, resolved: false }}
-              interactive={false}
-            />{" "}
-            while the recipient is still being decided.
-          </p>
-          <p className="max-w-md text-body-sm text-tertiary">
-            The spinner sits in the sigil&apos;s box, so the chip does not move
-            when it settles into a recipient or back into text.
-          </p>
-        </div>
-      </SpecimenGroup>
-
-      <SpecimenGroup
-        label="Long label truncates"
-        code={`<div className="flex flex-wrap items-center gap-4">
-  <InlineChip address={CHIP_LONG} />
-</div>`}
-      >
-        <div className="component-specimen-row">
-          <InlineChip address={CHIP_LONG} />
-        </div>
       </SpecimenGroup>
 
       <SpecimenGroup

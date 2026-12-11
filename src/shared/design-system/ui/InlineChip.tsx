@@ -6,7 +6,12 @@ import {
   RobotIcon,
   XIcon,
 } from "../icons/index";
-import { useSyncExternalStore } from "react";
+import {
+  type HTMLAttributes,
+  type ReactNode,
+  type Ref,
+  useSyncExternalStore,
+} from "react";
 
 import type { ChipAddress, ChipKind } from "../chips/address";
 import {
@@ -17,6 +22,70 @@ import {
 
 import { Avatar } from "./Avatar";
 import { PreviewCard } from "./PreviewCard";
+
+/**
+ * The chip every inline reference draws through: an optional icon in a fixed
+ * holder, a label, and an optional trailing part. `span` is inert; `button`
+ * is an action, or a popover or preview trigger when passed as its `render`.
+ * Kinds that know their data, such as `InlineChip`, compose it; composer
+ * chips (folder, skill, plugin) render it directly.
+ */
+export type InlineChipFrameProps = Omit<
+  HTMLAttributes<HTMLElement>,
+  "children" | "className" | "style"
+> & {
+  as?: "span" | "button" | undefined;
+  /** What the chip refers to: person, agent, channel, message, link, folder, skill, plugin. */
+  kind?: string | undefined;
+  state?: "resolved" | "unresolved" | "loading" | undefined;
+  muted?: boolean | undefined;
+  /** Artwork for the icon holder. The chip sizes it, whatever it draws. */
+  icon?: ReactNode;
+  label: ReactNode;
+  trailing?: ReactNode;
+  ref?: Ref<HTMLElement> | undefined;
+};
+
+export function InlineChipFrame({
+  as = "span",
+  kind,
+  state,
+  muted,
+  icon,
+  label,
+  trailing,
+  ref,
+  ...rest
+}: InlineChipFrameProps) {
+  const props = {
+    ...rest,
+    "data-buzz-ui": "",
+    className: "inline-chip",
+    "data-kind": kind,
+    "data-state": state,
+    "data-muted": muted ? "" : undefined,
+  };
+  const content = (
+    <>
+      {icon != null && icon !== false ? (
+        <span className="inline-chip-icon" aria-hidden="true">
+          {icon}
+        </span>
+      ) : null}
+      <span className="inline-chip-label">{label}</span>
+      {trailing}
+    </>
+  );
+  return as === "button" ? (
+    <button type="button" ref={ref as Ref<HTMLButtonElement>} {...props}>
+      {content}
+    </button>
+  ) : (
+    <span role="img" ref={ref as Ref<HTMLSpanElement>} {...props}>
+      {content}
+    </span>
+  );
+}
 
 /**
  * A reference to a person, agent, channel, message, or link, shown inline in a
@@ -87,60 +156,57 @@ export function InlineChip({
       ? face.avatarUrl
       : undefined;
 
-  const content = (
+  const label = (
     <>
-      {Icon ? <Icon className="inline-chip-icon" aria-hidden="true" /> : null}
-      <span className="inline-chip-label">
-        {avatar ? (
-          <>
-            {/* The sigil stays in the chip's text, as without an avatar. */}
-            <span className="sr-only">{trigger}</span>
-            <span className="inline-chip-avatar">
-              <Avatar
-                src={avatar}
-                alt=""
-                fallback={face.label}
-                fallbackContent={
-                  address.kind === "agent" ? (
-                    <RobotIcon aria-hidden="true" />
-                  ) : (
-                    <AtIcon aria-hidden="true" />
-                  )
-                }
-                size="fill"
-                shape={address.kind === "agent" ? "squircle" : "circle"}
-              />
-            </span>
-          </>
-        ) : trigger ? (
-          // While the face resolves, a spinner borrows the sigil's box: the
-          // glyph stays in the flow (painted transparent) so nothing shifts
-          // when it returns. A kind without a sigil carries its icon instead.
-          <span
-            className="inline-chip-trigger"
-            data-loading={face.loading || undefined}
-          >
-            {trigger}
-            {face.loading ? (
-              <CircleNotchIcon
-                className="inline-chip-spinner"
-                aria-hidden="true"
-              />
-            ) : null}
+      {avatar ? (
+        <>
+          {/* The sigil stays in the chip's text, as without an avatar. */}
+          <span className="sr-only">{trigger}</span>
+          <span className="inline-chip-avatar">
+            <Avatar
+              src={avatar}
+              alt=""
+              fallback={face.label}
+              fallbackContent={
+                address.kind === "agent" ? (
+                  <RobotIcon aria-hidden="true" />
+                ) : (
+                  <AtIcon aria-hidden="true" />
+                )
+              }
+              size="fill"
+              shape={address.kind === "agent" ? "squircle" : "circle"}
+            />
           </span>
-        ) : null}
-        {face.label}
-      </span>
-      {qualifier ? (
+        </>
+      ) : trigger ? (
+        // While the face resolves, a spinner borrows the sigil's box: the
+        // glyph stays in the flow (painted transparent) so nothing shifts
+        // when it returns. A kind without a sigil carries its icon instead.
         <span
-          className="inline-chip-qualifier"
-          data-reveal={qualifier.reveal || undefined}
+          className="inline-chip-trigger"
+          data-loading={face.loading || undefined}
         >
-          <span>{` ${qualifier.text}`}</span>
+          {trigger}
+          {face.loading ? (
+            <CircleNotchIcon
+              className="inline-chip-spinner"
+              aria-hidden="true"
+            />
+          ) : null}
         </span>
       ) : null}
+      {face.label}
     </>
   );
+  const trailing = qualifier ? (
+    <span
+      className="inline-chip-qualifier"
+      data-reveal={qualifier.reveal || undefined}
+    >
+      <span>{` ${qualifier.text}`}</span>
+    </span>
+  ) : null;
 
   const accessibleName = face.loading
     ? `Resolving mention ${face.label}`
@@ -156,20 +222,18 @@ export function InlineChip({
   // An unresolved or still-resolving reference has nothing truthful to preview
   // or open. A chip that invites an action and does nothing is worse than an
   // inert reference.
+  const frame = {
+    kind: address.kind,
+    state,
+    muted: !!muted,
+    icon: Icon ? <Icon /> : undefined,
+    label,
+    trailing,
+    "aria-label": accessibleName,
+  } as const;
   if (!interactive || !face.resolved || face.loading) {
     const chip = (
-      <span
-        data-buzz-ui=""
-        className="inline-chip"
-        data-kind={address.kind}
-        data-state={state}
-        data-muted={muted ? "" : undefined}
-        aria-label={accessibleName}
-        aria-busy={face.loading || undefined}
-        role="img"
-      >
-        {content}
-      </span>
+      <InlineChipFrame {...frame} aria-busy={face.loading || undefined} />
     );
     const removable =
       !!onRemove &&
@@ -204,18 +268,11 @@ export function InlineChip({
   return (
     <PreviewCard
       trigger={
-        <button
-          type="button"
-          data-buzz-ui=""
-          className="inline-chip"
-          data-kind={address.kind}
-          data-state={state}
-          data-muted={muted ? "" : undefined}
-          aria-label={accessibleName}
+        <InlineChipFrame
+          {...frame}
+          as="button"
           onClick={() => onActivate?.(address)}
-        >
-          {content}
-        </button>
+        />
       }
     >
       <span className="buzz-preview-card-kind text-body-sm text-tertiary">

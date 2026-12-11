@@ -1,7 +1,7 @@
 @layer components {
   /**
-   * Inline chip — a reference to a person, agent, channel, message, or link,
-   * sitting in a line of text. Shared by the composer and the conversation, so
+   * Inline chip — a reference to a person, agent, channel, message, link,
+   * folder, skill or plugin item, sitting in a line of text. Shared by the composer and the conversation, so
    * the same reference looks identical whether it is being written or read.
    *
    * The design gives every kind one treatment: a neutral fill behind primary
@@ -172,7 +172,11 @@
     height: 0.8em;
   }
 
+  /* The label sets the chip's baseline. A flex container otherwise takes its
+     baseline from its first item, and an icon's is its bottom edge, which
+     lifted every chip with a leading icon above the sentence's baseline. */
   .inline-chip-label {
+    align-self: baseline;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -215,20 +219,38 @@
   }
 
   /**
-   * Kind icon, for the kinds whose label does not identify itself.
-   * A person and an agent carry `@`, a channel carries `#`; a message and a
-   * link have no sigil a reader would recognise, so they get a glyph.
+   * Icon holder: a fixed box the chip owns, before the label. A message and a
+   * link carry a glyph because they have no sigil a reader would recognise;
+   * a plugin chip carries its owner's icon. Whatever is put in it is scaled
+   * to the box, so the chip's size and gap never depend on what it draws.
+   * No icon means no holder and no gap.
    *
    * Sized in `em` so it tracks the surrounding text through the font-size
    * preference and keyboard zoom rather than freezing at one size.
    */
   .inline-chip-icon {
-    margin-inline-end: var(--space-chip-gap);
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
     width: 1.1em;
     height: 1.1em;
-    flex: 0 0 auto;
+    margin-inline-end: var(--space-chip-gap);
     /* Optically centred against lowercase text rather than the line box. */
     margin-block-start: -0.05em;
+  }
+
+  .inline-chip-icon > * {
+    flex: none;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .inline-chip-icon :where(svg, img) {
+    max-width: 100%;
+    max-height: 100%;
   }
 
   /**

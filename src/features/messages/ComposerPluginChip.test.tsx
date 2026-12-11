@@ -19,7 +19,10 @@ const token = {
   context: "Ship it",
 };
 
-function setup(remove: () => boolean) {
+function setup(
+  remove: () => boolean,
+  icon?: NonNullable<ComposerAccessory["chip"]>["icon"],
+) {
   const returnCaret = vi.fn(() => true);
   function Details({ remove, close }: ComposerChipProps) {
     return (
@@ -40,7 +43,7 @@ function setup(remove: () => boolean) {
     id: "plans",
     title: "Plans",
     component: () => null,
-    chip: { component: Details },
+    chip: { component: Details, icon },
   } as unknown as ComposerAccessory & {
     key: string;
     pluginId: string;
@@ -92,4 +95,20 @@ it("keeps focus the user moved elsewhere when the details close", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(returnCaret).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+});
+
+it("keeps a chip whose icon fails labelled and openable", async () => {
+  const user = userEvent.setup();
+  const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+  setup(
+    () => true,
+    () => {
+      throw new Error("icon failed");
+    },
+  );
+  await user.click(screen.getByRole("button", { name: "Launch plan" }));
+  expect(
+    await screen.findByRole("dialog", { name: "Launch plan" }),
+  ).toBeInTheDocument();
+  quiet.mockRestore();
 });

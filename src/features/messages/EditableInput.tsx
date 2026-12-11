@@ -164,7 +164,10 @@ import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { composerLinkUrl } from "./composer-link";
 import { messageLinkParts } from "./message-link-parts";
 import { updatePlainLinks, type PlainLink } from "./composer-link-edit";
-import { InlineChip } from "../../shared/design-system/ui/InlineChip";
+import {
+  InlineChip,
+  InlineChipFrame,
+} from "../../shared/design-system/ui/InlineChip";
 import "prosemirror-view/style/prosemirror.css";
 import styles from "./EditableInput.module.css";
 
@@ -4205,14 +4208,11 @@ export function EditableInput({
           ) : host.semantic?.kind === "plugin" && renderChip ? (
             renderChip(host.semantic, () => caretAfter(host.position, position))
           ) : host.semantic ? (
-            <span
-              data-buzz-ui=""
-              className="inline-chip"
-              role="img"
+            <InlineChipFrame
+              kind={host.semantic.kind}
+              label={host.semantic.label}
               aria-label={composerTokenName(host.semantic)}
-            >
-              <span className="inline-chip-label">{host.semantic.label}</span>
-            </span>
+            />
           ) : host.pending ? (
             <InlineChip
               address={{ kind: "person", id: host.pending.id }}
