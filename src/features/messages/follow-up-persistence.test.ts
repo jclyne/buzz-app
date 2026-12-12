@@ -2743,7 +2743,7 @@ it("edits durable text in place and publishes that text from another window", as
   expect(second.send.mock.calls[0]?.[1]).toBe("Updated queued request");
 });
 
-it("drops a queued chip whose text an edit removed, and keeps the rest", async () => {
+it("drops a queued chip whose text an edit removed, in every window", async () => {
   const folder = {
     kind: "folder" as const,
     id: "/example/repos/notes",
@@ -2762,13 +2762,15 @@ it("drops a queued chip whose text an edit removed, and keeps the rest", async (
     text: `${folder.id} Launch plan`,
     tokens: [folder, plan],
   });
+  // Another window loaded the message before the edits.
+  const second = fixture();
   await first.queue.edit(id).save(`${folder.id} only`);
   expect(followUpStorage(scope).load()[0]?.tokens).toEqual([folder]);
   await first.queue.edit(id).save("nothing left");
   expect(followUpStorage(scope).load()[0]).not.toHaveProperty("tokens");
-  first.queue.sendNow(id);
-  await vi.waitFor(() => expect(first.publish).toHaveBeenCalledOnce());
-  const [event] = first.publish.mock.calls[0] as unknown as [
+  second.queue.sendNow(id);
+  await vi.waitFor(() => expect(second.publish).toHaveBeenCalledOnce());
+  const [event] = second.publish.mock.calls[0] as unknown as [
     { tags: string[][] },
   ];
   expect(event.tags.some(([name]) => name === "buzz-tokens-v1")).toBe(false);

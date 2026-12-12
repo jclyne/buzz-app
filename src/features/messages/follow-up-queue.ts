@@ -36,6 +36,16 @@ function keepsChip(token: ComposerToken, before: string, after: string) {
   );
 }
 
+/** Take a saved row's text and chips, which another window may have edited. */
+function adoptSaved(
+  message: Pick<FollowUpMessage, "text" | "tokens">,
+  saved: { text: string; tokens?: FollowUpMessage["tokens"] | undefined },
+) {
+  message.text = saved.text;
+  if (saved.tokens?.length) message.tokens = saved.tokens;
+  else delete message.tokens;
+}
+
 type Activity = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
 type Wait = { agent: string; message?: string; turn?: string; resumed?: true };
 type Entry = {
@@ -203,7 +213,7 @@ function createQueue(session: RelaySession) {
         if (existing) {
           // Keep the message object captured by the original publish guards.
           existing.text = saved.text;
-          if (existing.message) existing.message.text = saved.text;
+          if (existing.message) adoptSaved(existing.message, saved);
           const unheld = !heldHere(existing);
           // Another window recovered it.
           if (existing.interrupted && !saved.sending) {
@@ -689,7 +699,7 @@ function createQueue(session: RelaySession) {
       const saved = storage.load().find((row) => row.id === entry.id);
       if (saved) {
         entry.text = saved.text;
-        entry.message.text = saved.text;
+        adoptSaved(entry.message, saved);
       }
       // A window that missed the hold, or whose Send was pressed before it
       // showed the row recovered, sends it only on a new Send.
@@ -1362,11 +1372,7 @@ function createQueue(session: RelaySession) {
               ...(tokens?.length ? { tokens } : {}),
             });
             entry.text = text;
-            if (entry.message) {
-              entry.message.text = text;
-              if (tokens?.length) entry.message.tokens = tokens;
-              else delete entry.message.tokens;
-            }
+            if (entry.message) adoptSaved(entry.message, { text, tokens });
             entries = [...entries];
             emit();
           });
