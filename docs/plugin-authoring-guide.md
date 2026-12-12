@@ -1378,6 +1378,39 @@ change.
   can tag. Any other answer, or a throw, passes to the next.
 - Older hosts lack the method, so call it as `registerComposerDefault?.()`.
 
+When `ctx.conversation.composerRecipientSets === true`, `recipient` can also
+answer an array of pubkeys or `{ source: "latest-message" }`. Arrays replace the
+automatic recipients as a set. An empty array, or one with no currently eligible
+members, claims the default and leaves it empty, rather than trying another
+contribution. `undefined` still yields to later contributions and normal history.
+The first contribution in key order wins; throws and unrecognized answers yield.
+
+The latest-message source uses only the eligible agents tagged by the viewer's
+latest message in that conversation, respecting **Remember mentioned agents**.
+It never searches earlier messages or uses a Solo chat's member or main-agent
+fallback. No message, no eligible tags, or history still loading means empty.
+Later history, membership and name evidence may update an untouched prefill,
+including the Solo toolbar. A follow-up left after sending can seed again when
+reopened. Typing, clearing, attachments, manual picks and saved
+drafts keep their own recipients. New chats and message edits are unaffected;
+normal admission and send checks still apply. A set over the 32-recipient limit
+leaves the automatic audience empty. In an agent-only
+Solo chat an empty set requires the viewer to choose an agent before sending.
+
+For example, a contacts integration can answer `[contactKey]`, or `[]` while no
+contact is selected. An unrelated handoff integration can answer
+`{ source: "latest-message" }` to keep the last message's agent audience. Each
+decides when to contribute and owns its wording. Check the marker first: older
+hosts do not implement either form and must receive only their supported strings
+or `undefined`.
+
+The bundled Workspace provider exposes the same forms through its
+`composerDefault` prop when
+`ctx.conversation.workspaceSlots?.composerRecipientSets === true`. They affect
+only that workspace's main conversation or thread; adjacent conversations and
+other views keep their own defaults. A custom Workspace provider advertises this
+marker only if it implements the contract.
+
 ## Attention of hosted agents
 
 A hosted agent type (one with `remote`) can offer its agents' Interests and

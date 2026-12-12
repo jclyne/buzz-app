@@ -1,14 +1,20 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type {
   ComposerDefault,
+  ComposerRecipientSet,
   ContributionReader,
 } from "../conversation/contracts";
 import type { RelaySession } from "../relay/session";
+import { knownAgentPubkeys } from "../agents/known";
 import type { ComposerSession } from "./composer-session";
 import { mentionAdmission, mentionChannel } from "./mention-admission";
 import type { MentionRecipient } from "./mention-draft";
 
 type Roster = readonly MentionRecipient[];
+type ResolvedDefault = Readonly<{
+  kind: "single" | "set" | "latest-message";
+  recipients: readonly MentionRecipient[];
+}>;
 
 const unsubscribed = () => () => {};
 const warned = new Set<string>();
@@ -16,14 +22,14 @@ const warned = new Set<string>();
 /** A page's own default recipient (a workspace's `composerDefault`), read
  * like a plugin's: the same admission and name checks apply. */
 export function pageComposerDefault(
-  pubkey: string,
+  pubkey: string | ComposerRecipientSet,
 ): ContributionReader<ComposerDefault> {
   const entries = [
     {
       id: "page",
       key: "page",
       pluginId: "host",
-      revision: pubkey,
+      revision: JSON.stringify(pubkey),
       recipient: () => pubkey,
       subscribe: unsubscribed,
     },
@@ -31,8 +37,8 @@ export function pageComposerDefault(
   return { snapshot: () => entries, subscribe: unsubscribed };
 }
 
-/** The first plugin default, in contribution-key order, that this
- * conversation can tag under a known name, as `pubkey\nname`. */
+/** A stable snapshot of the first claiming default in contribution-key order.
+ * Sets claim even when their keys cannot currently be tagged. */
 function pluginDefaultKey(
   defaults: ContributionReader<ComposerDefault>,
   session: ComposerSession | RelaySession,
@@ -58,19 +64,41 @@ function pluginDefaultKey(
       }
       continue;
     }
-    if (
-      typeof pubkey !== "string" ||
-      !members.includes(pubkey) ||
-      !admits(pubkey)
-    )
-      continue;
-    // A tag reads `@Name`: wait for a known name rather than tag a key.
-    const name =
-      session.profiles.snapshot().get(pubkey)?.name ||
-      session.agentChoices
-        .snapshot()
-        .identities.find((agent) => agent.pubkey === pubkey)?.name;
-    if (name) return `${pubkey}\n${name}`;
+    const latest = !!(
+      pubkey &&
+      typeof pubkey === "object" &&
+      "source" in pubkey &&
+      pubkey.source === "latest-message"
+    );
+    const set = Array.isArray(pubkey);
+    if (!latest && !set && typeof pubkey !== "string") continue;
+    const agents = latest
+      ? knownAgentPubkeys(
+          session.profiles.snapshot(),
+          session.agentChoices.snapshot(),
+        )
+      : undefined;
+    const keys = latest ? members : Array.isArray(pubkey) ? pubkey : [pubkey];
+    const recipients = [...new Set(keys)].flatMap((key) => {
+      if (
+        typeof key !== "string" ||
+        !members.includes(key) ||
+        !admits(key) ||
+        (agents && !agents.has(key))
+      )
+        return [];
+      const name =
+        session.profiles.snapshot().get(key)?.name ||
+        session.agentChoices.snapshot().identities.find((a) => a.pubkey === key)
+          ?.name;
+      return name ? [{ pubkey: key, name }] : [];
+    });
+    // A set claims the slot even when none of its members can be tagged.
+    if (latest || set || recipients.length)
+      return JSON.stringify({
+        kind: latest ? "latest-message" : set ? "set" : "single",
+        recipients,
+      });
   }
   return undefined;
 }
@@ -85,7 +113,7 @@ export function usePluginComposerDefault(
   enabled: boolean,
   inviteAgents: boolean,
   roster: Roster | undefined,
-): MentionRecipient | undefined {
+): ResolvedDefault | undefined {
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!enabled || !defaults) return unsubscribed();
@@ -109,11 +137,13 @@ export function usePluginComposerDefault(
       const offChannels = session.channels.subscribeList(listener);
       const offProfiles = session.profiles.subscribe(listener);
       const offChoices = session.agentChoices.subscribe(listener);
+      const offArchives = session.archives?.subscribe(listener);
       return () => {
         offDefaults();
         offChannels();
         offProfiles();
         offChoices();
+        offArchives?.();
         for (const off of sources) off();
       };
     },
@@ -125,6 +155,5 @@ export function usePluginComposerDefault(
       : undefined,
   );
   if (!key) return undefined;
-  const at = key.indexOf("\n");
-  return { pubkey: key.slice(0, at), name: key.slice(at + 1) };
+  return JSON.parse(key) as ResolvedDefault;
 }

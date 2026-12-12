@@ -157,6 +157,8 @@ export type Conversation = {
   composerDefaults: ContributionReader<ComposerDefault>;
   /** Names who a top-level composer starts addressed to; see `ComposerDefault`. */
   registerComposerDefault(value: ComposerDefault): void;
+  /** Composer defaults accept explicit sets and the latest-message source. */
+  readonly composerRecipientSets?: true;
   /** Publishes a message a send gate kept, as the same event the composer
    * would have sent, and resolves to its event id. It doesn't repeat the
    * composer's checks. Rejects when the session can't send it. */
@@ -315,6 +317,7 @@ export class ConversationService extends Service implements Conversation {
   readonly detailsPolicies;
   private readonly detailsPolicyEntries;
   readonly composerDefaults;
+  readonly composerRecipientSets = true as const;
   private readonly composerDefaultEntries;
   private readonly tabEntries;
   private readonly workspaceEntries;

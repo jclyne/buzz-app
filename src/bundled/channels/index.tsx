@@ -117,6 +117,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         aside: true,
         replyHold: true,
         composerDefault: true,
+        composerRecipientSets: true,
         openMessage: true,
       },
     },

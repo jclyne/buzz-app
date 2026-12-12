@@ -102,6 +102,15 @@ const secondProfile = () =>
   );
 const delayed = new URLSearchParams(location.search).has("delayed-profiles");
 const testControls = new URLSearchParams(location.search).has("test-controls");
+const recipientSets = new URLSearchParams(location.search).has(
+  "recipient-sets",
+);
+let contactRecipients: readonly string[] | undefined;
+const recipientListeners = new Set<() => void>();
+function setContactRecipients(value: readonly string[] | undefined) {
+  contactRecipients = value;
+  for (const listener of recipientListeners) listener();
+}
 const supplement = new URLSearchParams(location.search).get("supplement");
 const channels = new URLSearchParams(location.search).has("channels");
 const stream = new URLSearchParams(location.search).has("stream");
@@ -259,6 +268,7 @@ const owner = createRelaySession(
           profile(viewer, { name: "Viewer" }),
           profile(first, {
             name: delayed ? "Mary Jane" : "Honey",
+            ...(recipientSets ? { is_agent: true } : {}),
             picture: "https://avatars.test/bestie.png",
           }),
           secondProfile(),
@@ -315,6 +325,10 @@ const owner = createRelaySession(
       },
       async publish(event) {
         publications.push(event);
+        if (recipientSets && event.kind === 9) {
+          history.push(event);
+          incoming([event]);
+        }
         // The relay applies an addition to the roster it serves next.
         const added = event.tags.find(([name]) => name === "p")?.[1];
         if (event.kind === 9000 && added && !members.includes(added)) {
@@ -380,6 +394,47 @@ const plugins = createPluginManager(context, {
       ({ manifest }) =>
         channels && ["buzz.channels", "buzz.links"].includes(manifest.id),
     ),
+    ...(recipientSets
+      ? [
+          {
+            manifest: {
+              id: "test.contacts",
+              name: "Contacts example",
+              apiVersion: 1,
+            },
+            module: {
+              inject: ["conversation"],
+              apply(ctx) {
+                ctx.conversation.registerComposerDefault({
+                  id: "recipients",
+                  recipient: () => contactRecipients,
+                  subscribe(listener) {
+                    recipientListeners.add(listener);
+                    return () => recipientListeners.delete(listener);
+                  },
+                });
+              },
+            },
+          },
+          {
+            manifest: {
+              id: "test.handoff",
+              name: "Handoff example",
+              apiVersion: 1,
+            },
+            module: {
+              inject: ["conversation"],
+              apply(ctx) {
+                ctx.conversation.registerComposerDefault({
+                  id: "recipients",
+                  recipient: () => ({ source: "latest-message" }),
+                  subscribe: () => () => {},
+                });
+              },
+            },
+          },
+        ]
+      : []),
     ...(supplement !== null
       ? [
           {
@@ -573,6 +628,7 @@ function Fixture() {
   const [replyParent, setReplyParent] = useState(invocation?.anchorId);
   const [disabled, setDisabled] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
+  const [composerVisit, setComposerVisit] = useState(0);
   return (
     <main
       style={
@@ -587,6 +643,25 @@ function Fixture() {
             }
       }
     >
+      {recipientSets && (
+        <nav aria-label="Recipient examples">
+          <button
+            type="button"
+            onClick={() => setContactRecipients([first.pubkey])}
+          >
+            Use contact
+          </button>
+          <button type="button" onClick={() => setContactRecipients(undefined)}>
+            Use latest message
+          </button>
+          <button type="button" onClick={() => setContactRecipients([])}>
+            No recipients
+          </button>
+          <button type="button" onClick={() => setComposerVisit((n) => n + 1)}>
+            Reopen composer
+          </button>
+        </nav>
+      )}
       {invocation && (
         <button
           type="button"
@@ -616,11 +691,20 @@ function Fixture() {
           <button
             type="button"
             onClick={() => {
-              // The viewer's latest message tagged an agent, as when the
+              // The viewer's latest message tagged agents, as when the
               // channel's history lands after its composer mounted.
-              const sent = message(viewer, "c", "@Honey hi", ++time, [
-                ["p", second.pubkey],
-              ]);
+              const sent = message(
+                viewer,
+                "c",
+                recipientSets ? "Hello" : "@Honey hi",
+                ++time,
+                recipientSets
+                  ? [
+                      ["p", first.pubkey],
+                      ["p", second.pubkey],
+                    ]
+                  : [["p", second.pubkey]],
+              );
               history.push(sent);
               owner.session.channels.ensure("c");
               incoming([sent]);
@@ -635,6 +719,7 @@ function Fixture() {
       )}
       <div style={{ width: "100%", maxWidth: 720 }}>
         <MessageComposer
+          key={composerVisit}
           evidenceOwner={hostComposerProvenance}
           extensions={conversation}
           disabled={disabled}

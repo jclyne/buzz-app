@@ -583,6 +583,12 @@ export type ConversationExtensions = Readonly<{
   detailsPolicies?: ContributionReader<DetailsPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
 }>;
+/** An opt-in automatic recipient set, or the eligible agents tagged by the
+ * viewer's latest message in this conversation. Empty sets suppress fallback;
+ * neither form changes a saved draft or anything the viewer edited. */
+export type ComposerRecipientSet =
+  | readonly string[]
+  | Readonly<{ source: "latest-message" }>;
 /** Who a conversation's top-level composer starts addressed to, such as the
  * agent a channel is assigned to. While the composer holds nothing the viewer
  * typed, edited or attached, Buzz tags this recipient instead of the agents
@@ -598,10 +604,20 @@ export type ConversationExtensions = Readonly<{
  * answers a key that can be tagged in that conversation wins. Any other
  * answer, or a throw, passes to the next. `recipient` must answer at once
  * from local state: Buzz asks on render. Call the listener given to
- * `subscribe` whenever an answer may have changed. */
+ * `subscribe` whenever an answer may have changed.
+ *
+ * With `conversation.composerRecipientSets`, an array claims the default even
+ * when empty or all its keys are ineligible. `{ source: "latest-message" }`
+ * takes only the eligible agents tagged by the viewer's latest message here,
+ * respecting their history preference; it never searches older messages or
+ * falls back to other defaults. These forms also refresh an untouched Solo
+ * toolbar. Membership, name resolution and send checks still apply. */
 export type ComposerDefault = Readonly<{
   id: string;
-  recipient(channelId: string, session: RelaySession): string | undefined;
+  recipient(
+    channelId: string,
+    session: RelaySession,
+  ): string | ComposerRecipientSet | undefined;
   subscribe(listener: () => void): () => void;
 }>;
 /** Decides whether a message a conversation composer is about to publish
@@ -860,6 +876,8 @@ export type WorkspaceSlots = Readonly<{
   aside?: true;
   replyHold?: true;
   composerDefault?: true;
+  /** `composerDefault` accepts a `ComposerRecipientSet`. */
+  composerRecipientSets?: true;
   /** The workspace's `ref` takes a `ConversationWorkspaceHandle`. */
   openMessage?: true;
 }>;
@@ -969,8 +987,10 @@ export type ConversationWorkspaceProps = {
    * edited or attached, follows a changed value, and tags it again after a
    * send that addressed no one. A saved draft keeps its own recipients.
    * Conversations the workspace opens beside it, and the same thread shown
-   * elsewhere, keep their usual seed. */
-  composerDefault?: string | undefined;
+   * elsewhere, keep their usual seed. With `workspaceSlots.composerRecipientSets`,
+   * arrays and the latest-message source also follow while untouched, including
+   * empty answers; see `ComposerRecipientSet`. New chat composers are unaffected. */
+  composerDefault?: string | ComposerRecipientSet | undefined;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,

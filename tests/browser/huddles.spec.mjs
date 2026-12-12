@@ -910,7 +910,7 @@ test("detached regular composer keeps failed drafts, uploads real file bytes and
         );
       }),
     )
-    .toEqual({ text: "", recipients: [] });
+    .toEqual({ text: "", recipients: [], afterSend: true });
   await expect(editor).toHaveText("");
   await expect(editor).toBeFocused();
   const sent = await page.evaluate(() => window.huddleFixture.stats.sent);

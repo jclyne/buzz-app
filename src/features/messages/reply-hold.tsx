@@ -7,6 +7,7 @@ import {
 } from "react";
 import { clearView, readView, writeView } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
+import type { ComposerRecipientSet } from "../conversation/contracts";
 import { followUpQueue } from "./follow-up-queue";
 import {
   composerSchema,
@@ -28,7 +29,7 @@ type ReplyHold = {
    * the held text when it mounts, however late its conversation loads. */
   release?: number | undefined;
   /** The workspace's `composerDefault`, for its main composer only. */
-  composerDefault?: string | undefined;
+  composerDefault?: string | ComposerRecipientSet | undefined;
 };
 
 type Draft = Omit<ReplyHold, "held">;
@@ -66,7 +67,7 @@ export function ReplyHold({
   id: string;
   held: boolean;
   /** Who the main composer starts addressed to; see ConversationWorkspaceProps. */
-  composerDefault?: string | undefined;
+  composerDefault?: string | ComposerRecipientSet | undefined;
   /** Identifies the target shown; a release confirms only this one. */
   target: string;
   /** The target's chat, whose queued messages wait while held. */

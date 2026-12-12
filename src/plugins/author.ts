@@ -214,6 +214,7 @@ export type {
   IdentityMark,
   ConversationKind,
   ComposerDefault,
+  ComposerRecipientSet,
   DetailsPolicy,
   DetailsPolicyContext,
   OutgoingMessage,

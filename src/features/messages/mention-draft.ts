@@ -67,6 +67,11 @@ export type MentionDraft = {
   pending?: readonly PendingMention[];
   document?: ComposerSnapshot;
 };
+/** Persisted after send acceptance, unlike a deliberately saved empty draft.
+ * `mentionDraft()` drops the marker, so subsequent editor writes own the draft. */
+export function emptySentDraft(): MentionDraft & { afterSend: true } {
+  return { text: "", recipients: [], afterSend: true };
+}
 // A name ends at the next character that is not a letter, mark, digit or
 // underscore. The timeline also ends a signed name at punctuation, quotes and
 // the inline Markdown delimiters *, ~ and `, so typing `’s` or a closing

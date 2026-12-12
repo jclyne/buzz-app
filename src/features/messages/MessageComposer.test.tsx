@@ -65,6 +65,7 @@ import type {
   ComposerAnnotator,
   ComposerAnnotatorProps,
   ComposerDefault,
+  ComposerRecipientSet,
   InlineRenderer,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
@@ -198,8 +199,9 @@ const soloList = {
     },
   ],
 };
-/** What every send saves for its key; remembered agents are not a draft. */
+/** Deliberate clears and peer writes remain distinct from accepted sends. */
 const emptied = { text: "", recipients: [] };
+const sentEmpty = { ...emptied, afterSend: true };
 /** The message the fixture send ("channel-id") started, as ThreadPanel supplies
  * the viewer's latest message in that thread. */
 const startedSeed = (mentions: readonly string[]) =>
@@ -567,7 +569,7 @@ function mount(
   // Whether the reader has shown this composer is the target's.
   let known = true;
   // A page workspace's composerDefault, once a test sets it.
-  let workspaceDefault: string | undefined;
+  let workspaceDefault: string | ComposerRecipientSet | undefined;
   const holding = (node: ReactNode) =>
     held === undefined && workspaceDefault === undefined ? (
       node
@@ -668,7 +670,7 @@ function mount(
     },
     /** Shows the composer as a page workspace's main composer whose
      * `composerDefault` is `pubkey`. */
-    setWorkspaceDefault(pubkey: string | undefined) {
+    setWorkspaceDefault(pubkey: string | ComposerRecipientSet | undefined) {
       workspaceDefault = pubkey;
       view.rerender(tree());
     },
@@ -10315,7 +10317,7 @@ it("remembers agents in memory at the root and in the thread the send started, s
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
   // The root keeps the follow-up in memory; the send saves only the empty stub.
   expect(h.input()).toHaveValue("@Honey ");
-  expect(readView("scope", "draft:channel", "")).toEqual(emptied);
+  expect(readView("scope", "draft:channel", "")).toEqual(sentEmpty);
   // The thread has no draft until the user acts there.
   expect(viewRevision("scope", "draft:channel:thread:channel-id")).toBeNull();
   h.retarget({
@@ -10335,7 +10337,7 @@ it("remembers agents in memory at the root and in the thread the send started, s
   expect(h.messages.reply.mock.calls[0]?.[3]).toEqual([first.pubkey]);
   expect(h.input()).toHaveValue("@Honey ");
   expect(readView("scope", "draft:channel:thread:channel-id", "")).toEqual(
-    emptied,
+    sentEmpty,
   );
 });
 
@@ -10401,7 +10403,7 @@ it("ends the remembered chain at the root when the viewer's latest message tagge
 });
 
 /** A plugin default that answers `current` for the "channel" conversation. */
-function pluginDefault(initial?: string) {
+function pluginDefault(initial?: string | ComposerRecipientSet) {
   let current = initial;
   const listeners = new Set<() => void>();
   const entry: Contribution<ComposerDefault> = {
@@ -10418,12 +10420,13 @@ function pluginDefault(initial?: string) {
   const none: readonly never[] = [];
   const entries = [entry];
   return {
+    entry,
     extensions: {
       tools: { snapshot: () => none, subscribe: () => () => {} },
       inline: { snapshot: () => none, subscribe: () => () => {} },
       composerDefaults: { snapshot: () => entries, subscribe: () => () => {} },
     },
-    answer(next: string | undefined) {
+    answer(next: string | ComposerRecipientSet | undefined) {
       act(() => {
         current = next;
         for (const listener of listeners) listener();
@@ -10612,6 +10615,11 @@ it("starts a workspace's thread composer addressed to its composerDefault, whoev
   expect(h.input()).toHaveValue("@Honey ");
   h.setWorkspaceDefault(second.pubkey);
   expect(h.input()).toHaveValue("@Bea ");
+  // Withdrawing a default restores the same history seed without a remount.
+  h.setWorkspaceDefault(undefined);
+  expect(h.input()).toHaveValue("@Honey ");
+  h.setWorkspaceDefault(second.pubkey);
+  expect(h.input()).toHaveValue("@Bea ");
   expect(viewRevision("scope", "draft:channel:thread:channel-id")).toBeNull();
   // The viewer's latest reply tagged no one: the default stays.
   h.retarget({ threadSeed: startedSeed([]) });
@@ -10661,6 +10669,332 @@ it("puts a workspace's composerDefault in its own Solo chat's pill", () => {
   expect(pillNamed("Bea")).toBeInTheDocument();
   expect(h.input()).toHaveValue("");
 });
+
+it.each(["channel", "thread", "solo"])(
+  "refreshes an opt-in recipient set in an untouched %s composer without fallback",
+  (place) => {
+    const viewer = "e".repeat(64);
+    const h =
+      place === "solo"
+        ? mountSoloChat([first.pubkey, second.pubkey], { viewer }).h
+        : mount(
+            place === "thread" ? { threadRootId: "channel-id" } : {},
+            undefined,
+            viewer,
+          );
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Ada", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+      ]),
+    );
+    const history = (mentions: readonly string[]) => {
+      h.setRows([
+        editableMessage({
+          id: "1".repeat(64),
+          authorId: viewer,
+          mentions: [first.pubkey],
+        }),
+        editableMessage({ id: "2".repeat(64), authorId: viewer, mentions }),
+        editableMessage({
+          id: "3".repeat(64),
+          authorId: second.pubkey,
+          mentions: [second.pubkey],
+        }),
+      ]);
+      if (place === "thread") h.retarget({ threadSeed: startedSeed(mentions) });
+    };
+    const recipients = () =>
+      (h.commands().audience?.recipients ?? h.commands().recipients).map(
+        ({ pubkey }) => pubkey,
+      );
+    history([first.pubkey, second.pubkey]);
+    h.setWorkspaceDefault({ source: "latest-message" });
+    expect(recipients()).toEqual([first.pubkey, second.pubkey]);
+    h.setWorkspaceDefault([second.pubkey]);
+    expect(recipients()).toEqual([second.pubkey]);
+    h.setWorkspaceDefault({ source: "latest-message" });
+    expect(recipients()).toEqual([first.pubkey, second.pubkey]);
+    h.setWorkspaceDefault([]);
+    expect(recipients()).toEqual([]);
+    h.setWorkspaceDefault({ source: "latest-message" });
+    history(["f".repeat(64)]);
+    expect(recipients()).toEqual([]);
+    history([]);
+    expect(recipients()).toEqual([]);
+    h.remount();
+    expect(recipients()).toEqual([]);
+    history([first.pubkey]);
+    expect(recipients()).toEqual([first.pubkey]);
+    h.setWorkspaceDefault([second.pubkey]);
+    expect(recipients()).toEqual([second.pubkey]);
+    h.setWorkspaceDefault(undefined);
+    expect(recipients()).toEqual([first.pubkey]);
+    h.setWorkspaceDefault({ source: "latest-message" });
+    expect(recipients()).toEqual([first.pubkey]);
+    act(() => {
+      setRememberAgentsPreference(false);
+    });
+    expect(recipients()).toEqual([]);
+    act(() => {
+      setRememberAgentsPreference(true);
+    });
+    expect(recipients()).toEqual([first.pubkey]);
+    expect(
+      viewRevision(
+        "scope",
+        place === "thread"
+          ? "draft:channel:thread:channel-id"
+          : "draft:channel",
+      ),
+    ).toBeNull();
+    act(() => {
+      h.input().setSelectionRange(
+        h.input().value.length,
+        h.input().value.length,
+      );
+      h.commands().insertText("My draft");
+    });
+    h.setWorkspaceDefault([second.pubkey]);
+    expect(recipients()).toEqual([first.pubkey]);
+    h.remount();
+    expect(recipients()).toEqual([first.pubkey]);
+  },
+);
+
+it("keeps an empty or ineligible winning contribution ahead of other defaults", () => {
+  const preferred = pluginDefault([]);
+  const fallback = pluginDefault(second.pubkey);
+  const entries = [
+    {
+      ...preferred.entry,
+      key: "a/contacts",
+    },
+    {
+      ...fallback.entry,
+      key: "b/handoff",
+    },
+  ];
+  const h = mount({
+    extensions: {
+      ...preferred.extensions,
+      composerDefaults: { snapshot: () => entries, subscribe: () => () => {} },
+    },
+  });
+  h.setProfiles(new Map([[second.pubkey, { name: "Bea", isAgent: true }]]));
+  expect(h.input()).toHaveValue("");
+  preferred.answer(["f".repeat(64)]);
+  expect(h.input()).toHaveValue("");
+  preferred.answer(undefined);
+  expect(h.input()).toHaveValue("@Bea ");
+});
+
+it("refreshes latest-message recipients as names, archives and membership settle", () => {
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  const channelListeners = new Set<() => void>();
+  const archiveListeners = new Set<() => void>();
+  let members = [first.pubkey, second.pubkey];
+  let list = {
+    status: "ready" as const,
+    channels: [{ id: "channel", members }],
+  };
+  let archived = false;
+  h.retarget({
+    session: {
+      ...h.session,
+      channels: {
+        ...h.session.channels,
+        list: () => list,
+        subscribeList(listener: () => void) {
+          channelListeners.add(listener);
+          return () => channelListeners.delete(listener);
+        },
+      },
+      archives: {
+        snapshot: () => (archived ? firstArchived : noArchives),
+        subscribe(listener: () => void) {
+          archiveListeners.add(listener);
+          return () => archiveListeners.delete(listener);
+        },
+      },
+    } as unknown as RelaySession,
+  });
+  h.setRows([
+    editableMessage({
+      authorId: viewer,
+      mentions: [first.pubkey, second.pubkey],
+    }),
+  ]);
+  h.setWorkspaceDefault({ source: "latest-message" });
+  expect(h.input()).toHaveValue("");
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("@Ada @Bea ");
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Renamed", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("@Renamed @Bea ");
+  act(() => {
+    archived = true;
+    for (const listener of archiveListeners) listener();
+  });
+  expect(h.input()).toHaveValue("@Bea ");
+  act(() => {
+    members = [first.pubkey];
+    list = { status: "ready", channels: [{ id: "channel", members }] };
+    for (const listener of channelListeners) listener();
+  });
+  expect(h.input()).toHaveValue("");
+  act(() => {
+    archived = false;
+    for (const listener of archiveListeners) listener();
+  });
+  expect(h.input()).toHaveValue("@Renamed ");
+});
+
+it("preserves manual Solo choices and requires a choice before an empty opt-in set sends", async () => {
+  const { h } = mountSoloChat([first.pubkey, second.pubkey]);
+  h.retarget({
+    session: {
+      ...h.session,
+      channels: { ...h.session.channels, list: () => soloList },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          members: [first.pubkey, second.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+    } as unknown as RelaySession,
+  });
+  h.setWorkspaceDefault([]);
+  expect(pillNamed("")).toBeInTheDocument();
+  h.fill("Ready to send");
+  h.submit();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(screen.getByText("Choose an agent to send")).toBeVisible();
+  act(() =>
+    h.commands().audience?.only([{ pubkey: second.pubkey, name: "Bea" }]),
+  );
+  h.setWorkspaceDefault([first.pubkey]);
+  expect(pillNamed("Bea")).toBeInTheDocument();
+  h.remount();
+  expect(pillNamed("Bea")).toBeInTheDocument();
+  expect(h.input()).toHaveValue("Ready to send");
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled(),
+  );
+  h.submit();
+  await waitFor(() =>
+    expect({
+      sent: h.messages.send.mock.calls.length,
+      errors: screen.queryAllByRole("alert").map((node) => node.textContent),
+    }).toMatchObject({ sent: 1 }),
+  );
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([second.pubkey]);
+});
+
+it("keeps a manually cleared recipient set empty across mode changes and remounts", () => {
+  const h = mount({
+    threadRootId: "channel-id",
+    threadSeed: startedSeed([first.pubkey]),
+  });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  h.setWorkspaceDefault([first.pubkey]);
+  act(() => h.input().removeRecipient(first.pubkey));
+  expect(h.input()).toHaveValue("");
+  h.setWorkspaceDefault([second.pubkey]);
+  expect(h.input()).toHaveValue("");
+  h.setWorkspaceDefault({ source: "latest-message" });
+  expect(h.input()).toHaveValue("");
+  h.remount();
+  expect(h.input()).toHaveValue("");
+});
+
+it.each(
+  [false, true].flatMap((thread) =>
+    ["manual clear", "peer write"].map((kind) => ({ thread, kind })),
+  ),
+)(
+  "restores opt-in recipients from history after a sent draft remounts (thread: $thread; $kind)",
+  async ({ thread, kind }) => {
+    const viewer = "e".repeat(64);
+    const retired = vi.fn();
+    const h = mount(
+      {
+        onDraftSaved: retired,
+        ...(thread ? { threadRootId: "channel-id" } : {}),
+      },
+      undefined,
+      viewer,
+    );
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Ada", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+      ]),
+    );
+    h.setWorkspaceDefault([first.pubkey, second.pubkey]);
+    act(() => {
+      h.input().setSelectionRange(
+        h.input().value.length,
+        h.input().value.length,
+      );
+      h.commands().insertText("A sent reply");
+    });
+    const send = thread ? h.messages.reply : h.messages.send;
+    const id = "d".repeat(64);
+    send.mockReturnValueOnce(id);
+    h.submit();
+    await waitFor(() => expect(retired).toHaveBeenCalledExactlyOnceWith(id));
+    const recipients = send.mock.calls[0]?.[thread ? 3 : 2];
+    expect(recipients).toEqual([first.pubkey, second.pubkey]);
+    const key = thread ? "draft:channel:thread:channel-id" : "draft:channel";
+    const sentRevision = viewRevision("scope", key);
+    expect(sentRevision).not.toBeNull();
+    expect(readView("scope", key, null)).toEqual(sentEmpty);
+    const sent = editableMessage({
+      id,
+      authorId: viewer,
+      mentions: [first.pubkey, second.pubkey],
+      ...(thread ? { threadRootId: "channel-id" } : {}),
+    });
+    h.setRows([sent]);
+    if (thread) h.retarget({ threadSeed: sent });
+    h.setWorkspaceDefault({ source: "latest-message" });
+    h.remount();
+    expect(h.input()).toHaveValue("@Ada @Bea ");
+    expect(viewRevision("scope", key)).toBe(sentRevision);
+
+    if (kind === "manual clear") h.fill("");
+    else act(() => writeView("scope", key, emptied));
+    h.remount();
+    expect(h.input()).toHaveValue("");
+    expect(viewRevision("scope", key)).not.toBeNull();
+    expect(viewRevision("scope", key)).not.toBe(sentRevision);
+    expect(readView("scope", key, null)).not.toHaveProperty("afterSend");
+    h.setWorkspaceDefault([second.pubkey]);
+    h.remount();
+    expect(h.input()).toHaveValue("");
+    if (kind === "manual clear") h.fill("Saved edit");
+    else act(() => writeView("scope", key, "Saved edit"));
+    h.remount();
+    expect(h.input()).toHaveValue("Saved edit");
+  },
+);
 
 it("prefers a workspace's composerDefault to a plugin's in its channel composer", () => {
   const defaults = pluginDefault(first.pubkey);
@@ -10866,7 +11200,7 @@ it("seeds over the follow-up a send leaves once a newer message of the viewer's 
     own("4", [second.pubkey]),
   ]);
   expect(h.input()).toHaveValue("@Bea ");
-  expect(readView("scope", "draft:channel", "")).toEqual(emptied);
+  expect(readView("scope", "draft:channel", "")).toEqual(sentEmpty);
 });
 
 it("seeds from history over a follow-up an earlier release saved as the draft, until the first save replaces it", () => {
@@ -16019,7 +16353,7 @@ it("locks the composer until the sent draft's cleanup succeeds, keeping the reme
   await h.user.click(
     screen.getByRole("button", { name: "Retry draft cleanup" }),
   );
-  expect(readView("scope", "draft:channel", "")).toEqual(emptied);
+  expect(readView("scope", "draft:channel", "")).toEqual(sentEmpty);
   expect(h.input()).toHaveValue("@Honey ");
   expect(retired).toHaveBeenCalledOnce();
   expect(h.messages.send).toHaveBeenCalledOnce();

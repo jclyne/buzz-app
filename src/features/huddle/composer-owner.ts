@@ -3,7 +3,7 @@ import { viewerMember } from "../relay/membership";
 import { communityFromScope, relayGifRequests } from "../relay/gifs";
 import { onAutomatic } from "../agents/recommended";
 import { MAX_VOICE_SECONDS } from "../relay/voice-media";
-import { mentionDraft } from "../messages/mention-draft";
+import { emptySentDraft } from "../messages/mention-draft";
 import {
   draftRetirementCursor,
   retireViewDraft,
@@ -331,7 +331,7 @@ export function createHuddleComposerOwner(
           scope,
           key,
           draft === "null" ? null : draft,
-          JSON.stringify(mentionDraft("")),
+          JSON.stringify(emptySentDraft()),
           cursor,
         );
         for (const file of files) release(file);

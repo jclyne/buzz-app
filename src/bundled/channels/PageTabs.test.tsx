@@ -53,7 +53,7 @@ vi.mock("./ConversationTab", async () => {
   // What the tab's own composer reads, as the real tab claims it.
   const Composer = () => {
     const { composerDefault } = hold.useReplyHold();
-    return composerDefault ? (
+    return typeof composerDefault === "string" ? (
       <p>Composer addressed to {composerDefault}</p>
     ) : null;
   };
