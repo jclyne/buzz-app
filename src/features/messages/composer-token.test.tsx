@@ -178,6 +178,56 @@ it("keeps typing right after a chip out of the chip's undo step", async () => {
   expect(f.input).toHaveValue("Use ");
 });
 
+it("keeps typing right after a chip's update or removal out of that undo step", async () => {
+  const user = userEvent.setup();
+  const chip = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    context: "Ship it",
+  };
+  const removers: (() => boolean)[] = [];
+  const f = mount("Use ", 16000, (_token, _returnCaret, remove) => {
+    removers.push(remove);
+    return null;
+  });
+  act(() => {
+    expect(f.input.insertChip(chip)).toBe(true);
+  });
+  const cleared = { ...chip, context: "" };
+  const typeAfter = async (change: () => boolean) => {
+    // History joins edits less than 500ms apart; hold the clock still.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      act(() => {
+        expect(change()).toBe(true);
+      });
+      await user.keyboard("x");
+    } finally {
+      now.mockRestore();
+    }
+    act(() => f.input.undo(false));
+  };
+  // Undo takes back only the typing: the old context stays gone.
+  // Typing right before the chip touches the updated node.
+  act(() => f.input.setSelectionRange(4, 4));
+  await typeAfter(() => f.input.updateChips(() => true, cleared));
+  expect(f.input).toHaveValue("Use Launch plan ");
+  expect(chips(f.draft()).map((c) => c.token)).toEqual([cleared]);
+  act(() =>
+    f.input.setSelectionRange(f.input.value.length, f.input.value.length),
+  );
+  await typeAfter(() => f.input.removeChips(() => true));
+  expect(chips(f.draft())).toEqual([]);
+  act(() => f.input.undo(false));
+  expect(chips(f.draft()).map((c) => c.token)).toEqual([cleared]);
+  const remove = removers.at(-1);
+  if (!remove) throw new Error("Chip did not render");
+  await typeAfter(remove);
+  expect(chips(f.draft())).toEqual([]);
+});
+
 it("writes a skill chip as `$name` and shows the name alone", () => {
   const skill: ComposerToken = {
     kind: "skill",

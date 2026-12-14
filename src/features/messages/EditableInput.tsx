@@ -1891,6 +1891,8 @@ export function EditableInput({
         tr.delete(from, tr.doc.textBetween(to, next) === " " ? next : to);
       }
       editor.dispatch(tr);
+      // Typing right after is an undo step of its own, as after an insert.
+      separateHistory = true;
       return true;
     };
     const updateChips = (
@@ -1915,6 +1917,8 @@ export function EditableInput({
       });
       if (!hit || !accepts(tr.doc)) return false;
       editor.dispatch(tr);
+      // Undo after typing must not bring back the chip's old context.
+      separateHistory = true;
       return true;
     };
     /** True, or the reason shown by the host. The link must survive its context. */
@@ -4062,6 +4066,8 @@ export function EditableInput({
     const next = Math.min(to + 1, tr.doc.content.size);
     tr.delete(pos, tr.doc.textBetween(to, next) === " " ? next : to);
     editor.dispatch(tr);
+    // Typing right after is an undo step of its own, as after an insert.
+    editor.dispatch(closeHistory(editor.state.tr));
     return true;
   };
   // Closing a chip's details returns the caret to right after the chip. A
