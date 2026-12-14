@@ -135,10 +135,12 @@ export function lifecycleSettings(
   id: string,
   viewer: string,
   relayAuthor: string,
+  /** The roster's signer: the channel's membership authority, if any. */
+  rosterAuthor = relayAuthor,
 ): ChannelLifecycleSettings {
   const metadata = lifecycleRecord(events, 39000, id, relayAuthor);
   const admins = lifecycleRecord(events, 39001, id, relayAuthor);
-  const roster = lifecycleRecord(events, 39002, id, relayAuthor);
+  const roster = lifecycleRecord(events, 39002, id, rosterAuthor);
   if (!metadata || !admins || !roster)
     throw new Error("Current channel permissions could not be verified");
   const type = channelTypeTag(metadata);

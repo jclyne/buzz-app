@@ -53,12 +53,14 @@ export function memberAuthority(
   viewer: string,
   relayAuthor: string,
   soloMemberRoleUpdates = false,
+  /** The roster's signer: the channel's membership authority, if any. */
+  rosterAuthor = relayAuthor,
 ): MemberAuthority {
   if (events.some((event) => ![39000, 39001, 39002].includes(event.kind)))
     throw new Error("Unexpected channel membership response");
   const metadata = lifecycleRecord(events, 39000, channelId, relayAuthor);
   const admins = lifecycleRecord(events, 39001, channelId, relayAuthor);
-  const roster = lifecycleRecord(events, 39002, channelId, relayAuthor);
+  const roster = lifecycleRecord(events, 39002, channelId, rosterAuthor);
   if (!metadata || !admins || !roster)
     throw new Error(
       "Current member roles could not be verified. Refresh members and roles.",

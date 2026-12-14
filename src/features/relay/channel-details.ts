@@ -93,6 +93,7 @@ export function createChannelDetails({
   labels = false,
   viewer,
   relayAuthor,
+  rosterSigner = () => relayAuthor,
   canAccess,
   acceptDiscovery,
 }: {
@@ -102,6 +103,9 @@ export function createChannelDetails({
   labels?: boolean;
   viewer: string;
   relayAuthor: string;
+  /** Who signs a channel's kind:39002: its membership authority (NIP-MA)
+   * where it has one, else the relay. */
+  rosterSigner?: ((id: string) => string) | undefined;
   canAccess(id: string): boolean;
   acceptDiscovery(events: readonly RelayEvent[]): void;
 }) {
@@ -180,7 +184,7 @@ export function createChannelDetails({
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
         consistency: "strong" as const,
-        authors: [relayAuthor],
+        authors: [kind === 39002 ? rosterSigner(id) : relayAuthor],
         "#d": [id],
         limit: 1,
       })),
@@ -190,7 +194,7 @@ export function createChannelDetails({
     assertAccess(id);
     if (events.some((event) => ![39000, 39001, 39002].includes(event.kind)))
       throw new Error("Unexpected channel details response.");
-    return detailsSettings(events, id, viewer, relayAuthor);
+    return detailsSettings(events, id, viewer, relayAuthor, rosterSigner(id));
   }
   async function confirm(
     id: string,

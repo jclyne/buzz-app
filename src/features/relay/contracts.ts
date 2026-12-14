@@ -344,6 +344,9 @@ export interface ChannelQueries {
   discoveryRevision?(): number;
   /** Bounded discovery lookup; never inserts public previews into list(). */
   get?(channelId: string): ChannelSummary | undefined;
+  /** Who signs this channel's kind:39002: its membership authority (NIP-MA)
+   * when known metadata names one, else the relay. */
+  rosterSigner?(channelId: string): string;
   resolve?(
     channelIds: readonly string[],
     options?: ChannelReadOptions,

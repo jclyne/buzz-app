@@ -53,6 +53,7 @@ export function createMemberAdministration({
   writer,
   viewer,
   relayAuthor,
+  rosterSigner = () => relayAuthor,
   canAccess,
   acceptDiscovery,
 }: {
@@ -60,6 +61,9 @@ export function createMemberAdministration({
   writer?: ReadTransport["memberAdministration"];
   viewer: string;
   relayAuthor: string;
+  /** Who signs a channel's kind:39002: its membership authority (NIP-MA)
+   * where it has one, else the relay. */
+  rosterSigner?: ((id: string) => string) | undefined;
   canAccess(id: string): boolean;
   acceptDiscovery(events: readonly RelayEvent[]): void;
 }) {
@@ -88,7 +92,7 @@ export function createMemberAdministration({
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
         consistency: "strong" as const,
-        authors: [relayAuthor],
+        authors: [kind === 39002 ? rosterSigner(id) : relayAuthor],
         "#d": [id],
         limit: 1,
       })),
@@ -104,6 +108,7 @@ export function createMemberAdministration({
         viewer,
         relayAuthor,
         writer?.soloMemberRoleUpdates === true,
+        rosterSigner(id),
       ),
     };
   }

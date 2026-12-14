@@ -161,12 +161,19 @@ export function detailsSettings(
   id: string,
   viewer: string,
   relayAuthor: string,
+  rosterAuthor = relayAuthor,
 ) {
   const metadata = lifecycleRecord(events, 39000, id, relayAuthor);
   if (!metadata)
     throw new Error("Current channel details could not be verified.");
   // Reuse exact roster/admin validation, not cached roster roles or local key custody.
-  const authority = lifecycleSettings(events, id, viewer, relayAuthor);
+  const authority = lifecycleSettings(
+    events,
+    id,
+    viewer,
+    relayAuthor,
+    rosterAuthor,
+  );
   const admins = lifecycleRecord(events, 39001, id, relayAuthor);
   const role = admins?.tags.find(
     ([key, value]) => key === "p" && value === viewer,
