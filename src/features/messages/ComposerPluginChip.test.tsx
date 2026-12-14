@@ -61,7 +61,7 @@ function setup(
       />
     </>,
   );
-  return { returnCaret };
+  return { returnCaret, entries };
 }
 
 it("names its details after the chip and returns the caret once a removal succeeds", async () => {
@@ -77,12 +77,17 @@ it("names its details after the chip and returns the caret once a removal succee
   expect(returnCaret).toHaveBeenCalled();
 });
 
-it("leaves the caret alone when a removal fails", async () => {
+it("leaves the caret alone when a removal fails, and removes nothing once its owner reloads", async () => {
   const user = userEvent.setup();
-  const { returnCaret } = setup(() => false);
+  const remove = vi.fn(() => false);
+  const { returnCaret, entries } = setup(remove);
   await user.click(screen.getByRole("button", { name: "Launch plan" }));
   await user.click(await screen.findByRole("button", { name: "Remove" }));
   expect(returnCaret).not.toHaveBeenCalled();
+  // Details still open from the old owner can't remove the chip.
+  entries[0] = { ...entries[0] } as (typeof entries)[0];
+  await user.click(screen.getByRole("button", { name: "Remove" }));
+  expect(remove).toHaveBeenCalledOnce();
 });
 
 it("keeps focus the user moved elsewhere when the details close", async () => {

@@ -466,19 +466,12 @@ export function RichComposerInput({
       {...input}
       draft={draft}
       decorationsFor={decorationsFor}
-      renderChip={(token, returnCaret) => (
+      renderChip={(token, returnCaret, remove) => (
         <ComposerPluginChip
           token={token}
           registry={extensions?.accessories}
           returnCaret={returnCaret}
-          remove={() =>
-            input.ref.current?.removeChips(
-              (item) =>
-                item.kind === "plugin" &&
-                item.owner === token.owner &&
-                item.id === token.id,
-            ) ?? false
-          }
+          remove={remove}
         />
       )}
     />

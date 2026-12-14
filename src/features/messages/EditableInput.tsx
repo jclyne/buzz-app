@@ -434,11 +434,13 @@ export type EditableInputProps = Omit<
   acceptRecipient?(pubkey: string): MentionRecipient | null;
   /** Register resolvers for plain handles held in the paste's own undo step. */
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
-  /** Draws a plugin's chip (`kind: "plugin"`); without it the host draws its label. */
+  /** Draws a plugin's chip (`kind: "plugin"`); without it the host draws its label.
+   * `remove` deletes this chip only, and returns false once it has left the draft. */
   renderChip?:
     | ((
         token: Extract<ComposerToken, { kind: "plugin" }>,
         returnCaret: () => boolean,
+        remove: () => boolean,
       ) => ReactNode)
     | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
@@ -4025,6 +4027,24 @@ export function EditableInput({
     const editor = view.current;
     if (editor?.hasFocus()) editor.dispatch(editor.state.tr.scrollIntoView());
   });
+  // A chip's own details remove that chip, never a later one with the same
+  // id: a host ProseMirror destroyed has left the draft. An update in place
+  // keeps the host.
+  const removeHost = (element: HTMLElement) => {
+    const editor = view.current;
+    const host = hosts.current.get(element);
+    if (!editor?.editable || !host || composing.current || editor.composing)
+      return false;
+    const pos = host.position();
+    const node = pos === undefined ? null : editor.state.doc.nodeAt(pos);
+    if (pos === undefined || node?.type.name !== "token") return false;
+    const to = pos + node.nodeSize;
+    const tr = closeHistory(editor.state.tr);
+    const next = Math.min(to + 1, tr.doc.content.size);
+    tr.delete(pos, tr.doc.textBetween(to, next) === " " ? next : to);
+    editor.dispatch(tr);
+    return true;
+  };
   // Closing a chip's details returns the caret to right after the chip. A
   // chip its own details just removed leaves the caret where it was.
   const caretAfter = (
@@ -4206,7 +4226,11 @@ export function EditableInput({
               returnCaret={() => caretAfter(host.position)}
             />
           ) : host.semantic?.kind === "plugin" && renderChip ? (
-            renderChip(host.semantic, () => caretAfter(host.position, position))
+            renderChip(
+              host.semantic,
+              () => caretAfter(host.position, position),
+              () => removeHost(element),
+            )
           ) : host.semantic ? (
             <InlineChipFrame
               kind={host.semantic.kind}

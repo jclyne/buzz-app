@@ -89,7 +89,13 @@ export function ComposerPluginChip({
             <Component
               chip={chip}
               // The chip goes with its details; the caret takes its place.
+              // A remove kept past a disabled or reloaded owner does nothing.
               remove={() => {
+                if (
+                  registry?.snapshot().find((e) => e.key === token.owner) !==
+                  owner
+                )
+                  return false;
                 const removed = remove();
                 if (removed) returnCaret();
                 return removed;

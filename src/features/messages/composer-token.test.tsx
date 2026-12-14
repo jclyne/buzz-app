@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { createRef, useState } from "react";
+import { type ComponentProps, createRef, useState } from "react";
 import { afterEach, expect, it } from "vitest";
 import { EditableInput } from "./EditableInput";
 import type { ComposerInputElement } from "./composer-dom";
@@ -72,7 +72,11 @@ it("copies a bounded, frozen token of a known kind and nothing else", () => {
 const chips = (draft: MentionDraft) =>
   composerChips(readComposerSnapshot(draft.document));
 
-function mount(initial: MentionDraft | string, maxLength = 16000) {
+function mount(
+  initial: MentionDraft | string,
+  maxLength = 16000,
+  renderChip?: ComponentProps<typeof EditableInput>["renderChip"],
+) {
   const ref = createRef<ComposerInputElement>();
   let draft = mentionDraft(initial);
   function Editor() {
@@ -86,6 +90,7 @@ function mount(initial: MentionDraft | string, maxLength = 16000) {
         placeholder="Draft"
         maxLength={maxLength}
         decorationsFor={() => []}
+        renderChip={renderChip}
         onFormatsChange={() => {}}
         onDraftChange={(next) => {
           draft = next;
@@ -256,7 +261,12 @@ it("updates a plugin chip without rebuilding it, so its open details stay", () =
     label: "Plan",
     owner: "example/plans",
   };
-  const f = mount("Review ");
+  // Each drawn chip's own remove, as its open details would hold it.
+  const removers: (() => boolean)[] = [];
+  const f = mount("Review ", 16000, (token, _caret, remove) => {
+    removers.push(remove);
+    return token.label;
+  });
   act(() => {
     expect(f.input.insertChip(chip)).toBe(true);
   });
@@ -268,6 +278,17 @@ it("updates a plugin chip without rebuilding it, so its open details stay", () =
     );
   });
   expect(f.input.querySelector('[data-source="Plan v2"]')).toBe(before);
+  // Details kept open across the update still remove their chip, and a
+  // remove kept past its chip never takes a new chip with the same id.
+  const held = removers[0];
+  act(() => {
+    expect(held?.()).toBe(true);
+    expect(f.input.insertChip(chip)).toBe(true);
+  });
+  act(() => {
+    expect(held?.()).toBe(false);
+  });
+  expect(chips(f.draft()).map((item) => item.token)).toEqual([chip]);
 });
 
 it("keeps every chip's view when a selection passes over it", () => {
