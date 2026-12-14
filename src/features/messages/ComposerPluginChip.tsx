@@ -57,6 +57,17 @@ export function ComposerPluginChip({
     ) : undefined,
     "aria-label": token.label,
   };
+  /** Whether focus still belongs to the chip: on its trigger or details, or
+   * nowhere. */
+  const focusReturning = () => {
+    const active = trigger.current?.ownerDocument.activeElement;
+    return (
+      !active ||
+      active === trigger.current ||
+      active === active.ownerDocument.body ||
+      !!popup.current?.contains(active)
+    );
+  };
   const Component = owner?.chip?.component;
   if (Component)
     return (
@@ -71,15 +82,9 @@ export function ComposerPluginChip({
           // Focus bound for the chip goes on to the text after it. Focus the
           // user moved elsewhere stays there.
           finalFocus={() => {
-            const active = trigger.current?.ownerDocument.activeElement;
-            const returning =
-              !active ||
-              active === trigger.current ||
-              active === active.ownerDocument.body ||
-              !!popup.current?.contains(active);
             // A function here replaces Base UI's own check, so focus moved
             // elsewhere must be left alone explicitly.
-            if (!returning) return false;
+            if (!focusReturning()) return false;
             return !returnCaret();
           }}
         >
@@ -96,8 +101,11 @@ export function ComposerPluginChip({
                   owner
                 )
                   return false;
+                // Read before the trigger goes: a remove that finishes after
+                // the user typed elsewhere leaves their caret alone.
+                const returning = focusReturning();
                 const removed = remove();
-                if (removed) returnCaret();
+                if (removed && returning) returnCaret();
                 return removed;
               }}
               close={() => setOpen(false)}

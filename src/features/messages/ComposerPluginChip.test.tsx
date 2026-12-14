@@ -22,6 +22,7 @@ const token = {
 function setup(
   remove: () => boolean,
   icon?: NonNullable<ComposerAccessory["chip"]>["icon"],
+  keep?: (remove: () => boolean) => void,
 ) {
   const returnCaret = vi.fn(() => true);
   function Details({ remove, close }: ComposerChipProps) {
@@ -32,6 +33,9 @@ function setup(
         </button>
         <button type="button" onClick={close}>
           Done
+        </button>
+        <button type="button" onClick={() => keep?.(remove)}>
+          Later
         </button>
       </>
     );
@@ -98,6 +102,28 @@ it("keeps focus the user moved elsewhere when the details close", async () => {
   await user.click(screen.getByRole("button", { name: "Elsewhere" }));
   await act(async () => {});
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(returnCaret).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+});
+
+it("leaves the caret alone when a removal finishes after focus moved elsewhere", async () => {
+  const user = userEvent.setup();
+  let later: (() => boolean) | undefined;
+  const remove = vi.fn(() => true);
+  const { returnCaret } = setup(remove, undefined, (removeChip) => {
+    later = removeChip;
+  });
+  await user.click(screen.getByRole("button", { name: "Launch plan" }));
+  await user.click(await screen.findByRole("button", { name: "Later" }));
+  await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+  await act(async () => {});
+  expect(returnCaret).not.toHaveBeenCalled();
+  let removed: boolean | undefined;
+  act(() => {
+    removed = later?.();
+  });
+  expect(removed).toBe(true);
+  expect(remove).toHaveBeenCalledOnce();
   expect(returnCaret).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
 });

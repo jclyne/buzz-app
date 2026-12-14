@@ -2,7 +2,8 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { type ComponentProps, createRef, useState } from "react";
-import { afterEach, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
 import { EditableInput } from "./EditableInput";
 import type { ComposerInputElement } from "./composer-dom";
 import { composerDOMFixture } from "./composer-testing";
@@ -147,6 +148,34 @@ it("replaces an open query with one chip: named by its label, written as its tex
     screen.getByRole("img", { name: "Folder @notes" }),
   ).toBeInTheDocument();
   expect(chips(restored.draft()).map((span) => span.token)).toEqual([folder]);
+});
+
+it("keeps typing right after a chip out of the chip's undo step", async () => {
+  const user = userEvent.setup();
+  const f = mount("Use ");
+  const chip = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    context: "Ship it",
+  };
+  // History joins edits less than 500ms apart; hold the clock still.
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    act(() => {
+      expect(f.input.insertChip(chip)).toBe(true);
+    });
+    await user.keyboard("hi");
+    expect(f.input).toHaveValue("Use Launch plan hi");
+  } finally {
+    now.mockRestore();
+  }
+  act(() => f.input.undo(false));
+  expect(f.input).toHaveValue("Use Launch plan ");
+  expect(chips(f.draft()).map((c) => c.token)).toEqual([chip]);
+  act(() => f.input.undo(false));
+  expect(f.input).toHaveValue("Use ");
 });
 
 it("writes a skill chip as `$name` and shows the name alone", () => {

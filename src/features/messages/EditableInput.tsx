@@ -1767,8 +1767,8 @@ export function EditableInput({
       );
       return true;
     };
-    /** One undo step over an open query outside literal Markdown; the caret
-     * moves past the chip's trailing space. */
+    /** One undo step over an open query outside literal Markdown, apart from
+     * typing after it; the caret moves past the chip's trailing space. */
     const insertToken = (
       value: ComposerToken,
       range: { start: number; end: number },
@@ -1813,6 +1813,8 @@ export function EditableInput({
         Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1),
       );
       editor.dispatch(tr.scrollIntoView());
+      // Typing right after is an undo step of its own, so Undo keeps the chip.
+      separateHistory = true;
       editor.focus();
       return true;
     };
