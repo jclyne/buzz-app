@@ -58,7 +58,6 @@ function copyFor(action: ChannelLifecycleAction, noun: LifecycleNoun) {
     return {
       pending: "Hiding conversation…",
       done: "Conversation hidden",
-      requested: "Hide requested",
       title: "Hide conversation",
       detail:
         "Hide this conversation from your sidebar only. Messages and membership are kept; other participants are not removed.",
@@ -73,7 +72,6 @@ function copyFor(action: ChannelLifecycleAction, noun: LifecycleNoun) {
   return {
     pending: `${verb[1]} ${noun}…`,
     done: `${Noun} ${verb[2]}`,
-    requested: `${verb[0]} requested`,
     title: `${verb[0]} ${noun}`,
     detail: details[noun][action],
   };
@@ -212,7 +210,8 @@ export function ChannelLifecycleDialog({
     try {
       const outcome = await lifecycle.run(action, channelId, controller.signal);
       if (!controller.signal.aborted && outcome === "requested") {
-        notify(`${copy.requested}: ${channelName}`, "success");
+        // Only a leave can wait for a membership authority.
+        notify(`Leave requested: ${channelName}`, "success");
         callbacks.current.requested();
       } else if (!controller.signal.aborted) {
         notify(

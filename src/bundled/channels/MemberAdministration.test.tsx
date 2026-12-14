@@ -1183,6 +1183,24 @@ it.each(["agents", "filtered"] as const)(
     ).toHaveFocus();
   },
 );
+it("says a removal is requested when the membership authority must decide", async () => {
+  const t = await setup();
+  const dialog = await t.choose("Remove from channel");
+  await settledStep();
+  // NIP-MA: the relay stores the removal for the authority, not applies it.
+  t.publish.mockImplementationOnce(
+    (async () =>
+      "pending: waiting for the membership authority") as unknown as Parameters<
+      typeof t.publish.mockImplementationOnce
+    >[0],
+  );
+  await t.user.click(
+    within(dialog).getByRole("button", { name: "Remove member" }),
+  );
+  expect(await screen.findByText("Removal requested.")).toBeInTheDocument();
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(actionsFor("Morgan")).toBeInTheDocument();
+});
 it("keeps a focus move made while a removal is pending", async () => {
   const t = await setup();
   const dialog = await t.choose("Remove from channel");

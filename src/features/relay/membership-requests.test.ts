@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createMemberAdministration } from "../channel-members/administration";
 import { createChannelLifecycle } from "./channel-lifecycle";
 import type { ReadFilter, RelayEvent } from "./events";
+import { PublishRejected } from "./outbox";
 import { keypair, signed } from "./testing";
 
 const viewer = keypair(),
@@ -97,23 +98,28 @@ it("reads a pending join as requested, with nothing to confirm", async () => {
   expect(read.mock.calls.length).toBe(before);
 });
 
-it("reads a pending member change as requested", async () => {
+it("reads a pending member change as requested, clearing an earlier failure", async () => {
   const { common } = channel([viewer.pubkey, member.pubkey]);
+  const publish = vi
+    .fn<() => Promise<string>>()
+    .mockRejectedValueOnce(new PublishRejected("refused"))
+    .mockResolvedValue(pending);
   const admin = createMemberAdministration({
     ...common,
-    writer: {
-      sign: async (template) => signed(viewer, template),
-      publish: async () => pending,
-    },
+    writer: { sign: async (template) => signed(viewer, template), publish },
   }).capability;
   await admin.refresh(id);
-  await admin.run(id, {
+  const removal = {
     pubkey: member.pubkey,
     expectedRole: "member",
     role: "remove",
-  });
+  } as const;
+  await admin.run(id, removal).catch(() => {});
+  expect(admin.snapshot(id).error).toBeTruthy();
+  await admin.run(id, removal);
   expect(admin.snapshot(id)).toMatchObject({
     status: "ready",
     operation: { status: "requested" },
   });
+  expect(admin.snapshot(id).error).toBeUndefined();
 });

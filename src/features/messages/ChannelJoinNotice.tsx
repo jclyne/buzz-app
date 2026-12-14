@@ -25,6 +25,7 @@ export function ChannelJoinNotice({
   place = "channel",
   joinRole,
   onJoin,
+  onRequested,
   onHeightChange,
   archivedMessage,
   children,
@@ -39,6 +40,9 @@ export function ChannelJoinNotice({
   place?: "chat" | "channel";
   joinRole?: "member" | "guest" | undefined;
   onJoin(): void;
+  /** The join waits for the channel's membership authority, so it may not
+   * land while the person is here. */
+  onRequested?(): void;
   onHeightChange?(height: number): void;
   archivedMessage?: string | undefined;
   /** The host owns archive recovery and its confirmation. */
@@ -85,6 +89,7 @@ export function ChannelJoinNotice({
     lifecycle.run("join", channelId, current.signal).then(
       (outcome) => {
         if (current.signal.aborted) return;
+        if (outcome === "requested") onRequested?.();
         setState(
           outcome === "requested" ? { channelId, requested: true } : undefined,
         );
