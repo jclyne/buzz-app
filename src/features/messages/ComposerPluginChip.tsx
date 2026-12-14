@@ -44,7 +44,25 @@ export function ComposerPluginChip({
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const chip = pluginChip(token);
-  const label = <span className="inline-chip-label">{token.label}</span>;
+  const Icon = owner?.chip?.icon;
+  const label = (
+    <>
+      {Icon && (
+        <span
+          aria-hidden="true"
+          style={{
+            display: "inline-flex",
+            marginInlineEnd: "var(--space-half)",
+          }}
+        >
+          <ContributionBoundary fallback={null}>
+            <Icon chip={chip} />
+          </ContributionBoundary>
+        </span>
+      )}
+      <span className="inline-chip-label">{token.label}</span>
+    </>
+  );
   const Component = owner?.chip?.component;
   if (Component)
     return (

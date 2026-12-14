@@ -238,6 +238,7 @@ it("gives a chip-owning accessory only its own chips, with commands that end wit
   };
   const insert = vi.fn(() => true);
   const remove = vi.fn(() => true);
+  const update = vi.fn(() => true);
   render(
     <ComposerAccessories
       registry={registry}
@@ -253,6 +254,7 @@ it("gives a chip-owning accessory only its own chips, with commands that end wit
         ],
         insert,
         remove,
+        update,
       }}
     />,
   );
@@ -263,6 +265,8 @@ it("gives a chip-owning accessory only its own chips, with commands that end wit
   expect(insert).toHaveBeenCalledWith("test:owner", { id: "c", label: "C" });
   expect(chips?.remove("a")).toBe(true);
   expect(remove).toHaveBeenCalledWith("test:owner", "a");
+  expect(chips?.update({ id: "a", label: "A2" })).toBe(true);
+  expect(update).toHaveBeenCalledWith("test:owner", { id: "a", label: "A2" });
   entries = [plain];
   expect(chips?.insert({ id: "d", label: "D" })).toBe(false);
 });

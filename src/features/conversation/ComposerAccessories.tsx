@@ -22,6 +22,7 @@ export type DraftChips = Readonly<{
   list: readonly (ComposerChip & { owner: string })[];
   insert(owner: string, chip: ComposerChip): boolean;
   remove(owner: string, id: string): boolean;
+  update(owner: string, chip: ComposerChip): boolean;
 }>;
 
 export function ComposerAccessories({
@@ -192,6 +193,8 @@ function useOwnedChips(
         live() && (latest.current?.insert(entry.key, chip) ?? false),
       remove: (id: string) =>
         live() && (latest.current?.remove(entry.key, id) ?? false),
+      update: (chip: ComposerChip) =>
+        live() && (latest.current?.update(entry.key, chip) ?? false),
     });
   }, [enabled, list, entry, registry]);
 }

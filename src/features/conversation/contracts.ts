@@ -457,6 +457,8 @@ export type ComposerChips = Readonly<{
   /** At the caret; false when the draft can't take it or `id` is in use. */
   insert(chip: ComposerChip): boolean;
   remove(id: string): boolean;
+  /** Change a chip's label or context in place; false when it isn't there. */
+  update(chip: ComposerChip): boolean;
 }>;
 export type ComposerChipProps = Readonly<{
   chip: ComposerChip;
@@ -485,6 +487,8 @@ export type ComposerAccessory = Readonly<{
     | Readonly<{
         component?: ComponentType<ComposerChipProps> | undefined;
         open?: ((chip: ComposerChip) => void) | undefined;
+        /** Drawn before each chip's label, e.g. a 14px icon. */
+        icon?: ComponentType<{ chip: ComposerChip }> | undefined;
       }>
     | undefined;
 }>;

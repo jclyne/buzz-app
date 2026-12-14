@@ -1833,6 +1833,35 @@ export function EditableInput({
       editor.dispatch(tr);
       return true;
     };
+    const updateChips = (
+      match: (token: ComposerToken) => boolean,
+      value: ComposerToken,
+    ) => {
+      if (!editable() || composing.current || editor.composing) return false;
+      const token = composerToken(value);
+      if (!token) return false;
+      const tr = closeHistory(editor.state.tr);
+      let hit = false;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== "token") return;
+        const item = composerToken(node.attrs.semantic);
+        if (!item || !match(item)) return;
+        hit = true;
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs,
+          source: composerTokenText(token),
+          semantic: token,
+        });
+      });
+      if (!hit) return false;
+      if (
+        projectComposerDocument(tr.doc).draft.text.length >
+        current.current.maxLength
+      )
+        return false;
+      editor.dispatch(tr);
+      return true;
+    };
     /** True, or the reason shown by the host. The link must survive its context. */
     const insertResource = (value: ComposerResource): true | string => {
       if (!editable() || composing.current || editor.composing)
@@ -3606,6 +3635,7 @@ export function EditableInput({
       insertToken: { configurable: true, value: insertToken },
       insertChip: { configurable: true, value: insertChip },
       removeChips: { configurable: true, value: removeChips },
+      updateChips: { configurable: true, value: updateChips },
       toggleFormat: { configurable: true, value: toggleFormat },
       insertLineBreak: {
         configurable: true,
