@@ -141,7 +141,8 @@ test("a page claims a thread opened from the channel's activity card", async ({
     // unread reply chosen, regardless of which thread sorts first.
     const item = await page.evaluate(
       () =>
-        window.fixtureRelay.snapshot().session.unread.activity("alpha").items[0],
+        window.fixtureRelay.snapshot().session.unread.activity("alpha")
+          .items[0],
     );
     await threads
       .getByRole("button", { name: /^Open unread thread/ })
@@ -154,12 +155,14 @@ test("a page claims a thread opened from the channel's activity card", async ({
   const item = await unread();
   await expect(destination(page)).toBeVisible();
   expect(await drawn(page)).toEqual({ sheet: false, tab: false });
-  await expect.poll(() => offers(page)).toEqual([
-    {
-      ...offered(app, { id: item.rootId }),
-      messageId: item.latestMessageId,
-    },
-  ]);
+  await expect
+    .poll(() => offers(page))
+    .toEqual([
+      {
+        ...offered(app, { id: item.rootId }),
+        messageId: item.latestMessageId,
+      },
+    ]);
   await page.goBack();
   await expect.poll(async () => (await state(page)).entry.id).toBe(origin.id);
   await expect(destination(page)).toHaveCount(0);
