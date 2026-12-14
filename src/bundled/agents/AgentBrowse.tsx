@@ -128,7 +128,8 @@ function SharedAgentList({
     community: string | undefined;
   }) {
   const catalog = sharedCatalog(session);
-  const { events, loading, failed, complete, error } = useSharedCatalog(catalog);
+  const { events, loading, failed, complete, error } =
+    useSharedCatalog(catalog);
   const searching = !!query.trim();
   // Retrying reads where the failed read stopped: on to the end while
   // searching, else the page that failed.
@@ -189,13 +190,14 @@ function SharedAgentList({
   // never said of listings or creators not read yet.
   const answered = complete && sharers.settled && !sharers.failed;
   const noMatch = searching && answered && !results.length;
-  const problem = failed && !quiet
-    ? events.length
-      ? "Some shared agents didn’t load."
-      : "Couldn’t load shared agents."
-    : searching && sharers.failed
-      ? "Couldn’t check who shared these agents."
-      : undefined;
+  const problem =
+    failed && !quiet
+      ? events.length
+        ? "Some shared agents didn’t load."
+        : "Couldn’t load shared agents."
+      : searching && sharers.failed
+        ? "Couldn’t check who shared these agents."
+        : undefined;
   return (
     <div className="flex flex-col gap-section-gap">
       {(loading || quiet) && !events.length && (

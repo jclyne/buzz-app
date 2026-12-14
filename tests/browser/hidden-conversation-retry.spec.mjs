@@ -83,11 +83,11 @@ test("hidden-conversation exhaustion recovers automatically without a local retr
   await expect(retry).toHaveCount(0);
   await expect(localError).toHaveCount(0);
   await page.clock.fastForward(30_000);
-  const notice = page.getByRole("dialog", {
-    name: "Buzz is having trouble connecting",
-    exact: true,
-  });
+  const notice = page.locator(
+    'aside[aria-label="Sidebar"] [data-recovery-notice]',
+  );
   await expect(notice).toBeVisible();
+  await expect(notice).toContainText("Buzz is having trouble connecting.");
   await expect(notice).toContainText("Retrying automatically.");
   await expect(retry).toHaveCount(0);
   await expect(localError).toHaveCount(0);

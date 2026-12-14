@@ -25,6 +25,22 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
     onmessage = () => {};
   },
 }));
+// This fixture holds HTTP reads, not a live socket. Keep the real native HTTP
+// transport without inventing a second, permanently failing recovery source.
+vi.mock("../features/relay/native", async (importOriginal) => {
+  const native =
+    await importOriginal<typeof import("../features/relay/native")>();
+  return {
+    ...native,
+    async connectNativeTransport(
+      ...args: Parameters<typeof native.connectNativeTransport>
+    ) {
+      const transport = { ...(await native.connectNativeTransport(...args)) };
+      delete transport.subscribe;
+      return transport;
+    },
+  };
+});
 vi.mock("../bundled", async () => ({
   bundledPlugins: [
     {

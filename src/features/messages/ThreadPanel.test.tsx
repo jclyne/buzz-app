@@ -23,6 +23,7 @@ import { createAgentLibrary } from "../agents/library";
 import { readyAgentChoices } from "../agents/test-fakes";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import type { RelayEvent } from "../relay/events";
+import { createRecovery } from "../relay/recovery";
 import type { ReadStateSigning } from "../relay/read-state-host";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
 import { keypair, message, metadata, roster } from "../relay/testing";
@@ -4062,6 +4063,9 @@ it.each(["transient", "error"] as const)(
   "settles a cross-message %s retarget in place even when the target reply is already loaded",
   async (result) => {
     const h = messagesHarness(ordinaryNavigation());
+    const recovery = createRecovery([]);
+    Object.assign(h.session, { recovery });
+    onTestFinished(() => recovery.dispose());
     const retry = vi.fn();
     const loadedReply = {
       ...row,
@@ -4069,7 +4073,10 @@ it.each(["transient", "error"] as const)(
       content: "already loaded reply",
     };
     h.snapshot.replies = [loadedReply];
-    Object.assign(h.props, { retainThread: true, onRetryNavigation: retry });
+    Object.assign(h.props, {
+      retainThread: true,
+      onRetryNavigation: result === "error" ? retry : undefined,
+    });
     h.render();
     const editor = screen.getByRole("region", { name: "Composer" });
     const reader = h.view;
@@ -4084,16 +4091,37 @@ it.each(["transient", "error"] as const)(
     expect(screen.getByRole("region", { name: "Composer" })).toBe(editor);
     expect(reader.dispose).not.toHaveBeenCalled();
     expect(screen.getByText("already loaded reply")).toBeVisible();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Couldn’t open that message.",
-    );
     expect(next.complete).toHaveBeenCalledWith({
       status: "failed",
       reason: "unavailable",
       presented: true,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
-    expect(retry).toHaveBeenCalledOnce();
+    if (result === "error") {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Couldn’t open that message.",
+      );
+      expect(recovery.snapshot().recovering).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
+      expect(retry).toHaveBeenCalledOnce();
+    } else {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Retry message" }),
+      ).toBeNull();
+      expect(recovery.snapshot().recovering).toBe(true);
+      reader.retarget.mockResolvedValue("selected");
+      await act(async () => recovery.retryNow());
+      h.snapshot.target = loadedReply;
+      h.snapshot.targetStatus = "ready";
+      h.render();
+      await waitFor(() =>
+        expect(next.complete).toHaveBeenCalledWith({ status: "opened" }),
+      );
+      expect(recovery.snapshot().recovering).toBe(false);
+      expect(screen.getByRole("region", { name: "Composer" })).toBe(editor);
+      expect(screen.getByText("already loaded reply")).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
     h.unmount();
   },
 );
@@ -4118,10 +4146,14 @@ it("reveals an inline thread sheet immediately when first open enters recovering
   h.unmount();
 });
 
-it("shows selection notice with retry when a same-message reveal retargets transiently on an ordinary view", async () => {
+it("recovers a transient same-message reveal without a local selection notice", async () => {
   const h = messagesHarness(ordinaryNavigation());
+  const recovery = createRecovery([]);
+  Object.assign(h.session, { recovery });
+  onTestFinished(() => recovery.dispose());
   Object.assign(h.props, { retainThread: true });
   h.render();
+  const editor = screen.getByRole("region", { name: "Composer" });
   const reader = h.view;
   reader.retarget.mockResolvedValue("transient");
 
@@ -4129,16 +4161,27 @@ it("shows selection notice with retry when a same-message reveal retargets trans
   Object.assign(h.props, { revealSelected: true, revealRequest: 1 });
   await act(async () => h.rerenderProps());
 
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "Couldn’t open that message.",
-  );
-  const retryBtn = screen.getByRole("button", { name: "Retry message" });
-  // Retrying reruns retarget and clears the notice once selected.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+  expect(recovery.snapshot().recovering).toBe(true);
+  // Recovery reruns retarget and settles once the exact selection succeeds.
   reader.retarget.mockResolvedValue("selected");
-  await act(async () => {
-    fireEvent.click(retryBtn);
-  });
-  expect(reader.retarget).toHaveBeenCalledTimes(2);
+  await act(async () => recovery.retryNow());
+  h.snapshot.target = row;
+  h.snapshot.targetStatus = "ready";
+  h.render();
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(HTMLElement.prototype.scrollIntoView)
+        .mock.contexts.some(
+          (context) => (context as HTMLElement).dataset.messageId === row.id,
+        ),
+    ).toBe(true),
+  );
+  expect(recovery.snapshot().recovering).toBe(false);
+  expect(screen.getByRole("region", { name: "Composer" })).toBe(editor);
+  expect(reader.dispose).not.toHaveBeenCalled();
   expect(screen.queryByRole("alert")).toBeNull();
   h.unmount();
 });

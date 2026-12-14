@@ -25,6 +25,7 @@ const history = (page) =>
   page.getByRole("region", { name: "Channel message history" });
 
 const tall = test.extend({ tallMessages: true });
+const recoveryTest = test.extend({ pluginFixtures: true });
 
 tall(
   "automatic history starts before the top in a production broker session",
@@ -1107,7 +1108,7 @@ test.describe("pages inside one second", () => {
       await expect(latest(page)).toHaveText("1 new message");
     });
 
-  test("a live message after a failed older load is new", async ({
+  recoveryTest("a live message after a failed older load is new", async ({
     page,
     app,
   }) => {
@@ -1116,6 +1117,7 @@ test.describe("pages inside one second", () => {
     // use open()/readAhead(): its old alert-based stop would release retries.
     const held = Promise.withResolvers();
     let filter;
+    let heldRequest;
     await page.route("**/api/relay/primary/query", async (route) => {
       const older = route.request().postDataJSON().find(
         (candidate) =>
@@ -1126,6 +1128,7 @@ test.describe("pages inside one second", () => {
       );
       if (!filter && older) {
         filter = older;
+        heldRequest = route.request();
         await held.promise;
       }
       await route.fallback();
@@ -1148,11 +1151,33 @@ test.describe("pages inside one second", () => {
       app.relay.quotaNextOlder("alpha", 6);
       const refused = page.waitForResponse(
         (response) =>
-          new URL(response.url()).pathname === "/api/relay/primary/query" &&
-          response.status() === 429,
+          response.request() === heldRequest && response.status() === 429,
       );
       held.resolve();
-      await (await refused).finished();
+      await refused;
+      // Response completion can remain pending in the browser after the
+      // server finishes the 429. Observe consumption by the actual reader,
+      // not that network barrier or the also-visible in-flight loading row.
+      const failedOlder = () =>
+        page.evaluate(() => {
+          const session = window.fixtureRelay.snapshot().session;
+          const state = session.channels.window("alpha");
+          return {
+            status: state.status,
+            loadingOlder: state.loadingOlder,
+            failed: !!state.error,
+            transient: state.transient === true,
+            recovering: session.recovery.snapshot().recovering,
+          };
+        });
+      const recoveryOwed = {
+        status: "ready",
+        loadingOlder: false,
+        failed: true,
+        transient: true,
+        recovering: true,
+      };
+      await expect.poll(failedOlder).toEqual(recoveryOwed);
       await expect.poll(() => app.relay.rejected.length).toBe(1);
       await expect(
         history(page).getByRole("status").filter({ hasText: "Loading older…" }),
@@ -1162,6 +1187,7 @@ test.describe("pages inside one second", () => {
       // failure must remain quiet and must not consume a later live arrival.
       await page.clock.runFor(1_100);
       expect(app.pending).toHaveLength(0);
+      await expect.poll(failedOlder).toEqual(recoveryOwed);
       await settle(page);
       await expect(
         history(page).getByRole("status").filter({ hasText: "Loading older…" }),

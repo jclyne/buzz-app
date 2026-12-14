@@ -881,7 +881,9 @@ export function createThreadView({
         return "cancelled";
       if (recover && canAccess() && isTransientThreadError(error))
         return "transient";
-      return isRetryableRead(error) ? "offline" : "error";
+      return isRetryableRead(error) && isTransientThreadError(error)
+        ? "offline"
+        : "error";
     } finally {
       // Stops a read started alongside another that this ended without.
       owned.abort();

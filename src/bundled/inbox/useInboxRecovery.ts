@@ -35,13 +35,9 @@ export function useInboxRecovery(
   const feed = useRecoverableRead(session.recovery, reads.feed, () => {
     void session.inboxFeed.refresh();
   });
-  const reactions = useRecoverableRead(
-    session.recovery,
-    reads.reactions,
-    () => {
-      void session.inboxFeed.reactions.refresh();
-    },
-  );
+  const reactions = useRecoverableRead(session.recovery, reads.reactions, () => {
+    void session.inboxFeed.reactions.refresh();
+  });
   const { recovering } = useRecovery(session.recovery);
   return {
     /** Session recovery is retrying something. A dropped stream leaves the feeds
