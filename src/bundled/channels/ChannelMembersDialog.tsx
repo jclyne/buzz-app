@@ -1864,7 +1864,20 @@ export function ChannelMembersDialog({
             );
           }
           await memberActions.change(change, signal);
-        } else await session.memberAdministration.run(channelId, change);
+        } else {
+          await session.memberAdministration.run(channelId, change);
+          // The channel's membership authority decides; nothing changed yet.
+          if (
+            !signal.aborted &&
+            session.memberAdministration.snapshot(channelId).operation
+              ?.status === "requested"
+          )
+            setNotice(
+              change.role === "remove"
+                ? "Removal requested."
+                : "Role change requested.",
+            );
+        }
         return !signal.aborted;
       } catch (error) {
         if (!signal.aborted)

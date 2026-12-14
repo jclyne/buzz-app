@@ -22,6 +22,7 @@ import {
   type ChannelLifecycleSettings,
 } from "./channel-lifecycle-protocol";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { pendingReceipt } from "./membership-authority";
 
 /** The channel state the action relied on may be out of date; refreshing
  * channels is the recovery. */
@@ -62,13 +63,16 @@ export interface ChannelLifecycleCapability {
      * these rights share one snapshot; omitted, load reads them. */
     records?: readonly RelayEvent[],
   ): Promise<ChannelLifecycleSettings>;
+  /** Resolves once the change is confirmed, or with `"requested"` when the
+   * channel has a membership authority (NIP-MA) and the relay stored the
+   * join or leave as a request for it to decide: nothing changed yet. */
   run(
     action: ChannelLifecycleCommand,
     channelId: string,
     signal?: AbortSignal,
     /** Checked synchronously right before publishing; false publishes nothing. */
     active?: () => boolean,
-  ): Promise<void>;
+  ): Promise<void | "requested">;
   snapshot(): DmVisibility;
   subscribe(listener: () => void): () => void;
   /** `ifStale` lets a read that succeeded within `FRESH_FOR` answer, for
@@ -478,7 +482,7 @@ export function createChannelLifecycle({
       busy = true;
       const scope: Scope = { id, caller };
       try {
-        await owned(scope, async (signal) => {
+        return await owned<void | "requested">(scope, async (signal) => {
           // Joining starts from a nonmember preview, so membership-based
           // settings cannot authorize it. Fresh signed metadata must still
           // say public; a current roster entry means there is nothing to send.
@@ -581,7 +585,10 @@ export function createChannelLifecycle({
           if (active?.() === false)
             throw new DOMException("Channel action cancelled", "AbortError");
           scope.published = true;
-          await writer.publish(signed, signal);
+          const receipt = await writer.publish(signed, signal);
+          // NIP-MA: stored for the channel's membership authority to decide.
+          // Nothing changed, so there is nothing to read back.
+          if (pendingReceipt(receipt)) return "requested";
           // An accepted write may precede its relay-owned side effects. Do not
           // optimistically revoke membership or confuse a failed read with absence.
           for (const delay of [0, 250, 750, 1500]) {

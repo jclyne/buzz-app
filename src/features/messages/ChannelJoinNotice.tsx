@@ -63,21 +63,31 @@ export function ChannelJoinNotice({
     observer.observe(element);
     return () => observer.disconnect();
   }, [onHeightChange]);
-  const [state, setState] = useState<{ channelId: string; error?: string }>();
+  const [state, setState] = useState<{
+    channelId: string;
+    error?: string;
+    /** The relay stored the join for the channel's membership authority. */
+    requested?: true;
+  }>();
   const controller = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => controller.current?.abort(), []);
-  const pending = state?.channelId === channelId && state.error === undefined;
+  const requested = state?.channelId === channelId && !!state.requested;
+  const pending =
+    state?.channelId === channelId && state.error === undefined && !requested;
   const error = state?.channelId === channelId ? state.error : undefined;
   const join = () => {
-    if (!lifecycle || pending) return;
+    if (!lifecycle || pending || requested) return;
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
     setState({ channelId });
     onJoin();
     lifecycle.run("join", channelId, current.signal).then(
-      () => {
-        if (!current.signal.aborted) setState(undefined);
+      (outcome) => {
+        if (current.signal.aborted) return;
+        setState(
+          outcome === "requested" ? { channelId, requested: true } : undefined,
+        );
       },
       (reason: unknown) => {
         if (current.signal.aborted) return;
@@ -125,11 +135,13 @@ export function ChannelJoinNotice({
               ? joinRole === "guest"
                 ? `This ${place} is read-only${canJoin ? ". Join to keep it in your sidebar and appear as a viewer." : ""}`
                 : "Read-only access"
-              : canJoin
-                ? `Join ${place} to send messages`
-                : `You’re previewing this ${place}`}
+              : requested
+                ? "Join requested"
+                : canJoin
+                  ? `Join ${place} to send messages`
+                  : `You’re previewing this ${place}`}
         </p>
-        {canJoin && (
+        {canJoin && !requested && (
           <Button
             size="sm"
             variant="prominent"

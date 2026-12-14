@@ -171,3 +171,24 @@ it("waits for content once per channel and stays visible during refresh", () => 
   rerender(<ChannelJoinNotice {...props} channelId="other" ready={false} />);
   expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
 });
+
+it("shows a join the relay stored for the channel's membership authority as requested", async () => {
+  const run = vi.fn(async () => "requested" as const);
+  render(
+    <ChannelJoinNotice
+      channelId="open"
+      lifecycle={lifecycle(run)}
+      joinable
+      joinRole="member"
+      onJoin={() => {}}
+    />,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+  });
+  expect(
+    screen.getByRole("region", { name: "Channel preview" }),
+  ).toHaveTextContent("Join requested");
+  expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+  expect(run).toHaveBeenCalledOnce();
+});

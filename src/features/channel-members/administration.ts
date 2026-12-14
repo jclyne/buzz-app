@@ -6,6 +6,7 @@ import { newer, type RelayEvent } from "../relay/events";
 import { attestedOwner } from "../agents/owner-attestation";
 import { foldProfiles } from "../relay/profiles";
 import { PublishRejected } from "../relay/outbox";
+import { pendingReceipt } from "../relay/membership-authority";
 import { lifecycleChannelId } from "../relay/channel-lifecycle-protocol";
 import {
   authorizeMemberChange,
@@ -27,7 +28,9 @@ export type MemberAdministrationState = Readonly<{
   authority: MemberAuthority;
   operation?: Readonly<{
     change: MemberChange;
-    status: "pending" | "uncertain" | "confirmed" | "failed";
+    /** `requested`: the channel has a membership authority (NIP-MA), and the
+     * relay stored the change as a request for it to decide. */
+    status: "pending" | "uncertain" | "confirmed" | "requested" | "failed";
   }>;
   error?: string | undefined;
 }>;
@@ -326,7 +329,17 @@ export function createMemberAdministration({
             throw new DOMException("Member change cancelled", "AbortError");
           publicationStarted = true;
           publishing.add(id);
-          await writer.publish(signed, signal);
+          const receipt = await writer.publish(signed, signal);
+          if (pendingReceipt(receipt)) {
+            // Stored, not applied: there is nothing to read back.
+            if (current())
+              emit(id, {
+                ...previous,
+                status: "ready",
+                operation: { change, status: "requested" },
+              });
+            return;
+          }
           // Acceptance is not proof; delayed side effects use explicit readback,
           // not a privileged outbox or an automatic retry loop.
           const result = await read(id, signal);
@@ -410,7 +423,8 @@ type MemberAdministration = ReturnType<
 /** A member change's outcome. `uncertain`: published, but readback could not
  * confirm it; it is not sent again. */
 export type MemberResult = Readonly<{
-  status: "confirmed" | "failed" | "uncertain";
+  /** `requested`: stored for the channel's membership authority to decide. */
+  status: "confirmed" | "failed" | "uncertain" | "requested";
   error?: string;
 }>;
 
