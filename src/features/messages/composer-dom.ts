@@ -151,6 +151,10 @@ export type ComposerInputElement = HTMLDivElement & {
   ): boolean;
   /** A semantic chip at the caret, over any selection; one undo step. */
   insertChip(token: ComposerToken): boolean;
+  /** Turn each chip's own text back into that chip where the draft holds the
+   * text exactly once, as a word of its own; the rest stay text. For a
+   * reopened message whose chips were restored as text. Not an undo step. */
+  restoreChips(tokens: readonly ComposerToken[]): void;
   /** Remove every chip `match` picks, with the space after it; one undo step.
    * False when none matched or the draft can't be edited. */
   removeChips(match: (token: ComposerToken) => boolean): boolean;

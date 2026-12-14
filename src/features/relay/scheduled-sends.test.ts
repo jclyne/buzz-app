@@ -994,6 +994,17 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
       replaced,
     ]);
 
+    // An edit opened before another device changed the chips refuses.
+    await expect(
+      h.client.edit(
+        id,
+        { kind: 9, content: "Ship B!", tags: [["h", "c1"]] },
+        undefined,
+        JSON.stringify([chip("A", "secret A")]),
+      ),
+    ).rejects.toThrow("changed on another device");
+    expect(h.published.at(-1)).toBe(edited);
+
     // Deleted: no chips are signed.
     await h.client.edit(id, {
       kind: 9,

@@ -118,11 +118,14 @@ export type ScheduledSends = Readonly<{
   ): Promise<string>;
   /** Replace the message with an unsigned kind:9 template for the same
    * conversation, keeping its send time. `files` are the urls of the
-   * attachments it keeps; without them, it keeps every one. */
+   * attachments it keeps; without them, it keeps every one. `chipTag` is
+   * the message's chip tag when the edit opened ("" for none); the edit
+   * refuses if another device changed it since. */
   edit(
     id: string,
     template: Omit<EventTemplate, "created_at">,
     files?: readonly string[],
+    chipTag?: string,
   ): Promise<void>;
   reschedule(id: string, at: number): Promise<void>;
   sendNow(id: string): Promise<void>;
@@ -1461,7 +1464,7 @@ export function createScheduledSends(options: {
       await write(id, { d: id, generation: 1, createdAt: now(), message });
       return id;
     },
-    edit: (id, template, files) =>
+    edit: (id, template, files, chipTag) =>
       replace(id, async (current) => {
         if (template.kind !== 9)
           throw new Error("Only messages can be scheduled.");
@@ -1475,6 +1478,15 @@ export function createScheduledSends(options: {
           ]);
         if (!current.message || where(template) !== where(current.message))
           throw new Error("An edit can't move a scheduled message.");
+        // Chips can change on another device without changing the text the
+        // edit shows, so a save over them would quietly undo that change.
+        if (
+          chipTag !== undefined &&
+          (tag(current.message, MESSAGE_TOKENS_TAG) ?? "") !== chipTag
+        )
+          throw new Error(
+            "This message's chips changed on another device. Close the edit and open it again.",
+          );
         // As a message edit keeps its source's metadata, it keeps the tags it
         // was scheduled with (recipients, attachments, routing): only its
         // custom emoji and chips follow the new text, a removed file goes and

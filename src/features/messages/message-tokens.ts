@@ -22,24 +22,25 @@ const MAX_BYTES = 16 * 1024;
  * tags, beside its text and chips. */
 const EVENT_RESERVE = 4 * 1024;
 
-const tokenKey = (token: ComposerToken | undefined) =>
-  JSON.stringify([
-    token?.kind,
-    token?.id,
-    token?.kind === "skill"
-      ? token.target
-      : token?.kind === "plugin"
-        ? token.owner
-        : "",
-  ]);
-
 function checked(value: unknown): readonly ComposerToken[] {
   if (!Array.isArray(value) || !value.length || value.length > 32)
     throw new Error("Choose between 1 and 32 chips.");
   const tokens = value.filter((item) => !foreignToken(item)).map(composerToken);
   if (tokens.some((token) => !token))
     throw new Error("A chip is invalid. Select it again.");
-  const keys = new Set(tokens.map(tokenKey));
+  const keys = new Set(
+    tokens.map((token) =>
+      JSON.stringify([
+        token?.kind,
+        token?.id,
+        token?.kind === "skill"
+          ? token.target
+          : token?.kind === "plugin"
+            ? token.owner
+            : "",
+      ]),
+    ),
+  );
   if (keys.size !== tokens.length)
     throw new Error("Remove duplicate chips before sending.");
   return tokens as readonly ComposerToken[];
@@ -125,41 +126,30 @@ export function draftTokens(draft: Pick<MentionDraft, "document">) {
 const occurrences = (text: string, part: string) =>
   part ? text.split(part).length - 1 : 0;
 
-/** Whether an edit of a queued or scheduled message's text kept a chip's text. The
- * text holds the chip as Markdown, escaped where its label has punctuation;
- * the chip stays while that form appears as often as before. A chip whose
- * form can't be found in the original stays, as it did before edits checked. */
-export function keepsChip(token: ComposerToken, before: string, after: string) {
+/** The text a sent chip leaves in its message: its Markdown form, escaped
+ * where its label has punctuation, and its plain source. */
+export function chipTextForms(token: ComposerToken): readonly string[] {
   const source = composerTokenText(token);
   const doc = composerSchema.node("doc", null, [
     composerSchema.node("paragraph", null, [
       composerSchema.nodes.token.create({ source, semantic: token }),
     ]),
   ]);
-  const forms = [
+  return [
     ...new Set([composerMarkdown(projectComposerDocument(doc).draft), source]),
-  ].filter((form) => occurrences(before, form) > 0);
+  ].filter(Boolean);
+}
+
+/** Whether an edit of a queued message's text kept a chip's text. The
+ * text holds the chip as Markdown, escaped where its label has punctuation;
+ * the chip stays while that form appears as often as before. A chip whose
+ * form can't be found in the original stays, as it did before edits checked. */
+export function keepsChip(token: ComposerToken, before: string, after: string) {
+  const forms = chipTextForms(token).filter(
+    (form) => occurrences(before, form) > 0,
+  );
   return (
     !forms.length ||
     forms.some((form) => occurrences(after, form) >= occurrences(before, form))
   );
-}
-
-/** A scheduled message's edit restores its chips as text. The chips its
- * draft holds sign as usual, and each chip it was signed with stays while the
- * edit keeps that chip's text; a removed chip's context goes with it. */
-export function withKeptTokens(
-  draft: readonly ComposerToken[],
-  signed: { list: readonly ComposerToken[]; text: string } | undefined,
-  text: string,
-): readonly ComposerToken[] {
-  if (!signed) return draft;
-  const held = new Set(draft.map(tokenKey));
-  return [
-    ...draft,
-    ...signed.list.filter(
-      (token) =>
-        !held.has(tokenKey(token)) && keepsChip(token, signed.text, text),
-    ),
-  ];
 }

@@ -72,7 +72,7 @@ import {
   type ComposerToken,
 } from "./composer-token";
 import { ComposerSkillChip } from "./ComposerSkillChip";
-import { messageTokenTags } from "./message-tokens";
+import { chipTextForms, messageTokenTags } from "./message-tokens";
 import {
   activeBlockFormats,
   apply,
@@ -1875,6 +1875,69 @@ export function EditableInput({
         end = source.source(to);
       if (typeof start !== "number" || typeof end !== "number") return false;
       return insertToken(value, { start, end });
+    };
+    const restoreChips = (tokens: readonly ComposerToken[]) => {
+      const source = projection();
+      const text = source.draft.text;
+      const context = composerMarkdownContext(editor.state.doc, source);
+      const blocked = [
+        ...context.protected,
+        ...markdownRanges(context.text).literal,
+      ];
+      const ranges: { start: number; end: number; token: ComposerToken }[] = [];
+      for (const value of tokens) {
+        const token = composerToken(value);
+        if (!token) continue;
+        const found = new Map<string, { start: number; end: number }>();
+        for (const form of chipTextForms(token))
+          for (
+            let at = text.indexOf(form);
+            at >= 0;
+            at = text.indexOf(form, at + 1)
+          )
+            found.set(`${at}:${at + form.length}`, {
+              start: at,
+              end: at + form.length,
+            });
+        // Ambiguous or absent text stays text, and so does its context.
+        const [only, ...more] = found.values();
+        if (!only || more.length) continue;
+        const { start, end } = only;
+        const word = /[\p{L}\p{N}_]/u;
+        if (word.test(text[start - 1] ?? "") || word.test(text[end] ?? ""))
+          continue;
+        if (
+          blocked.some((span) => start < span.end && end > span.start) ||
+          ranges.some((range) => start < range.end && end > range.start)
+        )
+          continue;
+        ranges.push({ start, end, token });
+      }
+      if (!ranges.length) return;
+      const tr = editor.state.tr;
+      for (const { start, end, token } of ranges.sort(
+        (a, b) => b.start - a.start,
+      )) {
+        const from = source.position(start),
+          to = source.position(end, -1);
+        if (source.source(from) !== start || source.source(to) !== end)
+          continue;
+        if (
+          editor.state.doc.resolve(from).parent.type.spec.code ||
+          editor.state.doc.resolve(to).parent.type.spec.code
+        )
+          continue;
+        tr.replaceWith(
+          from,
+          to,
+          composerSchema.nodes.token.create({
+            source: composerTokenText(token),
+            semantic: token,
+          }),
+        );
+      }
+      if (!tr.docChanged || !accepts(tr.doc)) return;
+      editor.dispatch(tr.setMeta("addToHistory", false));
     };
     const removeChips = (match: (token: ComposerToken) => boolean) => {
       if (!editable() || composing.current || editor.composing) return false;
@@ -3726,6 +3789,7 @@ export function EditableInput({
       insertResource: { configurable: true, value: insertResource },
       insertToken: { configurable: true, value: insertToken },
       insertChip: { configurable: true, value: insertChip },
+      restoreChips: { configurable: true, value: restoreChips },
       removeChips: { configurable: true, value: removeChips },
       updateChips: { configurable: true, value: updateChips },
       toggleFormat: { configurable: true, value: toggleFormat },

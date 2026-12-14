@@ -269,6 +269,43 @@ it("keeps a chip update's undo boundary when the next edit is refused", async ()
   expect(chips(f.draft()).map((c) => c.token)).toEqual([cleared]);
 });
 
+it("restores a reopened message's chips from their text only where it is unambiguous", () => {
+  const notes = (id: string, label: string): ComposerToken => ({
+    kind: "plugin",
+    id,
+    label,
+    owner: "example/docs",
+    context: `notes ${id}`,
+  });
+  const a = notes("a", "3 comments");
+  const bold = notes("b", "**Launch** plan");
+  const twice = notes("c", "Plan");
+  const f = mount("See 3 comments, \\*\\*Launch\\*\\* plan, Plan and Plan");
+  act(() => f.input.restoreChips([a, bold, twice]));
+  expect(chips(f.draft()).map((c) => c.token)).toEqual([a, bold]);
+  expect(composerMarkdown(f.draft())).toBe(
+    "See 3 comments, \\*\\*Launch\\*\\* plan, Plan and Plan",
+  );
+  // Restoring isn't an edit to undo.
+  act(() => f.input.undo(false));
+  expect(chips(f.draft()).map((c) => c.token)).toEqual([a, bold]);
+
+  // Text inside a longer word never becomes the chip.
+  const g = mount("See 13 comments");
+  act(() => g.input.restoreChips([a]));
+  expect(chips(g.draft())).toEqual([]);
+
+  // A chip typed over the restored one replaces it, context and all.
+  const h = mount("See 3 comments");
+  act(() => h.input.restoreChips([a]));
+  const b = notes("b2", "3 comments");
+  act(() => {
+    h.input.setSelectionRange(0, h.input.value.length);
+    expect(h.input.insertChip(b)).toBe(true);
+  });
+  expect(chips(h.draft()).map((c) => c.token)).toEqual([b]);
+});
+
 it("writes a skill chip as `$name` and shows the name alone", () => {
   const skill: ComposerToken = {
     kind: "skill",

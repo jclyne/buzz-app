@@ -6,7 +6,6 @@ import {
   readMessageTokens,
   signMessageTokens,
   signedMessageTokenTags,
-  withKeptTokens,
 } from "./message-tokens";
 import { scanMarkdown } from "../relay/message-content";
 import {
@@ -210,26 +209,4 @@ it("measures chips as the signed event holds them, and the text and chips togeth
   expect(() => messageTokenTags([chip], "x".repeat(26_000))).toThrow(
     "This message and its chips are too large to send together",
   );
-});
-
-it("signs a scheduled edit's draft chips and the chips it was signed with whose text the edit kept", () => {
-  const plan = (id: string, context: string): ComposerToken => ({
-    kind: "plugin",
-    id,
-    label: `Plan ${id}`,
-    owner: "example/plans",
-    context,
-  });
-  const a = plan("a", "secret A");
-  const b = plan("b", "B");
-  const signed = { list: [a], text: "Ship Plan a today" };
-  expect(withKeptTokens([b], undefined, "Ship")).toEqual([b]);
-  // A typo fix keeps A.
-  expect(withKeptTokens([], signed, "Ship Plan a tomorrow")).toEqual([a]);
-  // Deleting or replacing A's text drops its context.
-  expect(withKeptTokens([], signed, "Ship it today")).toEqual([]);
-  expect(withKeptTokens([b], signed, "Ship Plan b today")).toEqual([b]);
-  // A chip re-inserted in the draft signs once, as the draft has it.
-  const fresh = { ...a, context: "new A" };
-  expect(withKeptTokens([fresh], signed, "Ship Plan a today")).toEqual([fresh]);
 });
