@@ -249,6 +249,64 @@ it("keeps a draft sendable whichever path adds the chip", () => {
   ).not.toThrow();
 });
 
+it("updates a plugin chip without rebuilding it, so its open details stay", () => {
+  const chip: ComposerToken = {
+    kind: "plugin",
+    id: "c",
+    label: "Plan",
+    owner: "example/plans",
+  };
+  const f = mount("Review ");
+  act(() => {
+    expect(f.input.insertChip(chip)).toBe(true);
+  });
+  const before = f.input.querySelector('[data-source="Plan"]');
+  expect(before).not.toBeNull();
+  act(() => {
+    expect(f.input.updateChips(() => true, { ...chip, label: "Plan v2" })).toBe(
+      true,
+    );
+  });
+  expect(f.input.querySelector('[data-source="Plan v2"]')).toBe(before);
+});
+
+it("keeps every chip's view when a selection passes over it", () => {
+  const folder: ComposerToken = {
+    kind: "folder",
+    id: "/example/repos/notes",
+    label: "notes",
+  };
+  const f = mount("Open @no now");
+  act(() => {
+    expect(f.input.insertToken(folder, { start: 5, end: 8 })).toBe(true);
+  });
+  const before = f.input.querySelector(`[data-source="${folder.id}"]`);
+  expect(before).not.toBeNull();
+  act(() => {
+    f.input.setSelectionRange(0, f.input.value.length);
+  });
+  expect(f.input.querySelector(`[data-source="${folder.id}"]`)).toBe(before);
+});
+
+it("refuses a chip at the caret inside a code block", () => {
+  const f = mount("x");
+  act(() => {
+    f.input.toggleFormat("code_block");
+  });
+  const before = f.draft();
+  act(() => {
+    expect(
+      f.input.insertChip({
+        kind: "plugin",
+        id: "c",
+        label: "Plan",
+        owner: "example/plans",
+      }),
+    ).toBe(false);
+  });
+  expect(f.draft()).toEqual(before);
+});
+
 it("reports an update only when the editor keeps it", () => {
   const f = mount("", 30);
   const chip: ComposerToken = {

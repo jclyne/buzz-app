@@ -43,6 +43,7 @@ export function ComposerPluginChip({
   const owner = entries.find((entry) => entry.key === token.owner);
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
   const chip = pluginChip(token);
   const Icon = owner?.chip?.icon;
   const label = (
@@ -75,17 +76,36 @@ export function ComposerPluginChip({
         >
           {label}
         </PopoverTrigger>
-        <PopoverPopup finalFocus={() => !returnCaret()}>
+        <PopoverPopup
+          ref={popup}
+          aria-label={token.label}
+          // Focus bound for the chip goes on to the text after it. Focus the
+          // user moved elsewhere stays there.
+          finalFocus={() => {
+            const active = trigger.current?.ownerDocument.activeElement;
+            const returning =
+              !active ||
+              active === trigger.current ||
+              active === active.ownerDocument.body ||
+              !!popup.current?.contains(active);
+            // A function here replaces Base UI's own check, so focus moved
+            // elsewhere must be left alone explicitly.
+            if (!returning) return false;
+            return !returnCaret();
+          }}
+        >
           <ContributionBoundary
             fallback={<p role="status">{owner.title} unavailable</p>}
           >
             <Component
               chip={chip}
-              remove={remove}
-              close={() => {
-                setOpen(false);
-                returnCaret();
+              // The chip goes with its details; the caret takes its place.
+              remove={() => {
+                const removed = remove();
+                if (removed) returnCaret();
+                return removed;
               }}
+              close={() => setOpen(false)}
             />
           </ContributionBoundary>
         </PopoverPopup>

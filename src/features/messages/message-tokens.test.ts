@@ -190,3 +190,23 @@ it("carries a plugin chip's label in the text and its owner and context in the t
   ])
     expect(() => messageTokenTags([bad as ComposerToken])).toThrow();
 });
+
+it("measures chips as the signed event holds them, and the text and chips together", () => {
+  const quoted = (id: string, size: number): ComposerToken => ({
+    kind: "plugin",
+    id,
+    label: id,
+    owner: "example/plans",
+    context: '"'.repeat(size),
+  });
+  // 2,100 quotes take 4,200 bytes in the tag and 8,400 in the event.
+  expect(() => messageTokenTags([quoted("a", 2100)])).not.toThrow();
+  expect(() =>
+    messageTokenTags([quoted("a", 2100), quoted("b", 2100)]),
+  ).toThrow("too large");
+  const chip = quoted("a", 1000);
+  expect(() => messageTokenTags([chip], "x".repeat(20_000))).not.toThrow();
+  expect(() => messageTokenTags([chip], "x".repeat(26_000))).toThrow(
+    "This message and its chips are too large to send together",
+  );
+});

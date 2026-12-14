@@ -2743,6 +2743,57 @@ it("edits durable text in place and publishes that text from another window", as
   expect(second.send.mock.calls[0]?.[1]).toBe("Updated queued request");
 });
 
+it("drops a queued chip whose text an edit removed, and keeps the rest", async () => {
+  const folder = {
+    kind: "folder" as const,
+    id: "/example/repos/notes",
+    label: "notes",
+  };
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    context: "Hidden notes",
+  };
+  const first = fixture();
+  const id = first.enqueue({
+    ...structuredClone(message),
+    text: `${folder.id} Launch plan`,
+    tokens: [folder, plan],
+  });
+  await first.queue.edit(id).save(`${folder.id} only`);
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual([folder]);
+  await first.queue.edit(id).save("nothing left");
+  expect(followUpStorage(scope).load()[0]).not.toHaveProperty("tokens");
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.publish).toHaveBeenCalledOnce());
+  const [event] = first.publish.mock.calls[0] as unknown as [
+    { tags: string[][] },
+  ];
+  expect(event.tags.some(([name]) => name === "buzz-tokens-v1")).toBe(false);
+});
+
+it("keeps a queued chip whose label has Markdown punctuation through an edit elsewhere", async () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "**Launch**",
+    owner: "example/plans",
+    context: "Hidden notes",
+  };
+  const first = fixture();
+  const id = first.enqueue({
+    ...structuredClone(message),
+    text: "Review \\*\\*Launch\\*\\* tomorow",
+    tokens: [plan],
+  });
+  await first.queue.edit(id).save("Review \\*\\*Launch\\*\\* tomorrow");
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual([plan]);
+  await first.queue.edit(id).save("Review tomorrow");
+  expect(followUpStorage(scope).load()[0]).not.toHaveProperty("tokens");
+});
+
 it("keeps the original text after cancelling and rejects a stale edit", async () => {
   const first = fixture();
   const id = first.enqueue(structuredClone(message));

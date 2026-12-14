@@ -57,7 +57,11 @@ import {
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { RecipientPicker } from "./RecipientPicker";
-import { draftTokens, signMessageTokens } from "../messages/message-tokens";
+import {
+  draftTokens,
+  messageTokenTags,
+  signMessageTokens,
+} from "../messages/message-tokens";
 import { recipientView, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
@@ -590,6 +594,8 @@ export function NewMessage({
       }
       if (!current) {
         validateAgents();
+        // Refuse a message too large to send before the DM is opened for it.
+        messageTokenTags(draftTokens(draft), content);
         onPreparing?.(recipients.map((person) => person.pubkey));
         // The relay picks the DM of these people, which can differ from the
         // one shown, and named agents join it with its history. The message

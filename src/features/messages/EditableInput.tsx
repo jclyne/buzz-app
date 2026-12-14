@@ -1779,6 +1779,12 @@ export function EditableInput({
         source.source(to) !== range.end
       )
         return false;
+      // A code block holds only text; a chip at its edge would split it.
+      if (
+        editor.state.doc.resolve(from).parent.type.spec.code ||
+        editor.state.doc.resolve(to).parent.type.spec.code
+      )
+        return false;
       const context = composerMarkdownContext(editor.state.doc, source);
       if (
         [...context.protected, ...markdownRanges(context.text).literal].some(
@@ -1807,9 +1813,9 @@ export function EditableInput({
     };
     /** False when the message couldn't sign these chips: a duplicate, or
      * more than the message's chip tag holds. */
-    const signable = (tokens: readonly ComposerToken[]) => {
+    const signable = (tokens: readonly ComposerToken[], content: string) => {
       try {
-        messageTokenTags(tokens);
+        messageTokenTags(tokens, content);
         return true;
       } catch {
         return false;
@@ -1827,7 +1833,15 @@ export function EditableInput({
         const token = composerToken(node.attrs.semantic);
         if (token) tokens.push(token);
       });
-      return chips <= 32 && fits(doc) && (!tokens.length || signable(tokens));
+      return (
+        chips <= 32 &&
+        fits(doc) &&
+        (!tokens.length ||
+          signable(
+            tokens,
+            current.current.serializeDraft(projectComposerDocument(doc).draft),
+          ))
+      );
     };
     const insertChip = (value: ComposerToken) => {
       if (!editable() || composing.current || editor.composing) return false;
@@ -2899,6 +2913,7 @@ export function EditableInput({
           // Tokens also come and go in transactions the normalizer appends,
           // which report no change of their own; render each new host's artwork.
           token(node, _view, getPos) {
+            let shown = node;
             const dom = document.createElement("span");
             dom.className = tokenClass.current;
             dom.contentEditable = "false";
@@ -2920,6 +2935,37 @@ export function EditableInput({
               stopEvent: (event) =>
                 event.target instanceof Element &&
                 !!event.target.closest("button"),
+              // A plugin's chip updated in place keeps its view, so an open
+              // popover and the focus in it survive the update.
+              update(next) {
+                // Unchanged markup, as on a selection change, keeps the view
+                // as ProseMirror's default would.
+                if (next.sameMarkup(shown)) {
+                  shown = next;
+                  return true;
+                }
+                const host = hosts.current.get(dom);
+                const before = host?.semantic;
+                const after = composerToken(next.attrs.semantic);
+                if (
+                  !host ||
+                  next.type.name !== "token" ||
+                  before?.kind !== "plugin" ||
+                  after?.kind !== "plugin" ||
+                  before.owner !== after.owner ||
+                  before.id !== after.id
+                )
+                  return false;
+                shown = next;
+                dom.dataset.source = next.attrs.source;
+                hosts.current.set(dom, {
+                  ...host,
+                  source: next.attrs.source,
+                  semantic: after,
+                });
+                tokenViews();
+                return true;
+              },
               destroy() {
                 hosts.current.delete(dom);
                 tokenViews();
@@ -3976,18 +4022,25 @@ export function EditableInput({
     const editor = view.current;
     if (editor?.hasFocus()) editor.dispatch(editor.state.tr.scrollIntoView());
   });
-  // Closing a chip's details returns the caret to right after the chip.
-  const caretAfter = (position: () => number | undefined) => {
+  // Closing a chip's details returns the caret to right after the chip. A
+  // chip its own details just removed leaves the caret where it was.
+  const caretAfter = (
+    position: () => number | undefined,
+    was?: number | undefined,
+  ) => {
     const editor = view.current;
+    if (!editor?.editable) return false;
     const pos = position();
-    const node = pos === undefined ? null : editor?.state.doc.nodeAt(pos);
-    if (!editor?.editable || pos === undefined || node?.type.name !== "token")
-      return false;
-    editor.dispatch(
-      editor.state.tr.setSelection(
-        TextSelection.create(editor.state.doc, pos + node.nodeSize),
-      ),
-    );
+    const node = pos === undefined ? null : editor.state.doc.nodeAt(pos);
+    const { doc } = editor.state;
+    const selection =
+      pos !== undefined && node?.type.name === "token"
+        ? TextSelection.create(doc, pos + node.nodeSize)
+        : was !== undefined
+          ? TextSelection.near(doc.resolve(Math.min(was, doc.content.size)))
+          : undefined;
+    if (!selection) return false;
+    editor.dispatch(editor.state.tr.setSelection(selection));
     editor.focus();
     return true;
   };
@@ -4150,7 +4203,7 @@ export function EditableInput({
               returnCaret={() => caretAfter(host.position)}
             />
           ) : host.semantic?.kind === "plugin" && renderChip ? (
-            renderChip(host.semantic, () => caretAfter(host.position))
+            renderChip(host.semantic, () => caretAfter(host.position, position))
           ) : host.semantic ? (
             <span
               data-buzz-ui=""

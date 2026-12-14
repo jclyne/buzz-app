@@ -4047,7 +4047,7 @@ function Composer({
     let handedOff = false;
     try {
       const tokens = draftTokens(captured);
-      messageTokenTags(tokens);
+      messageTokenTags(tokens, composerMarkdown(captured));
       if (command && onCommand) {
         const handled = onCommand(command, attempt.signal);
         if (handled !== false) {

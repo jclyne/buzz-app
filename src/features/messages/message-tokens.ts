@@ -5,11 +5,15 @@ import {
   type ComposerToken,
 } from "./composer-token";
 import type { MentionDraft } from "./mention-draft";
+import { byteSize, OUTBOX_INPUT_MAX_BYTES } from "../relay/budget";
 
 /** A message's chips, signed by the author's own composer. Readers trust them
  * only as far as they trust that author. */
 export const MESSAGE_TOKENS_TAG = "buzz-tokens-v1";
 const MAX_BYTES = 16 * 1024;
+/** Room a message event keeps for its id, key, signature, time and other
+ * tags, beside its text and chips. */
+const EVENT_RESERVE = 4 * 1024;
 
 function checked(value: unknown): readonly ComposerToken[] {
   if (!Array.isArray(value) || !value.length || value.length > 32)
@@ -35,13 +39,27 @@ function checked(value: unknown): readonly ComposerToken[] {
   return tokens as readonly ComposerToken[];
 }
 
-export function messageTokenTags(tokens: readonly ComposerToken[]): string[][] {
+/** The chip tag for a message. Its size is measured as the tag sits in the
+ * signed event, escaped once more. With `content`, it also checks the text
+ * and chips fit one message together. */
+export function messageTokenTags(
+  tokens: readonly ComposerToken[],
+  content?: string,
+): string[][] {
   if (!tokens.length) return [];
   const known = checked(tokens);
   if (!known.length) return [];
   const json = JSON.stringify(known);
-  if (new TextEncoder().encode(json).length > MAX_BYTES)
+  const size = byteSize(json);
+  if (size > MAX_BYTES)
     throw new Error("These chips are too large. Remove some before sending.");
+  if (
+    content !== undefined &&
+    byteSize(content) + size > OUTBOX_INPUT_MAX_BYTES - EVENT_RESERVE
+  )
+    throw new Error(
+      "This message and its chips are too large to send together. Remove a chip or shorten the message.",
+    );
   return [[MESSAGE_TOKENS_TAG, json]];
 }
 
