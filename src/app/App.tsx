@@ -470,7 +470,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     (!route.state.ingress && !!route.failure);
   // An unreachable broker is the connection notice's to report: the shell
   // opens now, connecting, rather than holding the launch surface.
-  const brokerUnreachable = client.status === "unavailable" && !!client.retrying;
+  const brokerUnreachable =
+    client.status === "unavailable" && !!client.retrying;
   const launchReady =
     settings ||
     terminal ||
