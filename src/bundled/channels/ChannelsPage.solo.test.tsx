@@ -420,7 +420,7 @@ function fixture({
       })),
       delivered: vi.fn(async () => {}),
       refresh: vi.fn(async () => {}),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async (): Promise<readonly string[]> => []),
       refreshMembership: vi.fn(async () =>
         departed ? { ...channel, members: [viewer.pubkey, agent] } : channel,
       ),

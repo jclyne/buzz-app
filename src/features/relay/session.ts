@@ -207,6 +207,7 @@ import {
   type VisibleEvent,
 } from "./projection";
 import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
+import { pendingReceipt } from "./membership-authority";
 import {
   type Background,
   backgroundBatch,
@@ -442,6 +443,10 @@ export function createRelaySession(
   const replayListeners = new Set<LiveListener>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const pendingConfirmation = new Set<string>();
+  /** NIP-MA: member additions the relay stored for the channel's membership
+   * authority to decide (`OK true "pending:..."`), by event ID. In memory:
+   * after a restart an addition the roster lacks reads as unconfirmed. */
+  const requestedAdditions = new Set<string>();
   const refreshers = new Set<() => Promise<void>>();
   const views = new Map<() => void, (clear?: boolean) => void>();
   const observedRechecks = new Set<() => void>();
@@ -473,6 +478,21 @@ export function createRelaySession(
                 pubkey: transport.viewer,
               });
               return writer.sign(template, signal);
+            },
+            publish(event, signal) {
+              const sent = writer.publish(event, signal);
+              // NIP-MA: the relay stored this addition for the channel's
+              // membership authority to decide, rather than applying it.
+              // Registered first, so it lands before the outbox reads the ACK.
+              if (event.kind === 9000)
+                void sent.then(
+                  (receipt: unknown) => {
+                    if (pendingReceipt(receipt))
+                      requestedAdditions.add(event.id);
+                  },
+                  () => {},
+                );
+              return sent;
             },
           },
           options.outboxStorage ??
@@ -2640,6 +2660,7 @@ export function createRelaySession(
     { read: (filters, settings) => readVerified(filters, settings, false) },
     transport?.channelIdentity === true,
     transport?.memberAdministration,
+    (id) => requestedAdditions.has(id),
   );
   startingChannel = (id) => channelWrites.starting(id);
   cancelPendingRosterReads = channelWrites.cancelPendingRosterReads;
@@ -3608,6 +3629,9 @@ export function createRelaySession(
       : undefined,
     supportsMigrationWrites: true as const,
     memberAdditions,
+    /** Whether the relay stored member addition `id` for the channel's
+     * membership authority to decide, rather than applying it. */
+    additionRequested: (id: string) => requestedAdditions.has(id),
     presence,
     viewer: transport?.viewer,
     relayAuthor: transport?.relayAuthor,

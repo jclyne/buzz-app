@@ -106,9 +106,10 @@ export function useBringAgents(
         // Requested together, so they go to the relay together.
         const results = await Promise.allSettled(
           adding.map((key) =>
-            session.memberAdditions
-              .add(channelId, key)
-              .then(() => added.add(key)),
+            session.memberAdditions.add(channelId, key).then((outcome) => {
+              // A requested addition waits for the membership authority.
+              if (outcome !== "requested") added.add(key);
+            }),
           ),
         );
         const failed = results.find((result) => result.status === "rejected");

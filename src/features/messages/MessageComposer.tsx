@@ -3720,13 +3720,18 @@ function Composer({
         throw new Error(
           "Tag a person already in this chat or one of your available agents.",
         );
-      await session.channelWrites.addAgents(
+      const requested = await session.channelWrites.addAgents(
         channelId,
         missing,
         currentAdmission,
       );
       if (!currentAdmission())
         throw new Error("The session changed. Review its channel and retry.");
+      // NIP-MA: they are not members until the authority applies it.
+      if (requested.length)
+        throw new Error(
+          "Addition requested; the channel's membership authority decides. Send without them, or wait.",
+        );
     }
     return { recipients, references };
   }

@@ -202,9 +202,15 @@ export function PrivateChannels({
   };
   const add = (channels: readonly ChannelSummary[]) =>
     // Bestie reads these as a guest: it reports in your DM and can't post here.
-    run(channels, true, (id) =>
-      session.memberAdditions.add(id, bestie, { role: "guest" }),
-    );
+    run(channels, true, async (id) => {
+      const added = await session.memberAdditions.add(id, bestie, {
+        role: "guest",
+      });
+      if (added === "requested")
+        throw new Error(
+          "Requested; the channel's membership authority decides.",
+        );
+    });
   const remove = (channels: readonly ChannelSummary[]) =>
     run(channels, false, (id) => removeMember(session, id, bestie));
   const name = former ?? "Bestie";

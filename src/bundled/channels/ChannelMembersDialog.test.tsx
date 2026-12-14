@@ -1547,6 +1547,23 @@ it("searches outside the roster, prevents double submission, and moves confirmed
     t.person.pubkey,
   );
 });
+it("says an addition is requested when the membership authority must decide", async () => {
+  const t = await setup();
+  const add = await t.search();
+  // NIP-MA: the relay stores the addition for the authority, not applies it.
+  t.publish.mockImplementationOnce(
+    (async () =>
+      "pending: waiting for the membership authority") as unknown as Parameters<
+      typeof t.publish.mockImplementationOnce
+    >[0],
+  );
+  await t.user.click(add);
+  await screen.findByText("Addition requested.");
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.session.channels.list().channels[0]?.members).not.toContain(
+    t.person.pubkey,
+  );
+});
 it("sends a relay member search only from two typed characters", async () => {
   const t = await setup();
   const searches = () =>

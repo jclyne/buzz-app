@@ -63,6 +63,9 @@ export function createChannelWrites(
   discovery: RelayReader = reader,
   channelIdentity = false,
   adminWriter?: RelayWriter,
+  /** NIP-MA: whether the relay stored addition `id` for the channel's
+   * membership authority to decide, rather than applying it. */
+  additionRequested?: (id: string) => boolean,
 ) {
   const available = !!outbox?.supports(9007);
   function writer(addition = false) {
@@ -701,11 +704,13 @@ export function createChannelWrites(
       ([name, value]) => name === "p" && value === pubkey,
     );
   }
+  /** Adds `keys`, returning those the channel's membership authority must
+   * still decide (NIP-MA); every other key is confirmed in the roster. */
   async function addAgents(
     id: string,
     keys: readonly string[],
     active?: () => boolean,
-  ) {
+  ): Promise<readonly string[]> {
     if (active?.() === false)
       throw new DOMException("Channel addition cancelled", "AbortError");
     const original = await refreshMembership(id);
@@ -715,7 +720,7 @@ export function createChannelWrites(
       (key) =>
         original.channelType !== "solo" || !original.members?.includes(key),
     );
-    if (!unique.length) return;
+    if (!unique.length) return [];
     if (
       !original.members ||
       original.archived ||
@@ -734,6 +739,7 @@ export function createChannelWrites(
     // Additions are published and acknowledged in turn; the roster is then
     // confirmed with one exact read rather than a gate after every command.
     const added: string[] = [];
+    const requested: string[] = [];
     for (const key of unique) {
       if (active?.() === false)
         throw new DOMException("Channel addition cancelled", "AbortError");
@@ -820,11 +826,16 @@ export function createChannelWrites(
       await delivered(operation, active, true);
       if (active?.() === false)
         throw new DOMException("Channel addition cancelled", "AbortError");
-      added.push(key);
+      // Stored as a request: the authority's list shows it once applied.
+      if (additionRequested?.(operation)) {
+        await writer(true).acknowledge(operation);
+        requested.push(key);
+      } else added.push(key);
     }
     if (added.length) await refresh(id, { members: added }, false);
     if (original?.channelType === "solo")
       await refresh(id, { members: unique });
+    return requested;
   }
   /** Cached discovery is not evidence for a new automatic Admin grant. A
    * `required` profile that cannot be read is unknown, not unowned. */

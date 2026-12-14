@@ -208,7 +208,7 @@ function setup(available = true) {
   const emoji = { status: "ready", entries: [] };
   const channelWrites = {
     available,
-    addAgents: vi.fn(async () => {}),
+    addAgents: vi.fn(async () => []),
     create: vi.fn<RelaySession["channelWrites"]["create"]>(() =>
       "c".repeat(64),
     ),

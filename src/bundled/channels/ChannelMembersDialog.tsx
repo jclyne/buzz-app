@@ -1950,13 +1950,19 @@ export function ChannelMembersDialog({
               signal,
             )
           : channelId;
-        if (!dm && direct)
-          await session.channelWrites.addAgents(
-            channelId,
-            [key],
-            () => !signal.aborted,
-          );
-        else if (!dm) await session.memberAdditions.add(channelId, key);
+        // NIP-MA: the channel's membership authority decides; nothing changed yet.
+        const requested =
+          !dm &&
+          (direct
+            ? (
+                await session.channelWrites.addAgents(
+                  channelId,
+                  [key],
+                  () => !signal.aborted,
+                )
+              ).includes(key)
+            : (await session.memberAdditions.add(channelId, key)) ===
+              "requested");
         if (!signal.aborted) {
           recordChoice(session.scope, typed, personKey(key));
           if (direct) {
@@ -1981,7 +1987,9 @@ export function ChannelMembersDialog({
             openingDestination.current = false;
           }
           setNotice(
-            `${name}${destination !== channelId ? " is in another DM." : direct ? " added." : ` is in the ${place}.`}`,
+            requested
+              ? "Addition requested."
+              : `${name}${destination !== channelId ? " is in another DM." : direct ? " added." : ` is in the ${place}.`}`,
           );
         }
       } catch (error: unknown) {
@@ -2034,8 +2042,22 @@ export function ChannelMembersDialog({
       const added = await Promise.allSettled(
         keys.map((key) => session.memberAdditions.add(channelId, key)),
       );
-      if (!signal.aborted && added.every((item) => item.status === "fulfilled"))
-        setNotice(done);
+      if (
+        !signal.aborted &&
+        added.every((item) => item.status === "fulfilled")
+      ) {
+        const requested = added.filter(
+          (item) => item.status === "fulfilled" && item.value === "requested",
+        ).length;
+        const confirmed = added.length - requested;
+        setNotice(
+          !requested
+            ? done
+            : confirmed
+              ? `${confirmed} added, ${requested} requested.`
+              : "Additions requested.",
+        );
+      }
     },
     [session, channelId, memberActions, memberPending],
   );

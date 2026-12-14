@@ -358,7 +358,15 @@ export function useOutsideMentions({
     const failed = join.filter(
       (_, index) => results[index]?.status === "rejected",
     );
-    const added = granted.filter((person) => !failed.includes(person));
+    // A requested addition (NIP-MA) waits for the channel's membership
+    // authority: not added yet, and not a failure.
+    const requested = join.filter((_, index) => {
+      const result = results[index];
+      return result?.status === "fulfilled" && result.value === "requested";
+    });
+    const added = granted.filter(
+      (person) => !failed.includes(person) && !requested.includes(person),
+    );
     const where = channelText({ ...channel, name: channelName });
     let announced = false;
     const announceAdded = (messageId: string, threadRootId: string) => {

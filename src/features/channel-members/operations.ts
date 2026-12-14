@@ -7,6 +7,8 @@ type Addition = Readonly<{
   pubkey: string;
   pending: boolean;
   confirmed: boolean;
+  /** NIP-MA: stored for the channel's membership authority to decide. */
+  requested?: true;
   error?: string;
 }>;
 
@@ -31,7 +33,8 @@ export function createMemberAdditions(
 ) {
   let snapshot: readonly Addition[] = [];
   const listeners = new Set<() => void>();
-  const pending = new Map<string, Promise<void>>();
+  // biome-ignore lint/suspicious/noConfusingVoidType: As add's result: a confirmed addition returns nothing.
+  const pending = new Map<string, Promise<void | "requested">>();
   const intents = new Map<string, MemberAdditionIntent>();
   /** Only same-turn additions for the same channel and source share a batch. */
   const batches = new Map<
@@ -102,7 +105,8 @@ export function createMemberAdditions(
         /** Outbox receipt that owns a migration batch retry. */
         batchReceipt?: string | undefined;
       } = {},
-    ): Promise<void> {
+      // biome-ignore lint/suspicious/noConfusingVoidType: A confirmed addition returns nothing, as callers already expect; only a stored request says "requested".
+    ): Promise<void | "requested"> {
       if (signal.aborted)
         return Promise.reject(new Error("The community connection closed."));
       const { migration, batchReceipt } = options;
@@ -159,7 +163,20 @@ export function createMemberAdditions(
               ? shown?.catch(() => undefined)
               : shown);
             if (roster?.has(pubkey)) intent.confirmed = true;
-            else await add(channelId, pubkey, intent);
+            else {
+              await add(channelId, pubkey, intent);
+              if (intent.requested) {
+                signal.throwIfAborted();
+                update({
+                  channelId,
+                  pubkey,
+                  pending: false,
+                  confirmed,
+                  requested: true,
+                });
+                return "requested" as const;
+              }
+            }
             confirmed = true;
           }
           signal.throwIfAborted();

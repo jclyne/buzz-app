@@ -164,6 +164,9 @@ export type MemberAdditionIntent = {
   retry?: true;
   migration?: string | undefined;
   batchReceipt?: string | undefined;
+  /** NIP-MA: the relay stored this addition for the channel's membership
+   * authority to decide; nothing to confirm in the roster yet. */
+  requested?: boolean;
 };
 
 /** Require the original batch's ownership before admitting a retry. */
@@ -366,10 +369,21 @@ async function addOneMember(
     intent.id = id;
     intent.dismissed = false;
     intent.confirmed = false;
+    intent.requested = false;
     await waitForAddition(journal, id, signal);
     check();
     await session.channelWrites.refreshMembership(channelId);
     check();
+    if (
+      !channel()?.members?.includes(pubkey) &&
+      session.additionRequested?.(id)
+    ) {
+      // Delivered as a request: the authority's list shows it once applied.
+      await outbox.acknowledge(id);
+      check();
+      intent.requested = true;
+      return;
+    }
     if (!channel()?.members?.includes(pubkey))
       throw new Error(
         "Addition is not confirmed in the member list yet. Retry to check again.",
