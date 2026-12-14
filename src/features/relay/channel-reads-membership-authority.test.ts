@@ -1,7 +1,10 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createMemberAdministration } from "../channel-members/administration";
 import { createChannelDetails } from "./channel-details";
-import { createChannelLifecycle } from "./channel-lifecycle";
+import {
+  ChannelLifecycleUnconfirmed,
+  createChannelLifecycle,
+} from "./channel-lifecycle";
 import type { ReadFilter, RelayEvent } from "./events";
 import { keypair, signed } from "./testing";
 
@@ -53,7 +56,12 @@ const reader = {
       filters.some(
         (filter) =>
           filter.kinds?.includes(event.kind) &&
-          (!filter.authors || filter.authors.includes(event.pubkey)),
+          (!filter.authors || filter.authors.includes(event.pubkey)) &&
+          (!filter["#p"] ||
+            event.tags.some(
+              ([name, value]) =>
+                name === "p" && filter["#p"]?.includes(value ?? ""),
+            )),
       ),
     );
   },
@@ -96,4 +104,34 @@ it("reads channel actions, details and roles from the authority's roster", async
       roles: { [authority.pubkey]: "owner", [viewer.pubkey]: "admin" },
     },
   });
+});
+
+it("joins nothing when the authority's roster already lists the viewer", async () => {
+  const sign = vi.fn(async () => {
+    throw new Error("nothing to send");
+  });
+  const lifecycle = createChannelLifecycle({
+    ...common,
+    writer: { sign, publish: async () => {} },
+    removed: () => {},
+  }).capability;
+  await expect(lifecycle.run("join", id)).resolves.toBeUndefined();
+  expect(sign).not.toHaveBeenCalled();
+});
+
+it("confirms a leave only from the authority's roster", async () => {
+  const removed = vi.fn();
+  const lifecycle = createChannelLifecycle({
+    ...common,
+    writer: {
+      sign: async (template) => signed(viewer, template),
+      // The relay took the leave but the authority has not dropped the viewer.
+      publish: async () => {},
+    },
+    removed,
+  }).capability;
+  await expect(lifecycle.run("leave", id)).rejects.toBeInstanceOf(
+    ChannelLifecycleUnconfirmed,
+  );
+  expect(removed).not.toHaveBeenCalled();
 });

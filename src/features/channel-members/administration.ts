@@ -88,11 +88,13 @@ export function createMemberAdministration({
     assertAccess(id);
     if (!reader)
       throw new Error("Member roles are unavailable on this connection.");
+    // One lookup: the read and its validation must name the same signer.
+    const signer = rosterSigner(id);
     const events = await reader.read(
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
         consistency: "strong" as const,
-        authors: [kind === 39002 ? rosterSigner(id) : relayAuthor],
+        authors: [kind === 39002 ? signer : relayAuthor],
         "#d": [id],
         limit: 1,
       })),
@@ -108,7 +110,7 @@ export function createMemberAdministration({
         viewer,
         relayAuthor,
         writer?.soloMemberRoleUpdates === true,
-        rosterSigner(id),
+        signer,
       ),
     };
   }

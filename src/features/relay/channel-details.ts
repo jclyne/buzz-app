@@ -180,11 +180,13 @@ export function createChannelDetails({
     if (!reader)
       throw new Error("Channel editing is unavailable on this connection.");
     assertAccess(id);
+    // One lookup: the read and its validation must name the same signer.
+    const signer = rosterSigner(id);
     const events = await reader.read(
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
         consistency: "strong" as const,
-        authors: [kind === 39002 ? rosterSigner(id) : relayAuthor],
+        authors: [kind === 39002 ? signer : relayAuthor],
         "#d": [id],
         limit: 1,
       })),
@@ -194,7 +196,7 @@ export function createChannelDetails({
     assertAccess(id);
     if (events.some((event) => ![39000, 39001, 39002].includes(event.kind)))
       throw new Error("Unexpected channel details response.");
-    return detailsSettings(events, id, viewer, relayAuthor, rosterSigner(id));
+    return detailsSettings(events, id, viewer, relayAuthor, signer);
   }
   async function confirm(
     id: string,

@@ -175,6 +175,9 @@ export function createChannelLifecycle({
     signal: AbortSignal,
     member = false,
     strong = false,
+    /** The roster's signer, looked up once by the operation that validates
+     * what this read returns. */
+    signer = rosterSigner(id),
   ) {
     if (!reader)
       throw new Error("Channel actions are unavailable on this connection");
@@ -182,7 +185,7 @@ export function createChannelLifecycle({
       kinds.map((kind) => ({
         kinds: [kind],
         ...(strong ? { consistency: "strong" as const } : {}),
-        authors: [kind === 39002 ? rosterSigner(id) : relayAuthor],
+        authors: [kind === 39002 ? signer : relayAuthor],
         "#d": [id],
         limit: 1,
         ...(member ? { "#p": [viewer] } : {}),
@@ -220,16 +223,12 @@ export function createChannelLifecycle({
     strong = false,
   ) {
     assertAccess(id);
+    const signer = rosterSigner(id);
     const events =
-      records ?? (await read([39000, 39001, 39002], id, signal, false, strong));
+      records ??
+      (await read([39000, 39001, 39002], id, signal, false, strong, signer));
     assertAccess(id);
-    const settings = lifecycleSettings(
-      events,
-      id,
-      viewer,
-      relayAuthor,
-      rosterSigner(id),
-    );
+    const settings = lifecycleSettings(events, id, viewer, relayAuthor, signer);
     const metadata = lifecycleRecord(events, 39000, id, relayAuthor);
     const archived =
       !!metadata && exactLifecycleTag(metadata, "archived") === "true";
@@ -476,21 +475,18 @@ export function createChannelLifecycle({
       const scope: Scope = { id, caller };
       try {
         await owned(scope, async (signal) => {
+          // One lookup: each read and its validation name the same signer.
+          const signer = rosterSigner(id);
           // Joining starts from a nonmember preview, so membership-based
           // settings cannot authorize it. Fresh signed metadata must still
           // say public; a current roster entry means there is nothing to send.
           const joined = async () => {
             const [metadata, roster] = await Promise.all([
               read([39000], id, signal),
-              read([39002], id, signal, true),
+              read([39002], id, signal, true, false, signer),
             ]);
             const channel = lifecycleRecord(metadata, 39000, id, relayAuthor);
-            const membership = lifecycleRecord(
-              roster,
-              39002,
-              id,
-              rosterSigner(id),
-            );
+            const membership = lifecycleRecord(roster, 39002, id, signer);
             if (membership && hasTag(membership, "p", viewer)) {
               acceptDiscovery(channel ? [channel, membership] : [membership]);
               return true;
@@ -604,14 +600,9 @@ export function createChannelLifecycle({
               if (hidden.includes(id)) return;
             } else if (action === "join") {
               const events = await reread(signal, () =>
-                read([39002], id, signal, true, true),
+                read([39002], id, signal, true, true, signer),
               );
-              const roster = lifecycleRecord(
-                events,
-                39002,
-                id,
-                rosterSigner(id),
-              );
+              const roster = lifecycleRecord(events, 39002, id, signer);
               if (roster && hasTag(roster, "p", viewer)) {
                 acceptDiscovery([roster]);
                 return;
@@ -619,13 +610,13 @@ export function createChannelLifecycle({
             } else {
               const kind = action === "leave" ? 39002 : 39000;
               const events = await reread(signal, () =>
-                read([kind], id, signal, action === "leave", true),
+                read([kind], id, signal, action === "leave", true, signer),
               );
               const record = lifecycleRecord(
                 events,
                 kind,
                 id,
-                kind === 39002 ? rosterSigner(id) : relayAuthor,
+                kind === 39002 ? signer : relayAuthor,
               );
               if (action === "auto-join-on" || action === "auto-join-off") {
                 // Readback is the bare effective-state tag, not the written value.
