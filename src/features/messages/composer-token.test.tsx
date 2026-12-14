@@ -228,6 +228,47 @@ it("keeps typing right after a chip's update or removal out of that undo step", 
   expect(chips(f.draft())).toEqual([]);
 });
 
+it("keeps a chip update's undo boundary when the next edit is refused", async () => {
+  const user = userEvent.setup();
+  const chip = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    context: "Ship it",
+  };
+  // One UTF-16 unit left once the chip is in: a two-unit edit is refused.
+  const f = mount("Use ", "Use Launch plan ".length + 1);
+  act(() => {
+    expect(f.input.insertChip(chip)).toBe(true);
+  });
+  const cleared = { ...chip, context: "" };
+  act(() => f.input.setSelectionRange(4, 4));
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    act(() => {
+      expect(f.input.updateChips(() => true, cleared)).toBe(true);
+    });
+    // Native input the editor reads back from the DOM, as an emoji arrives.
+    const text = [...f.input.querySelectorAll("p")]
+      .flatMap((p) => [...p.childNodes])
+      .find((node) => node.nodeType === Node.TEXT_NODE);
+    if (!(text instanceof Text)) throw new Error("No text before the chip");
+    await act(async () => {
+      text.data = "Use 😀";
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(f.input).toHaveValue("Use Launch plan ");
+    await user.keyboard("x");
+    expect(f.input).toHaveValue("Use xLaunch plan ");
+  } finally {
+    now.mockRestore();
+  }
+  act(() => f.input.undo(false));
+  expect(f.input).toHaveValue("Use Launch plan ");
+  expect(chips(f.draft()).map((c) => c.token)).toEqual([cleared]);
+});
+
 it("writes a skill chip as `$name` and shows the name alone", () => {
   const skill: ComposerToken = {
     kind: "skill",

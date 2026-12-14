@@ -2839,10 +2839,9 @@ export function EditableInput({
             if (current.current.images) limitDocumentImageAtoms(tr);
             preserveTableSources(tr);
           }
-          if (tr.docChanged && separateHistory) {
-            closeHistory(tr);
-            separateHistory = false;
-          }
+          // The boundary holds until an edit lands: a change the length or
+          // other filters refuse leaves it for the next one.
+          if (tr.docChanged && separateHistory) closeHistory(tr);
           const previous = editor.state;
           // Native Backspace drops noninclusive marks via marksAcross. Keep an
           // explicit Code-on mode only for a pure deletion beside surviving code;
@@ -2881,6 +2880,8 @@ export function EditableInput({
             return;
           }
           editor.updateState(next);
+          if (tr.docChanged && next.doc !== previous.doc)
+            separateHistory = false;
           if (tr.docChanged && !next.doc.eq(previous.doc)) {
             scrollAfterTokens.current ||=
               tr.scrolledIntoView && hosts.current.size > 0;
