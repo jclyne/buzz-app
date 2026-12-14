@@ -23,13 +23,6 @@ import {
 import { Avatar } from "./Avatar";
 import { PreviewCard } from "./PreviewCard";
 
-/**
- * The chip every inline reference draws through: an optional icon in a fixed
- * holder, a label, and an optional trailing part. `span` is inert; `button`
- * is an action, or a popover or preview trigger when passed as its `render`.
- * Kinds that know their data, such as `InlineChip`, compose it; composer
- * chips (folder, skill, plugin) render it directly.
- */
 /** Every kind of inline chip: the addressable references and the composer's own. */
 export type InlineChipKind = ChipKind | "folder" | "skill" | "plugin";
 
@@ -49,6 +42,13 @@ export type InlineChipFrameProps = Omit<
   ref?: Ref<HTMLElement> | undefined;
 };
 
+/**
+ * The chip every inline reference draws through: an optional icon in a fixed
+ * holder, a label, and an optional trailing part. `span` is inert; `button`
+ * is an action, or a popover or preview trigger when passed as its `render`.
+ * Kinds that know their data, such as `InlineChip`, compose it; composer
+ * chips (folder, skill, plugin) render it directly.
+ */
 export function InlineChipFrame({
   as = "span",
   kind,
