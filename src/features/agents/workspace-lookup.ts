@@ -6,6 +6,7 @@ import {
   soloChannelMetadata,
 } from "../relay/discovery";
 import { type RelayEvent, hasTag, tag } from "../relay/events";
+import { rosterSigner } from "../relay/membership-authority";
 import { scanRelayEvents } from "../relay/scan-events";
 import type { SidebarGroups } from "../relay/sidebar-preferences";
 
@@ -29,21 +30,29 @@ export function workspaceLookups(
   owner: string,
   authority: string,
   read: (filters: readonly object[]) => Promise<readonly RelayEvent[]>,
+  /** The relay supports NIP-MA: a channel whose metadata names a membership
+   * authority has its kind:39002 signed by that authority. */
+  membershipAuthority = false,
 ) {
-  const query = async (filters: readonly object[]) =>
+  const query = async (
+    filters: readonly object[],
+    authors: readonly string[] = [authority],
+  ) =>
     read(
       filters.map((filter) => ({
         ...filter,
-        authors: [authority],
+        authors,
         consistency: "strong",
       })),
     );
+  const signer = (metadata: RelayEvent | undefined) =>
+    rosterSigner(metadata, authority, membershipAuthority);
   const workspace = (id: string | undefined): WorkspaceSummary | undefined => {
     const section = filing.sections.find((section) => section.id === id);
     return section && { id: section.id, name: section.name };
   };
-  const isMember = (event: RelayEvent) =>
-    event.pubkey === authority &&
+  const isMember = (event: RelayEvent, signedBy: string) =>
+    event.pubkey === signedBy &&
     event.kind === 39002 &&
     hasTag(event, "p", agent);
 
@@ -60,11 +69,16 @@ export function workspaceLookups(
       // Query ordinary agent discovery. A relay request naming the filed IDs
       // would disclose which conversations the owner grouped together.
       const candidates = new Map<string, RelayEvent>();
+      // Every channel's roster signer, filed here or not: naming only this
+      // workspace's authorities would disclose its filing too.
+      const signers = new Set([authority]);
       const metadataComplete = await scanRelayEvents(
         query,
         { kinds: [39000] },
         (event) => {
           const channel = tag(event, "d");
+          if (event.pubkey === authority && event.kind === 39000)
+            signers.add(signer(event));
           if (
             event.pubkey === authority &&
             event.kind === 39000 &&
@@ -78,11 +92,15 @@ export function workspaceLookups(
       );
       const members = new Map<string, RelayEvent>();
       const membershipsComplete = await scanRelayEvents(
-        query,
+        (filters) => query(filters, [...signers]),
         { kinds: [39002], "#p": [agent] },
         (event) => {
           const channel = tag(event, "d");
-          if (channel && isMember(event) && !members.has(channel))
+          if (
+            channel &&
+            isMember(event, signer(candidates.get(channel))) &&
+            !members.has(channel)
+          )
             members.set(channel, event);
           return true;
         },
@@ -124,9 +142,22 @@ export function workspaceLookups(
       );
       const metadata = matching.find((event) => event.kind === 39000);
       if (!metadata || regional(metadata)) return null;
+      const signedBy = signer(metadata);
+      // An authority's roster needs its own read, once the metadata names it.
+      const rosters =
+        signedBy === authority
+          ? matching
+          : (
+              await query(
+                [{ kinds: [39002], "#d": [channel], limit: 1 }],
+                [signedBy],
+              )
+            ).filter((event) => tag(event, "d") === channel);
       if (
         !openMetadata(metadata) &&
-        !matching.some((event) => isMember(event) && hasTag(event, "p", owner))
+        !rosters.some(
+          (event) => isMember(event, signedBy) && hasTag(event, "p", owner),
+        )
       )
         return null;
       return workspace(filing.assignments[channel]) ?? null;

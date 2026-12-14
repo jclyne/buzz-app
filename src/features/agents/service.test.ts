@@ -24317,6 +24317,63 @@ it.each([
   },
 );
 
+it.each([
+  [true, "filed"],
+  [false, "Your owner can't see"],
+])(
+  "moves a private channel its owner is in by its membership authority's roster (supported: %s)",
+  async (supported, outcome) => {
+    const f = await setup();
+    const { assign } = workspaceSession(f, []);
+    const relayKey = "f".repeat(64);
+    const membership = "a".repeat(64);
+    const d = ["d", "chat"];
+    const events = [
+      event("meta", {
+        kind: 39000,
+        pubkey: relayKey,
+        tags: [
+          d,
+          ["t", "stream"],
+          ["private"],
+          ["membership_authority", membership],
+        ],
+      }),
+      event("roster", {
+        kind: 39002,
+        pubkey: membership,
+        tags: [d, ["p", bot], ["p", viewer]],
+      }),
+    ];
+    Object.assign(f.session, {
+      membershipAuthority: supported ? true : undefined,
+      snapshotRead: vi.fn(async (filters: readonly ReadFilter[]) =>
+        events.filter((item) =>
+          filters.some(
+            (filter) =>
+              filter.kinds?.includes(item.kind) &&
+              filter.authors?.includes(item.pubkey),
+          ),
+        ),
+      ),
+    });
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    const handle = await handleOf(f.run, f.emit);
+    try {
+      const moving = handle.workspaces?.move("chat", "work");
+      if (outcome === "filed") {
+        await expect(moving).resolves.toEqual({ status: "filed" });
+        expect(assign).toHaveBeenCalledOnce();
+      } else {
+        await expect(moving).rejects.toThrow(outcome);
+        expect(assign).not.toHaveBeenCalled();
+      }
+    } finally {
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
 /** A session whose sidebar has workspace `work` among the built-in sections. */
 function arrangeSession(
   f: Awaited<ReturnType<typeof setup>>,

@@ -1,6 +1,8 @@
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import { channelIdentity } from "../relay/channel-labels";
 import { openMetadata } from "../relay/discovery";
+import type { RelayEvent } from "../relay/events";
+import { rosterSigner } from "../relay/membership-authority";
 import type { RelaySession } from "../relay/session";
 import { validSidebarChannelId } from "../relay/sidebar-edits";
 import { workspaceSectionOrder } from "../relay/sidebar-preferences";
@@ -107,6 +109,7 @@ export function createAgentWorkspaces(
           check(signal);
           return events;
         },
+        binding.session.membershipAuthority === true,
       );
     };
     const known = async (workspace: string, signal: AbortSignal) => {
@@ -129,15 +132,44 @@ export function createAgentWorkspaces(
         { signal },
       );
       check(signal);
-      const find = (kind: number) =>
-        events?.find(
+      const find = (
+        found: readonly RelayEvent[] | undefined,
+        kind: number,
+        signer: string,
+      ) =>
+        found?.find(
           (event) =>
             event.kind === kind &&
-            event.pubkey === author &&
+            event.pubkey === signer &&
             event.tags.some(([key, value]) => key === "d" && value === id),
         );
-      const metadata = find(39000);
-      const roster = find(39002);
+      const metadata = find(events, 39000, author);
+      // NIP-MA: the channel's membership authority signs its roster, if any.
+      const signer = rosterSigner(
+        metadata,
+        author,
+        binding.session.membershipAuthority === true,
+      );
+      const roster =
+        signer === author
+          ? find(events, 39002, author)
+          : find(
+              await binding.session.snapshotRead?.(
+                [
+                  {
+                    kinds: [39002],
+                    authors: [signer],
+                    "#d": [id],
+                    limit: 1,
+                    consistency: "strong",
+                  },
+                ],
+                { signal },
+              ),
+              39002,
+              signer,
+            );
+      check(signal);
       const member = (key: string) =>
         !!roster?.tags.some(([name, value]) => name === "p" && value === key);
       return {

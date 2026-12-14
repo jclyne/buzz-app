@@ -5250,6 +5250,49 @@ it("reports a change the community accepted but does not show", async () => {
   }
 });
 
+it("reports an unapplied membership change as requested where an authority decides", async () => {
+  // NIP-MA: the channel's metadata names a membership authority, which has
+  // not yet applied the leave or the addition.
+  const authority = "a".repeat(64);
+  vi.useFakeTimers();
+  try {
+    const { client, published } = fake([
+      event({
+        kind: 39000,
+        tags: [
+          ["d", room],
+          ["name", "plans"],
+          ["membership_authority", authority],
+        ],
+      }),
+      event({
+        id: "e".repeat(64),
+        pubkey: authority,
+        kind: 39002,
+        tags: [
+          ["d", room],
+          ["p", me, "", "owner"],
+        ],
+      }),
+    ]);
+    const left = callTool(client, { channel: room }, "channel_leave", {});
+    await vi.runAllTimersAsync();
+    await expect(left).resolves.toBe(
+      "Leave requested; the channel's membership authority decides.",
+    );
+    const added = callTool(client, { channel: room }, "member_add", {
+      pubkeys: [bob],
+    });
+    await vi.runAllTimersAsync();
+    await expect(added).resolves.toBe(
+      `${bob}: requested; the channel's membership authority decides`,
+    );
+    expect(published.map((template) => template.kind)).toEqual([9022, 9000]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("adds members with a role and removes others, reporting each", async () => {
   const { client, published } = relay({ [nested]: "restricted: not an admin" });
   const added = await callTool(client, { channel: room }, "member_add", {

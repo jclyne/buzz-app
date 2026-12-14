@@ -464,7 +464,12 @@ export async function administerMember(
     operation.status === "pending"
   )
     return { status: "uncertain" };
-  return operation.status === "confirmed"
-    ? { status: "confirmed" }
-    : { status: operation.status, ...(error ? { error } : {}) };
+  if (operation.status === "confirmed") return { status: "confirmed" };
+  // Callers that need the change applied report this as their failure.
+  if (operation.status === "requested")
+    return {
+      status: "requested",
+      error: "Requested; the channel's membership authority decides.",
+    };
+  return { status: operation.status, ...(error ? { error } : {}) };
 }

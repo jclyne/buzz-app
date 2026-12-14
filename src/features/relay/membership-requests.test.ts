@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { createMemberAdministration } from "../channel-members/administration";
+import {
+  administerMember,
+  createMemberAdministration,
+} from "../channel-members/administration";
 import { createChannelLifecycle } from "./channel-lifecycle";
 import type { ReadFilter, RelayEvent } from "./events";
 import { PublishRejected } from "./outbox";
@@ -122,4 +125,23 @@ it("reads a pending member change as requested, clearing an earlier failure", as
     operation: { status: "requested" },
   });
   expect(admin.snapshot(id).error).toBeUndefined();
+});
+
+it("gives callers that need a change applied a reason for a requested one", async () => {
+  const { common } = channel([viewer.pubkey, member.pubkey]);
+  const admin = createMemberAdministration({
+    ...common,
+    writer: {
+      sign: async (template) => signed(viewer, template),
+      publish: async () => pending,
+    },
+  }).capability;
+  await expect(
+    administerMember(admin, id, member.pubkey, (role) =>
+      role ? { expectedRole: role, role: "remove" } : undefined,
+    ),
+  ).resolves.toEqual({
+    status: "requested",
+    error: "Requested; the channel's membership authority decides.",
+  });
 });
