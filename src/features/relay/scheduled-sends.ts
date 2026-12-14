@@ -6,6 +6,7 @@ import type { EventTemplate } from "nostr-tools";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { OwnFilter, OwnSink } from "./live";
 import { PublishRejected } from "./outbox";
+import { MESSAGE_TOKENS_TAG } from "../messages/message-tokens";
 import { retryRead } from "./read-retry";
 import { viewRevision, writeView } from "../../shared/view-state";
 import {
@@ -1476,9 +1477,11 @@ export function createScheduledSends(options: {
           throw new Error("An edit can't move a scheduled message.");
         // As a message edit keeps its source's metadata, it keeps the tags it
         // was scheduled with (recipients, attachments, routing): only its
-        // custom emoji follow the new text, a removed file goes and an added
-        // file joins.
-        const emoji = (value: readonly string[]) => value[0] === "emoji";
+        // custom emoji and chips follow the new text, a removed file goes and
+        // an added file joins. The editor signs the chips the edit kept, so a
+        // removed chip's context never sends.
+        const followsText = (value: readonly string[]) =>
+          value[0] === "emoji" || value[0] === MESSAGE_TOKENS_TAG;
         const removed = (value: readonly string[]) =>
           !!files &&
           value[0] === "imeta" &&
@@ -1498,9 +1501,11 @@ export function createScheduledSends(options: {
             ...template,
             tags: [
               ...current.message.tags.filter(
-                (value) => !emoji(value) && !removed(value),
+                (value) => !followsText(value) && !removed(value),
               ),
-              ...template.tags.filter((value) => emoji(value) || added(value)),
+              ...template.tags.filter(
+                (value) => followsText(value) || added(value),
+              ),
             ],
           },
         );

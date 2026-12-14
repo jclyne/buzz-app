@@ -238,3 +238,46 @@ test.describe("with an image", () => {
     ]);
   });
 });
+
+test.describe("a scheduled message with a chip", () => {
+  test.use({ scheduledSends: 5 });
+
+  for (const [edit, kept] of [
+    ["keeps the chip's text", true],
+    ["deletes the chip's text", false],
+  ])
+    test(`signs its chip only while an edit ${edit}`, async ({ page, app }) => {
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+      await page
+        .getByRole("navigation", { name: "Pages" })
+        .getByRole("button", { name: /^Scheduled/ })
+        .click();
+      await page
+        .getByRole("listitem")
+        .filter({ hasText: "Launch** plan today" })
+        .getByRole("button", { name: "Message actions" })
+        .click();
+      await page.getByRole("menuitem", { name: "Edit" }).click();
+      const editor = page.getByRole("textbox", { name: /^Message/ });
+      // The edit shows the chip as its escaped text.
+      await expect(editor).toContainText("Ship \\*\\*Launch\\*\\* plan today");
+      await editor.click();
+      // Replace "today" alone, or the chip's text with it.
+      await page.keyboard.press("ControlOrMeta+End");
+      for (let i = 0; i < (kept ? 5 : 25); i++)
+        await page.keyboard.press("Backspace");
+      await page.keyboard.type("tomorrow");
+      await page.keyboard.press("Enter");
+      await expect(page.getByText("Scheduled message updated")).toBeVisible();
+
+      const [published] = app.report.scheduledPublications;
+      const inner = JSON.parse(published.content);
+      expect(inner.content).toBe(
+        kept ? "Ship \\*\\*Launch\\*\\* plan tomorrow" : "Ship tomorrow",
+      );
+      expect(JSON.stringify(inner.tags).includes("Hidden launch context")).toBe(
+        kept,
+      );
+    });
+});

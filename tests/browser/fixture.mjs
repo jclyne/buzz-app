@@ -397,7 +397,26 @@ export const test = base.extend({
               ],
             ],
           ],
-        ][index % 4];
+          // A plugin chip, signed with hidden context; its label's
+          // punctuation is escaped in the text.
+          [
+            "Ship \\*\\*Launch\\*\\* plan today",
+            [
+              [
+                "buzz-tokens-v1",
+                JSON.stringify([
+                  {
+                    kind: "plugin",
+                    id: "plan",
+                    label: "**Launch** plan",
+                    owner: "fixture.chips/plans",
+                    context: "Hidden launch context",
+                  },
+                ]),
+              ],
+            ],
+          ],
+        ][index % 5];
         const inner = sign(
           9,
           [["h", channels[0]], ...tags],

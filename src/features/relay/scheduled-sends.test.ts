@@ -958,6 +958,55 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     ]);
   });
 
+  it("takes a scheduled message's chips from its edit, so a removed chip's context never sends", async () => {
+    const h = makeHarness();
+    const id = "f".repeat(32);
+    const chip = (id: string, context: string) => ({
+      kind: "plugin",
+      id,
+      label: id,
+      owner: "example/plans",
+      context,
+    });
+    const inner = signAs(authorSk, {
+      kind: 9,
+      created_at: nowSec() + 3600,
+      content: "Ship A",
+      tags: [
+        ["h", "c1"],
+        ["buzz-tokens-v1", JSON.stringify([chip("A", "secret A")])],
+      ],
+    });
+    h.storedInstructions.set(id, makeInstruction(authorSk, id, 1, inner));
+    await h.client.refresh();
+
+    // Replaced by chip B: only B is signed.
+    const replaced = ["buzz-tokens-v1", JSON.stringify([chip("B", "B")])];
+    await h.client.edit(id, {
+      kind: 9,
+      content: "Ship B",
+      tags: [["h", "c1"], replaced],
+    });
+    const edited = h.published.at(-1);
+    if (!edited) throw new Error("Expected edited instruction");
+    expect(openScheduledInstruction(edited, authorPk)?.message?.tags).toEqual([
+      ["h", "c1"],
+      replaced,
+    ]);
+
+    // Deleted: no chips are signed.
+    await h.client.edit(id, {
+      kind: 9,
+      content: "Ship it",
+      tags: [["h", "c1"]],
+    });
+    const deleted = h.published.at(-1);
+    if (!deleted) throw new Error("Expected edited instruction");
+    expect(openScheduledInstruction(deleted, authorPk)?.message?.tags).toEqual([
+      ["h", "c1"],
+    ]);
+  });
+
   it("reads everything again when the connection ends its live follow, and not otherwise", async () => {
     let follows = 0;
     let sink: OwnSink | undefined;

@@ -1,10 +1,7 @@
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery, OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
-import { composerTokenText, type ComposerToken } from "./composer-token";
-import { composerSchema, projectComposerDocument } from "./composer-document";
-import { composerMarkdown } from "./composer-markdown";
-import { messageTokenTags } from "./message-tokens";
+import { keepsChip, messageTokenTags } from "./message-tokens";
 
 import {
   followUpStorage,
@@ -12,29 +9,6 @@ import {
   type FollowUpMessage,
   type FollowUpHandoff,
 } from "./follow-up-storage";
-
-const occurrences = (text: string, part: string) =>
-  part ? text.split(part).length - 1 : 0;
-
-/** Whether an edit of a queued message's stored text kept a chip's text. The
- * text holds the chip as Markdown, escaped where its label has punctuation;
- * the chip stays while that form appears as often as before. A chip whose
- * form can't be found in the original stays, as it did before edits checked. */
-function keepsChip(token: ComposerToken, before: string, after: string) {
-  const source = composerTokenText(token);
-  const doc = composerSchema.node("doc", null, [
-    composerSchema.node("paragraph", null, [
-      composerSchema.nodes.token.create({ source, semantic: token }),
-    ]),
-  ]);
-  const forms = [
-    ...new Set([composerMarkdown(projectComposerDocument(doc).draft), source]),
-  ].filter((form) => occurrences(before, form) > 0);
-  return (
-    !forms.length ||
-    forms.some((form) => occurrences(after, form) >= occurrences(before, form))
-  );
-}
 
 /** Take a saved row's text and chips, which another window may have edited. */
 function adoptSaved(
