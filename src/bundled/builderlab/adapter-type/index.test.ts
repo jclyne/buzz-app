@@ -11,7 +11,7 @@ import type { RelayData } from "../../../features/relay/service";
 import { keypair } from "../../../features/relay/testing";
 import {
   adminGroup,
-  groupReceipt,
+  agentGrant,
   useGroup,
 } from "../../../features/shared-agents/testing";
 import { builderlabType } from "./index";
@@ -530,13 +530,32 @@ it("refuses instructions the provider cannot take, and an agent it does not list
 });
 
 const relayKey = keypair();
-/** The community in view, whose relay offers shared agents unless it says not. */
-const community = (groups = true) => {
+/** The agent's owner, which signs the grants to its groups. */
+const owner = keypair();
+const granted = () => [
+  agentGrant(owner, relayKey.pubkey, {
+    agent: pubkey,
+    group: adminGroup,
+    role: "admin",
+  }),
+  agentGrant(owner, relayKey.pubkey, {
+    agent: pubkey,
+    group: useGroup,
+    role: "use",
+  }),
+];
+/** The community in view, whose relay keeps groups unless it says not, and
+ * holds `grants` for the agent. */
+const community = (groups = true, grants: () => unknown[] = granted) => {
   const snapshot = {
     status: "ready",
     generation: 1,
     origin: "https://agent.example",
-    session: { groups, workflowAuthority: relayKey.pubkey },
+    session: {
+      groups,
+      workflowAuthority: relayKey.pubkey,
+      snapshotRead: vi.fn(async () => grants()),
+    },
   };
   return {
     snapshot: () => snapshot,
@@ -551,21 +570,7 @@ const sharedActivation = {
   config: sharedConfig,
   signal: provision.signal,
 };
-const activeShared = response({
-  status: "ATTEST_AGENT_STATUS_ACTIVE",
-  binding_receipts_json: [
-    JSON.stringify(
-      groupReceipt(relayKey, {
-        agent: pubkey,
-        group: adminGroup,
-        role: "admin",
-      }),
-    ),
-    JSON.stringify(
-      groupReceipt(relayKey, { agent: pubkey, group: useGroup, role: "use" }),
-    ),
-  ],
-});
+const activeShared = response({ status: "ATTEST_AGENT_STATUS_ACTIVE" });
 
 it("keeps a shared agent's registration until its provider ends the setup", async () => {
   const h = await fixture("account-a", community());
@@ -586,7 +591,7 @@ it("keeps a shared agent's registration until its provider ends the setup", asyn
   // a retry recovers the same registration.
   for (const reply of [
     { status: 503, headers: {}, body: "{}" },
-    response({ status: 17, binding_receipts_json: [] }),
+    response({ status: 17 }),
     response({ status: 18 }),
   ]) {
     h.request.mockResolvedValueOnce(reply);
@@ -643,6 +648,52 @@ it.each([
     expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
   },
 );
+
+it("keeps an active shared agent unfinished until the relay holds its grants", async () => {
+  let grants: unknown[] = [];
+  const h = await fixture(
+    "account-a",
+    community(true, () => grants),
+  );
+  h.request.mockResolvedValueOnce(response(registration));
+  await h.remote.provision({ ...provision, config: sharedConfig });
+  const key = h.bodies()[0]?.idempotency_key;
+  const activate = h.remote.activateShared;
+  if (!activate) throw new Error("Missing shared activation");
+  h.request.mockResolvedValueOnce(activeShared);
+  await expect(activate(sharedActivation)).rejects.toThrow(
+    /couldn't be verified/,
+  );
+  // Nothing was saved, and a retry recovers the same registration.
+  expect(
+    h.request.mock.calls.some(([input]) => input.url.endsWith("/update-agent")),
+  ).toBe(false);
+  h.request.mockResolvedValueOnce(response(registration));
+  await h.remote.provision({ ...provision, config: sharedConfig });
+  expect(h.bodies().at(-1)?.idempotency_key).toBe(key);
+  grants = granted();
+  h.request
+    .mockResolvedValueOnce(activeShared)
+    .mockImplementation(providerHolding(pubkey));
+  await activate(sharedActivation);
+});
+
+it("offers shared agents only in the community in view, where the relay keeps groups", async () => {
+  const noGroups = await fixture("account-a", community(false));
+  await expect(
+    noGroups.remote.provision({ ...provision, config: sharedConfig }),
+  ).rejects.toThrow("Shared agents aren't available here");
+  const elsewhere = await fixture("account-a", community());
+  await expect(
+    elsewhere.remote.provision({
+      ...provision,
+      community: "wss://other.example",
+      config: sharedConfig,
+    }),
+  ).rejects.toThrow("Shared agents aren't available here");
+  expect(noGroups.request).not.toHaveBeenCalled();
+  expect(elsewhere.request).not.toHaveBeenCalled();
+});
 
 it("keeps a shared agent unfinished with a retryable message when saving its settings fails", async () => {
   const h = await fixture("account-a", community());

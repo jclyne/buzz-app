@@ -1,29 +1,30 @@
 import { type Key, signed } from "../relay/testing";
-import type { SharedAgentRole } from "./receipts";
+import type { SharedAgentRole } from "./grants";
 
-/** A relay-signed kind 39011 receipt, as `relay` writes it for a shared agent's group. */
-export function groupReceipt(
-  relay: Key,
-  input: {
-    agent: string;
-    group: string;
-    role: SharedAgentRole;
-    state?: string;
-  },
-) {
-  return signed(relay, {
-    kind: 39011,
+/** A kind 30181 grant, as an agent's owner signs it for a group on `relay`.
+ * With `retires`, it retires the grant with that id. */
+export type AgentGrantInput = {
+  agent: string;
+  group: string;
+  role: SharedAgentRole;
+  state?: "active" | "retired";
+  retires?: string;
+  created_at?: number;
+};
+
+export function agentGrant(owner: Key, relay: string, input: AgentGrantInput) {
+  const state = input.state ?? (input.retires ? "retired" : "active");
+  return signed(owner, {
+    kind: 30181,
     content: "",
+    ...(input.created_at ? { created_at: input.created_at } : {}),
     tags: [
-      ["d", `${input.agent}:${input.role}`],
+      ["d", `${input.agent}:${input.role}:${input.group}`],
       ["p", input.agent],
-      ["a", `39000:${relay.pubkey}:${input.group}`],
       ["role", input.role],
-      ["state", input.state ?? "active"],
-      ["binding", "66666666-6666-4666-8666-666666666666"],
-      ["rev", "1"],
-      ["creator", "9".repeat(64)],
-      ["e", "8".repeat(64)],
+      ["a", `39000:${relay}:${input.group}`],
+      ["state", state],
+      ...(input.retires ? [["e", input.retires]] : []),
     ],
   });
 }

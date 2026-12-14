@@ -429,14 +429,11 @@ export function createAgentClient(
         }). Retry setup in Agents.`,
       );
   }
-  /** Has Beekeeper make the shared agent's two groups and bind it to them.
-   * The owner signs nothing. Resolves once the agent is ACTIVE and both
-   * receipts are `relay`'s; a 503 says the setup is still going. */
-  async function activateShared(
-    pubkey: string,
-    relay: string | undefined,
-    signal: AbortSignal,
-  ) {
+  /** Has Beekeeper finish the shared agent. It is the agent's owner, so it
+   * signs the grants to the agent's groups itself and the creator signs
+   * nothing. Resolves once the agent is ACTIVE; a 503 says the setup is still
+   * going. Whether the relay holds the grants is for the caller to read. */
+  async function activateShared(pubkey: string, signal: AbortSignal) {
     await link(signal);
     let attested: Record<string, unknown>;
     try {
@@ -452,7 +449,7 @@ export function createAgentClient(
         });
       throw error;
     }
-    return readSharedAttestation(attested, pubkey, relay);
+    readSharedAttestation(attested);
   }
   return {
     activateShared,

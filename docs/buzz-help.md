@@ -497,13 +497,14 @@ if that desktop app is up and running.
 - **Marketplace**: **Agents → Marketplace** lists agents others shared, with
   who shared each. Its search finds them by name, who shared them, or what
   they do.
-- **Shared agents.** Where the community supports them, creating a Builderlab
+- **Shared agents.** Where the community supports groups, creating a Builderlab
   agent asks **Who can use it?**. **People you share it with** makes a shared
-  agent, which comes with two groups, one for its admins and one for the people
-  who can use it; you own both. The choice can't be changed later, and
-  **Only you** is the default. Builderlab lists shared agents as **Shared**.
-  Add a shared agent to a channel from the channel's **Members** so people can
-  mention it there.
+  agent. Builderlab owns it and gives one group admin access and others use
+  access; setup finishes only once the community shows those grants. The
+  choice can't be changed later, and **Only you** is the default. Builderlab
+  lists shared agents as **Shared**. Add a shared agent to a channel from the
+  channel's **Members** so people can mention it there; if it can't be added,
+  ask a member of its admin group.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.

@@ -1,5 +1,3 @@
-import { verifySharedReceipts } from "../../../features/shared-agents/receipts";
-
 /** Beekeeper's answer to attesting a shared agent that it hasn't finished. */
 export const SHARED_AGENT_NOT_READY =
   "The shared agent isn't ready yet. Try again in a moment.";
@@ -29,16 +27,11 @@ export class SharedAttestationError extends Error {
   }
 }
 
-/** Reads Beekeeper's attestation of a shared agent. Returns when it is ACTIVE
- * and both of its group receipts are the community relay's, for this agent. */
-export function readSharedAttestation(
-  attested: Record<string, unknown>,
-  agent: string,
-  relay: string | undefined,
-) {
+/** Reads Beekeeper's attestation of a shared agent. Returns when it is ACTIVE;
+ * the groups it was granted to are the relay's to say, not Beekeeper's. */
+export function readSharedAttestation(attested: Record<string, unknown>) {
   const { status } = attested;
-  if (status === 1 || status === "ATTEST_AGENT_STATUS_ACTIVE")
-    return verifySharedReceipts(attested.binding_receipts_json, relay, agent);
+  if (status === 1 || status === "ATTEST_AGENT_STATUS_ACTIVE") return;
   if (
     status === 17 ||
     status === "ATTEST_AGENT_STATUS_BOUND_PENDING_ACTIVATION"

@@ -16,6 +16,7 @@ import {
   clearRegistration,
   type RegistrationIntent,
 } from "../agents/registration";
+import { readSharedGrants } from "../../../features/shared-agents/grants";
 import { SharedAttestationError } from "../agents/shared-attestation";
 import {
   sessionTarget,
@@ -151,9 +152,9 @@ export function builderlabType(
       stop();
     }
   }
-  /** The community relay's key, when `community` is the one in view and its
-   * relay lets hosted agents be shared: the key signs a shared agent's
-   * receipts. */
+  /** What reads a shared agent's grants, when `community` is the one in view
+   * and its relay keeps groups: the relay's key, which names the groups, and
+   * a read of the relay's own answer. */
   function sharingRelay(community: string) {
     const current = relay.snapshot();
     const origin = current.origin;
@@ -162,16 +163,21 @@ export function builderlabType(
       !origin ||
       !current.session.groups ||
       !current.session.workflowAuthority ||
+      !current.session.snapshotRead ||
       new URL(origin).host !== new URL(community).host
     )
       throw new Error(
         "Shared agents aren't available here. Open the agent's community and try again.",
       );
-    return current.session.workflowAuthority;
+    return {
+      key: current.session.workflowAuthority,
+      read: current.session.snapshotRead,
+    };
   }
-  /** Has Beekeeper attest a shared agent, then saves its settings. Its
-   * registration stays until Beekeeper has ended the setup: a retry before
-   * then recovers the same agent. */
+  /** Has Beekeeper activate a shared agent, which signs the grants to its
+   * groups as its owner, and checks the relay holds them, then saves its
+   * settings. Its registration stays until Beekeeper has ended the setup: a
+   * retry before then recovers the same agent. */
   async function finishShared(
     pubkey: string,
     community: string,
@@ -179,8 +185,9 @@ export function builderlabType(
     saved: Identity | undefined,
     signal: AbortSignal,
   ) {
+    const { key, read } = sharingRelay(community);
     try {
-      await client.activateShared(pubkey, sharingRelay(community), signal);
+      await client.activateShared(pubkey, signal);
     } catch (error) {
       if (
         saved?.registration &&
@@ -190,6 +197,9 @@ export function builderlabType(
         clearRegistration(saved.registration);
       throw error;
     }
+    // Active at Beekeeper is not enough: the relay's grants are what let the
+    // groups use it.
+    await readSharedGrants(read, key, pubkey, signal);
     if (saved?.registration) clearRegistration(saved.registration);
     if (!draft) return;
     try {

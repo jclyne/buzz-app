@@ -44,7 +44,7 @@ const catalog = [
     supported_reasoning_efforts: ["none"],
   },
 ];
-/** The community in view, whose relay offers shared agents or not. */
+/** The community in view, whose relay keeps groups (and so offers shared agents) or not. */
 const community = (groups: boolean) => {
   const snapshot = {
     status: "ready",

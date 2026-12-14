@@ -390,7 +390,7 @@ const other: RegisteredAgentType = {
   id: "other",
   title: "Other",
 };
-// A community whose relay lets hosted agents be shared: the real Builderlab
+// A community whose relay keeps groups, so hosted agents can be shared: the real Builderlab
 // creation fields then ask who can use the agent.
 const sharingRelay = {
   subscribe: () => () => {},
