@@ -1,5 +1,6 @@
 import { usePanelTabHost } from "../../features/panels/PanelWorkspace";
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -8,6 +9,9 @@ import {
   type ReactNode,
 } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import type { ProfileQueries } from "../../features/relay/profile-directory";
+import { useProfileGeneration } from "../../features/relay/react";
+import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import {
   ChannelLifecycleUnconfirmed,
   type ChannelLifecycleCapability,
@@ -179,8 +183,10 @@ export function ChannelSettingsPanel({
       (channel.ttlSeconds !== undefined ||
         channel.visibility !== undefined ||
         !!edit);
+    // NIP-MA: the relay never auto-joins anyone into an authority's channel.
     const showAutoJoin =
       editable &&
+      !channel.membershipAuthority &&
       channel.channelType === "stream" &&
       channel.visibility === "public" &&
       !!lifecycle &&
@@ -354,6 +360,7 @@ export function ChannelSettingsPanel({
                   )}
                 </div>
                 {(channel.members ||
+                  channel.membershipAuthority ||
                   showAccess ||
                   showDuration ||
                   showAutoJoin) && (
@@ -363,6 +370,12 @@ export function ChannelSettingsPanel({
                         label="Members"
                         value={String(channel.members.length)}
                         onOpen={openMembers}
+                      />
+                    )}
+                    {channel.membershipAuthority && (
+                      <MembershipAuthorityRow
+                        pubkey={channel.membershipAuthority}
+                        profiles={session?.profiles}
                       />
                     )}
                     {showAccess && channel.visibility && openMembers && (
@@ -556,6 +569,43 @@ function ChannelDescription({
       media={session.media}
       onOpenLink={onOpenLink}
       canOpenLink={canOpenLink}
+    />
+  );
+}
+
+/** NIP-MA: who decides this channel's membership, by their profile name. */
+function MembershipAuthorityRow({
+  pubkey,
+  profiles,
+}: {
+  pubkey: string;
+  profiles: ProfileQueries | undefined;
+}) {
+  const generation = useProfileGeneration(profiles);
+  useEffect(() => {
+    void generation;
+    void profiles?.ensure([pubkey], "background").catch(() => {});
+  }, [profiles, pubkey, generation]);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      profiles ? profiles.subscribe(listener, [pubkey]) : () => {},
+    [profiles, pubkey],
+  );
+  const profile = useSyncExternalStore(subscribe, () =>
+    profiles?.snapshot().get(pubkey),
+  );
+  const key = abbreviatedPublicKey(pubkey) ?? pubkey;
+  const name = profile && !profile.nameIsFallback ? profile.name : undefined;
+  // A profile name is self-chosen; the key is what people pin it by.
+  return (
+    <PreferenceRow
+      title="Membership"
+      subtitle={name ? key : undefined}
+      trailing={
+        <span className={styles.settingsRowValue}>
+          <span>Managed by {name || key}</span>
+        </span>
+      }
     />
   );
 }
