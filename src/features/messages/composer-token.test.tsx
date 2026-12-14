@@ -184,7 +184,14 @@ it("keeps a plugin's chips signable: inserts, updates and removes in place, refu
     expect(f.input.insertChip(plan("a"))).toBe(false);
   });
   expect(f.input).toHaveValue("Review Plan a ");
+  // Also when the selection covers the chip with that id.
   act(() => {
+    f.input.setSelectionRange(3, f.input.value.length);
+    expect(f.input.insertChip(plan("a"))).toBe(false);
+  });
+  expect(f.input).toHaveValue("Review Plan a ");
+  act(() => {
+    f.input.setSelectionRange(f.input.value.length, f.input.value.length);
     expect(
       f.input.updateChips(isPlan("a"), {
         ...plan("a", "Revised"),

@@ -1850,6 +1850,23 @@ export function EditableInput({
     };
     const insertChip = (value: ComposerToken) => {
       if (!editable() || composing.current || editor.composing) return false;
+      // An id in use refuses, even when the selection would replace that chip.
+      const token = composerToken(value);
+      let used = false;
+      editor.state.doc.descendants((node) => {
+        const item =
+          node.type.name === "token"
+            ? composerToken(node.attrs.semantic)
+            : null;
+        if (
+          item?.kind === "plugin" &&
+          token?.kind === "plugin" &&
+          item.owner === token.owner &&
+          item.id === token.id
+        )
+          used = true;
+      });
+      if (used) return false;
       const source = projection();
       const { from, to } = editor.state.selection;
       const start = source.source(from),
