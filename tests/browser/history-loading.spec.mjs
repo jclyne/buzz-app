@@ -1108,101 +1108,108 @@ test.describe("pages inside one second", () => {
       await expect(latest(page)).toHaveText("1 new message");
     });
 
-  recoveryTest("a live message after a failed older load is new", async ({
-    page,
-    app,
-  }) => {
-    // Hold the opening's older read before broker admission, so upper() can
-    // establish a real above-bottom position before the quota failure. Do not
-    // use open()/readAhead(): its old alert-based stop would release retries.
-    const held = Promise.withResolvers();
-    let filter;
-    let heldRequest;
-    await page.route("**/api/relay/primary/query", async (route) => {
-      const older = route.request().postDataJSON().find(
-        (candidate) =>
-          candidate.until !== undefined &&
-          candidate["#h"]?.includes("alpha") &&
-          candidate.kinds?.includes(9) &&
-          !(candidate.include_aux && !candidate.include_summaries),
-      );
-      if (!filter && older) {
-        filter = older;
-        heldRequest = route.request();
-        await held.promise;
+  recoveryTest(
+    "a live message after a failed older load is new",
+    async ({ page, app }) => {
+      // Hold the opening's older read before broker admission, so upper() can
+      // establish a real above-bottom position before the quota failure. Do not
+      // use open()/readAhead(): its old alert-based stop would release retries.
+      const held = Promise.withResolvers();
+      let filter;
+      let heldRequest;
+      await page.route("**/api/relay/primary/query", async (route) => {
+        const older = route
+          .request()
+          .postDataJSON()
+          .find(
+            (candidate) =>
+              candidate.until !== undefined &&
+              candidate["#h"]?.includes("alpha") &&
+              candidate.kinds?.includes(9) &&
+              !(candidate.include_aux && !candidate.include_summaries),
+          );
+        if (!filter && older) {
+          filter = older;
+          heldRequest = route.request();
+          await held.promise;
+        }
+        await route.fallback();
+      });
+      await page.clock.install();
+      await page.goto(app.origin);
+      try {
+        await expect(
+          page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+        ).toBeVisible();
+        await expect(
+          history(page).locator("[data-message-id]").first(),
+        ).toBeVisible();
+        await expect.poll(() => !!filter).toBe(true);
+        await settle(page);
+        const reading = await upper(page);
+        // All native gestures have finished. Pause before the refusal starts
+        // either cooldown; publishing below must happen while recovery is owed.
+        await pauseClock(page);
+        app.relay.quotaNextOlder("alpha", 6);
+        const refused = page.waitForResponse(
+          (response) =>
+            response.request() === heldRequest && response.status() === 429,
+        );
+        held.resolve();
+        await refused;
+        // Response completion can remain pending in the browser after the
+        // server finishes the 429. Observe consumption by the actual reader,
+        // not that network barrier or the also-visible in-flight loading row.
+        const failedOlder = () =>
+          page.evaluate(() => {
+            const session = window.fixtureRelay.snapshot().session;
+            const state = session.channels.window("alpha");
+            return {
+              status: state.status,
+              loadingOlder: state.loadingOlder,
+              failed: !!state.error,
+              transient: state.transient === true,
+              recovering: session.recovery.snapshot().recovering,
+            };
+          });
+        const recoveryOwed = {
+          status: "ready",
+          loadingOlder: false,
+          failed: true,
+          transient: true,
+          recovering: true,
+        };
+        await expect.poll(failedOlder).toEqual(recoveryOwed);
+        await expect.poll(() => app.relay.rejected.length).toBe(1);
+        await expect(
+          history(page)
+            .getByRole("status")
+            .filter({ hasText: "Loading older…" }),
+        ).toBeAttached();
+        await expect(history(page).getByRole("alert")).toHaveCount(0);
+        // Let the first recovery timer attempt the still-blocked read. The
+        // failure must remain quiet and must not consume a later live arrival.
+        await page.clock.runFor(1_100);
+        expect(app.pending).toHaveLength(0);
+        await expect.poll(failedOlder).toEqual(recoveryOwed);
+        await settle(page);
+        await expect(
+          history(page)
+            .getByRole("status")
+            .filter({ hasText: "Loading older…" }),
+        ).toBeAttached();
+        await expectAnchor(page, reading);
+        await expect(latest(page)).toHaveText("Jump to latest");
+        publish(app, filter.until, "999");
+        await expect(latest(page)).toHaveText("1 new message");
+        await settle(page);
+        await expectAnchor(page, reading);
+        await expect(latest(page)).toHaveText("1 new message");
+      } finally {
+        held.resolve();
       }
-      await route.fallback();
-    });
-    await page.clock.install();
-    await page.goto(app.origin);
-    try {
-      await expect(
-        page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
-      ).toBeVisible();
-      await expect(
-        history(page).locator("[data-message-id]").first(),
-      ).toBeVisible();
-      await expect.poll(() => !!filter).toBe(true);
-      await settle(page);
-      const reading = await upper(page);
-      // All native gestures have finished. Pause before the refusal starts
-      // either cooldown; publishing below must happen while recovery is owed.
-      await pauseClock(page);
-      app.relay.quotaNextOlder("alpha", 6);
-      const refused = page.waitForResponse(
-        (response) =>
-          response.request() === heldRequest && response.status() === 429,
-      );
-      held.resolve();
-      await refused;
-      // Response completion can remain pending in the browser after the
-      // server finishes the 429. Observe consumption by the actual reader,
-      // not that network barrier or the also-visible in-flight loading row.
-      const failedOlder = () =>
-        page.evaluate(() => {
-          const session = window.fixtureRelay.snapshot().session;
-          const state = session.channels.window("alpha");
-          return {
-            status: state.status,
-            loadingOlder: state.loadingOlder,
-            failed: !!state.error,
-            transient: state.transient === true,
-            recovering: session.recovery.snapshot().recovering,
-          };
-        });
-      const recoveryOwed = {
-        status: "ready",
-        loadingOlder: false,
-        failed: true,
-        transient: true,
-        recovering: true,
-      };
-      await expect.poll(failedOlder).toEqual(recoveryOwed);
-      await expect.poll(() => app.relay.rejected.length).toBe(1);
-      await expect(
-        history(page).getByRole("status").filter({ hasText: "Loading older…" }),
-      ).toBeAttached();
-      await expect(history(page).getByRole("alert")).toHaveCount(0);
-      // Let the first recovery timer attempt the still-blocked read. The
-      // failure must remain quiet and must not consume a later live arrival.
-      await page.clock.runFor(1_100);
-      expect(app.pending).toHaveLength(0);
-      await expect.poll(failedOlder).toEqual(recoveryOwed);
-      await settle(page);
-      await expect(
-        history(page).getByRole("status").filter({ hasText: "Loading older…" }),
-      ).toBeAttached();
-      await expectAnchor(page, reading);
-      await expect(latest(page)).toHaveText("Jump to latest");
-      publish(app, filter.until, "999");
-      await expect(latest(page)).toHaveText("1 new message");
-      await settle(page);
-      await expectAnchor(page, reading);
-      await expect(latest(page)).toHaveText("1 new message");
-    } finally {
-      held.resolve();
-    }
-  });
+    },
+  );
 });
 
 test("cancelled navigation keeps relay reads usable in the same document", async ({

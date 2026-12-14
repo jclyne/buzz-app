@@ -1049,6 +1049,13 @@ it("keeps a roster failure quiet while recovery retries it, but not a denial whi
     expect(
       screen.queryByText("Channels could not be loaded."),
     ).not.toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+    expect(
+      within(sidebar).getAllByText(
+        "Buzz is having trouble connecting. Retrying automatically.",
+      ),
+    ).toHaveLength(1);
     // A denial is not recovery's to retry: the unified inventory
     // reports it at once, though recovery still runs for the other read.
     view = { ...view, roster: { state: "error" } };
@@ -1057,7 +1064,7 @@ it("keeps a roster failure quiet while recovery retries it, but not a denial whi
     });
     expect(recovery.snapshot()).toMatchObject({
       recovering: true,
-      shown: false,
+      shown: true,
     });
     const alerts = screen.getAllByText("Channels could not be loaded.");
     expect(alerts).toHaveLength(1);

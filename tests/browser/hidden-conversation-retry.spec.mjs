@@ -86,6 +86,7 @@ test("hidden-conversation exhaustion recovers automatically without a local retr
   const notice = page.locator(
     'aside[aria-label="Sidebar"] [data-recovery-notice]',
   );
+  await expect(notice).toHaveCount(1);
   await expect(notice).toBeVisible();
   await expect(notice).toContainText("Buzz is having trouble connecting.");
   await expect(notice).toContainText("Retrying automatically.");

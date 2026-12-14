@@ -24,6 +24,7 @@ import { SidebarSection } from "./SidebarSection";
 import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
 import { sidebarSectionTitle } from "./sidebar-sections";
 import { Button } from "../../shared/design-system/ui/Button";
+import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { Agents } from "../../features/agents/service";
@@ -282,7 +283,9 @@ function ScopedSidebar({
                             : "required"
                         }
                       >
-                        {/* The app owns the community recovery announcement. */}
+                        {/* The app owns the announcement; this line covers any
+                            recovering read, not only the channel roster. */}
+                        <ComposerRecoveryNotice recovery={session.recovery} />
                         <LiveSignIn
                           session={connection.session}
                           identity={communityIdentity(

@@ -4062,6 +4062,11 @@ it("does not show a selection alert on transient retarget failure and clears sta
 it.each(["transient", "error"] as const)(
   "settles a cross-message %s retarget in place even when the target reply is already loaded",
   async (result) => {
+    // Completing an exact reveal requires the selected row to be visible in
+    // its scroller; JSDOM otherwise gives both zero-sized rectangles.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 500, 500),
+    );
     const h = messagesHarness(ordinaryNavigation());
     const recovery = createRecovery([]);
     Object.assign(h.session, { recovery });
