@@ -133,20 +133,33 @@ test("a page claims a thread opened from the channel's activity card", async ({
   const origin = (await state(page)).entry;
   const unread = async () => {
     await page.locator('button[data-channel-id="alpha"]').hover();
-    await page
+    const threads = page
       .getByRole("dialog", { name: "Activity in Alpha" })
-      .getByRole("region", { name: "Unread threads" })
+      .getByRole("region", { name: "Unread threads" });
+    await expect(threads).toBeVisible();
+    // Select by the captured preview so the offer is checked against the exact
+    // unread reply chosen, regardless of which thread sorts first.
+    const item = await page.evaluate(
+      () =>
+        window.fixtureRelay.snapshot().session.unread.activity("alpha").items[0],
+    );
+    await threads
       .getByRole("button", { name: /^Open unread thread/ })
-      .first()
+      .filter({ hasText: item.preview })
       .click();
+    return item;
   };
   await page.locator('button[data-channel-id="alpha"]').hover();
   await watchDrawn(page);
-  await unread();
+  const item = await unread();
   await expect(destination(page)).toBeVisible();
   expect(await drawn(page)).toEqual({ sheet: false, tab: false });
-  const [seen] = await offers(page);
-  expect(roots(app).map(({ id }) => offered(app, { id }))).toContainEqual(seen);
+  await expect.poll(() => offers(page)).toEqual([
+    {
+      ...offered(app, { id: item.rootId }),
+      messageId: item.latestMessageId,
+    },
+  ]);
   await page.goBack();
   await expect.poll(async () => (await state(page)).entry.id).toBe(origin.id);
   await expect(destination(page)).toHaveCount(0);

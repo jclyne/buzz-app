@@ -1809,32 +1809,23 @@ test.describe("Solo Activity", () => {
   }) => {
     const key = generateSecretKey();
     app.serveProfile(key, { name: "Remote tester", is_agent: true });
+    // Seed cold history before startup so Activity renders with its unread
+    // evidence; live ingestion can reach the store before React enables hover.
+    const root = app.append(
+      "primary",
+      soloChannel,
+      "Summarize the release notes.",
+      false,
+    );
+    const failure = publishAbsorbedFailure(app, soloChannel, root.id, key, {
+      live: false,
+    });
     await page.goto(app.origin);
     await newChat(page);
     const chat = page
       .getByRole("navigation", { name: "Subscribed channels" })
       .locator(`[data-solo-destination-id="${soloChannel}"]`);
     await expect(chat).toBeVisible();
-    const root = app.append(
-      "primary",
-      soloChannel,
-      "Summarize the release notes.",
-    );
-    const failure = publishAbsorbedFailure(app, soloChannel, root.id, key);
-    // Publishing does not await ingestion; hover is enabled only once Activity
-    // has unread evidence. Wait for this exact reply before the first hover.
-    await expect
-      .poll(() =>
-        page.evaluate(
-          (channelId) =>
-            window.fixtureRelay
-              .snapshot()
-              .session.unread.activity(channelId)
-              .items?.map((item) => item.latestMessageId),
-          soloChannel,
-        ),
-      )
-      .toContain(failure.id);
     await chat.hover();
     const popover = page.getByRole("dialog", {
       name: "Activity in Alpha",
