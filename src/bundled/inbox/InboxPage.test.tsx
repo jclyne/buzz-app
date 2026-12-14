@@ -975,7 +975,6 @@ it("retries the card's connection, activity and read-state failures", async () =
   act(() =>
     h.failConnection("restricted: authorization denied", {
       denied: true,
-      retrying: false,
     }),
   );
   expect(
@@ -1684,8 +1683,11 @@ function fixture(
       for (const listener of syncListeners) listener();
     },
     failConnection(error: string, refused?: Partial<RelaySnapshot>) {
+      // Each simulated failure opts into retrying independently.
+      const previous = { ...connection };
+      delete previous.retrying;
       connection = {
-        ...connection,
+        ...previous,
         status: "error",
         error,
         generation: 2,

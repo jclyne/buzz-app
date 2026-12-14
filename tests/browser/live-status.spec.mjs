@@ -88,8 +88,18 @@ test.describe("held setup", () => {
   });
 });
 
-/** The one notice: a line above the open conversation's composer. */
-const notice = (page) => page.locator("[data-recovery-notice]");
+/** One line in the main conversation, above its composer or preview invitation.
+ * Other surfaces may show the same line; RecoveryAnnouncement speaks once.
+ * Include the retained conversation while Diagnostics covers it so count
+ * assertions still catch duplicates there, even when it is hidden. */
+const notice = (page) =>
+  page
+    .getByRole("article", {
+      name: "Conversation",
+      exact: true,
+      includeHidden: true,
+    })
+    .locator("[data-recovery-notice]");
 
 for (const target of ["alpha", "profiles"]) {
   test(`quota recovery for ${target} stays quiet until attempts exhaust, then keeps retrying automatically until EOSE`, async ({
@@ -165,6 +175,7 @@ for (const target of ["alpha", "profiles"]) {
         // quiet delay only after that REQ shows the app received the failure.
         await expect.poll(() => requests().length).toBeGreaterThan(before);
         await page.clock.fastForward(30_000);
+        await expect(notice(page)).toHaveCount(1);
         await expect(notice(page)).toBeVisible();
         await expect(warning).toHaveCount(0);
       }
@@ -263,6 +274,7 @@ test("long recovery stays above the composer at enlarged text size", async ({
   // the app received the failure.
   await expect.poll(requests).toBeGreaterThan(before);
   await page.clock.fastForward(30_000);
+  await expect(warning).toHaveCount(1);
   await expect(warning).toBeVisible();
   await input.fill("Unsent recovery draft");
   const form = input.locator("xpath=ancestor::form");
@@ -443,6 +455,7 @@ test.describe("public preview recovery", () => {
       // shows the app received the failure.
       await expect.poll(requests).toBeGreaterThan(before);
       await page.clock.fastForward(30_000);
+      await expect(warning).toHaveCount(1);
       await expect(warning).toBeVisible();
       await expect
         .poll(async () => {
