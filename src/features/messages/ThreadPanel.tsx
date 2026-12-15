@@ -1817,20 +1817,14 @@ function ThreadMessages({
   const [mediaSeek, setMediaSeek] = useState<MediaSeek>();
   useLayoutEffect(() => mediaSeek?.observeHides(), [mediaSeek]);
   const rootId = snapshot.root?.id;
-  const policyHidesWhenAlone = useThreadBroadcastPolicy(
+  const hideBroadcast = useThreadBroadcastPolicy(
     extensions?.threadBroadcastPolicies,
     channelId,
     canBroadcast && !subthreadId ? rootId : undefined,
+    rows,
+    session.viewer,
+    agentPubkeys,
   );
-  const hideBroadcast =
-    policyHidesWhenAlone &&
-    !rows.some(
-      (row) =>
-        row.authorId !== session.viewer &&
-        !row.workflowOwnerId &&
-        !row.relayedFrom &&
-        !agentPubkeys.has(row.authorId),
-    );
   const rootPresentation = useMemo(
     () =>
       activityPresentation(
@@ -3795,11 +3789,28 @@ function useThreadBroadcastPolicy(
   reader: ConversationExtensions["threadBroadcastPolicies"],
   channelId: string,
   eligibleRoot: string | undefined,
+  rows: readonly ChannelMessage[],
+  viewer: string | undefined,
+  agentPubkeys: ReadonlySet<string>,
 ) {
   const policies = useSyncExternalStore(
     reader?.subscribe ?? noSubscribe,
     reader?.snapshot ?? noContributions,
     noContributions,
+  );
+  const active = !!eligibleRoot && policies.length > 0;
+  const hasOtherHuman = useMemo(
+    () =>
+      active &&
+      rows.some(
+        (row) =>
+          row.authorId !== viewer &&
+          !row.agentEnvelope &&
+          !agentPubkeys.has(row.authorId) &&
+          !row.workflowOwnerId &&
+          !row.relayedFrom,
+      ),
+    [active, rows, viewer, agentPubkeys],
   );
   return useSyncExternalStore(
     useCallback(
@@ -3814,7 +3825,13 @@ function useThreadBroadcastPolicy(
           }
         });
         return () => {
-          for (const off of cleanup) off?.();
+          for (const off of cleanup) {
+            try {
+              off?.();
+            } catch (error) {
+              console.warn("Thread broadcast unsubscribe failed", error);
+            }
+          }
         };
       },
       [eligibleRoot, policies],
@@ -3824,8 +3841,11 @@ function useThreadBroadcastPolicy(
       policies.some((policy) => {
         try {
           return (
-            policy.hideWhenAlone({ channelId, threadRootId: eligibleRoot }) ===
-            true
+            policy.hide({
+              channelId,
+              threadRootId: eligibleRoot,
+              hasOtherHuman,
+            }) === true
           );
         } catch (error) {
           console.warn("Thread broadcast policy failed", error);

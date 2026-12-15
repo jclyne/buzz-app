@@ -530,6 +530,27 @@ it("registers a details policy and withdraws it with its plugin", async () => {
   );
 });
 
+it("registers a thread broadcast policy and withdraws it with its plugin", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      ctx.conversation.registerThreadBroadcastPolicy?.({
+        id: "private-replies",
+        hide: ({ hasOtherHuman }) => !hasOtherHuman,
+        subscribe: () => () => {},
+      });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.service.threadBroadcastPolicies.snapshot()).toHaveLength(1),
+  );
+  h.runtime.reconcile([]);
+  await vi.waitFor(() =>
+    expect(h.service.threadBroadcastPolicies.snapshot()).toHaveLength(0),
+  );
+});
+
 it("registers a composer default and withdraws it with its plugin", async () => {
   const h = harness({
     inject: ["conversation"],

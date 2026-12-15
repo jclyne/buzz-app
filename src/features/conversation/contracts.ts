@@ -566,11 +566,16 @@ export type GutterMark = Readonly<{
   open?(message: ChannelMessage): boolean;
 }>;
 
-/** Hide the channel broadcast choice until another human posts in this thread. */
+/** A plugin can hide the thread composer’s channel broadcast choice. */
 export type ThreadBroadcastPolicy = Readonly<{
   id: string;
-  hideWhenAlone(
-    context: Readonly<{ channelId: string; threadRootId: string }>,
+  hide(
+    context: Readonly<{
+      channelId: string;
+      threadRootId: string;
+      /** Whether a loaded root or reply was posted by another person. */
+      hasOtherHuman: boolean;
+    }>,
   ): boolean;
   subscribe(listener: () => void): () => void;
 }>;

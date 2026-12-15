@@ -610,11 +610,11 @@ export class ConversationService extends Service implements Conversation {
     if (
       !value ||
       !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
-      typeof value.hideWhenAlone !== "function" ||
+      typeof value.hide !== "function" ||
       typeof value.subscribe !== "function"
     )
       throw new Error(
-        "A thread broadcast policy needs an id, hideWhenAlone and subscribe functions",
+        "A thread broadcast policy needs an id, hide and subscribe functions",
       );
     this.threadBroadcastPolicyEntries.register(this.ctx, value);
   }

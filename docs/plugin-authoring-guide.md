@@ -1463,14 +1463,19 @@ breakage** tier (see [Plugins](plugins.md)), so this contract may change.
 
 ## Thread broadcast choice
 
-Call `ctx.conversation.registerThreadBroadcastPolicy?.({ id, hideWhenAlone, subscribe })`.
+Call `ctx.conversation.registerThreadBroadcastPolicy?.({ id, hide, subscribe })`.
 Older hosts lack this method. Return true synchronously from
-`hideWhenAlone({ channelId, threadRootId })` for threads where you want to
-hide **Also send to channel** until another person posts. Buzz checks the
-loaded root and replies, excluding the viewer, known agents, workflow posts
-and relayed messages. Any matching policy can hide the choice. Hiding clears a check,
-and the choice returns unchecked. Call the listener from `subscribe(listener)`
-when your answer may change and return an unsubscribe function.
+`hide({ channelId, threadRootId, hasOtherHuman })` to hide **Also send to channel**.
+Buzz sets `hasOtherHuman` when another person wrote the loaded root or a
+loaded reply. It excludes the viewer, known agents, agent envelopes, workflow
+posts and relayed messages. The value can change as history and profiles load.
+
+A policy can hide the choice even when another person has posted. To hide
+only until that happens, return `!hasOtherHuman` in the threads you select.
+Any true answer hides the choice and clears a check. Returning false leaves
+the usual eligibility rules and other policies in effect. Call the listener
+from `subscribe(listener)` when your answer may change and return an
+unsubscribe function.
 
 ## Default composer recipient
 
