@@ -25,7 +25,11 @@ import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
 import type { EventData } from "./events";
 import type { Outbox, OutboxRecovery, OutgoingEvent } from "./outbox";
-import { signedMessageTokenTags } from "../messages/message-tokens";
+import {
+  MESSAGE_TOKENS_TEXT_TAG,
+  signedMessageTokenTags,
+  tokensTextDigest,
+} from "../messages/message-tokens";
 import { canClaimThreadTitle } from "../messages/thread-title-line";
 import type { AgentInvocationIntent } from "../agents/session-admission";
 import { PIN_KIND, UNPIN_KIND } from "./pins";
@@ -737,7 +741,12 @@ export function createMessages(
           ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
           ...emojiTags(note),
           ...caption.tags,
-        ];
+        ].map((tag) =>
+          // The caption changed the text the chips were signed with.
+          tag[0] === MESSAGE_TOKENS_TEXT_TAG
+            ? [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(event.content)]
+            : tag,
+        );
         if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)
           throw new Error(
             "This message is too long to forward. Shorten your note and try again.",

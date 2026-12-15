@@ -5,6 +5,10 @@ import type { AttachmentUpload, UploadedAttachment } from "./attachments";
 import { createRelaySession } from "./session";
 import { PublishRejected } from "./outbox";
 import { keypair, metadata, roster, signed } from "./testing";
+import {
+  readMessageTokens,
+  signMessageTokens,
+} from "../messages/message-tokens";
 
 const viewer = keypair(),
   relay = keypair(),
@@ -236,4 +240,40 @@ it("forwards an accepted local message again before its relay echo", async () =>
   expect(
     h.publish.mock.calls[2]?.[0].tags.filter(([tag]) => tag === "buzz:forward"),
   ).toHaveLength(1);
+});
+
+it("keeps a forward's chips bound to the text its attachment caption made", async () => {
+  const h = setup();
+  await h.membership();
+  h.session.messages.send("c", "Copy this");
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const { foldMessages } = await import("./fold");
+  const first = h.publish.mock.calls[0]?.[0];
+  assert.exists(first);
+  const row = foldMessages("c", viewer.pubkey, [first])[0];
+  assert.exists(row);
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    context: "Hidden notes",
+  };
+  signMessageTokens([plan], () =>
+    h.session.messages.forward(
+      "c",
+      row,
+      "Viewer",
+      "See Launch plan",
+      undefined,
+      {
+        attachments: [attachment],
+      },
+    ),
+  );
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+  const forwarded = h.publish.mock.calls[1]?.[0];
+  assert.exists(forwarded);
+  expect(forwarded.content).toContain(attachment.url);
+  expect(readMessageTokens(forwarded)).toEqual([plan]);
 });
