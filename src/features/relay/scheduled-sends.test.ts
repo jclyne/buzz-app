@@ -975,23 +975,26 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
       tags: [
         ["h", "c1"],
         ["buzz-tokens-v1", JSON.stringify([chip("A", "secret A")])],
+        ["buzz-tokens-text", "a".repeat(64)],
       ],
     });
     h.storedInstructions.set(id, makeInstruction(authorSk, id, 1, inner));
     await h.client.refresh();
 
-    // Replaced by chip B: only B is signed.
+    // Replaced by chip B: only B is signed, bound to the new text.
     const replaced = ["buzz-tokens-v1", JSON.stringify([chip("B", "B")])];
+    const bound = ["buzz-tokens-text", "b".repeat(64)];
     await h.client.edit(id, {
       kind: 9,
       content: "Ship B",
-      tags: [["h", "c1"], replaced],
+      tags: [["h", "c1"], replaced, bound],
     });
     const edited = h.published.at(-1);
     if (!edited) throw new Error("Expected edited instruction");
     expect(openScheduledInstruction(edited, authorPk)?.message?.tags).toEqual([
       ["h", "c1"],
       replaced,
+      bound,
     ]);
 
     // An edit opened before another device changed the chips refuses.

@@ -44,7 +44,9 @@ import { readView, writeView } from "../../shared/view-state";
 import { mentionDraft } from "../messages/mention-draft";
 import {
   MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
   signedMessageTokenTags,
+  tokensTextDigest,
 } from "../messages/message-tokens";
 import {
   projectComposerDocument,
@@ -1265,8 +1267,8 @@ it("signs a draft's chips into the first message of a new DM", async () => {
   const chip = { kind: "folder", id: "/repo", label: "@repo" };
   // The relay writer reads the chips the draft is signing as it sends.
   let signed: string[][] = [];
-  t.messages.send.mockImplementation(() => {
-    signed = signedMessageTokenTags();
+  t.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
     return "e".repeat(64);
   });
   const own = projectComposerDocument(
@@ -1302,7 +1304,13 @@ it("signs a draft's chips into the first message of a new DM", async () => {
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
   expect(t.messages.send.mock.calls[0]?.[1]).toBe("Fix /repo");
-  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([chip])]]);
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([chip])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(t.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
 });
 
 it("keeps a draft for whom it was while its recipient is replaced", async () => {

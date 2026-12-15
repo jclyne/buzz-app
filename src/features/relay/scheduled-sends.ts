@@ -6,7 +6,10 @@ import type { EventTemplate } from "nostr-tools";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { OwnFilter, OwnSink } from "./live";
 import { PublishRejected } from "./outbox";
-import { MESSAGE_TOKENS_TAG } from "../messages/message-tokens";
+import {
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+} from "../messages/message-tokens";
 import { retryRead } from "./read-retry";
 import { viewRevision, writeView } from "../../shared/view-state";
 import {
@@ -1493,7 +1496,9 @@ export function createScheduledSends(options: {
         // an added file joins. The editor signs the chips the edit kept, so a
         // removed chip's context never sends.
         const followsText = (value: readonly string[]) =>
-          value[0] === "emoji" || value[0] === MESSAGE_TOKENS_TAG;
+          value[0] === "emoji" ||
+          value[0] === MESSAGE_TOKENS_TAG ||
+          value[0] === MESSAGE_TOKENS_TEXT_TAG;
         const removed = (value: readonly string[]) =>
           !!files &&
           value[0] === "imeta" &&

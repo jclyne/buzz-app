@@ -4,7 +4,12 @@ import { createMemoryHistory } from "../navigation/history";
 import { createShortcutBindings } from "../shortcuts/preferences";
 import { ShortcutsService } from "../shortcuts/service";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
-import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
+import {
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+  signedMessageTokenTags,
+  tokensTextDigest,
+} from "./message-tokens";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "../conversation/service";
@@ -18280,6 +18285,106 @@ it("queues a tagged agent follow-up while agent choices no longer list it", asyn
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
+it("reopens a queued message's chips as chips and saves only the ones its edit kept", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const chips = folderChips();
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+  const activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const channelList = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        members: [first.pubkey],
+      },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    extensions: { tools: none, inline: none, completions: chips.completions },
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => channelList },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          members: [first.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: () => () => {},
+      },
+    } as unknown as RelaySession,
+  });
+  chips.type(h, "Use @no");
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText(" now");
+  });
+  await choicesLoaded();
+  h.submit();
+  const queue = await screen.findByRole("region", {
+    name: "Queued follow-ups",
+  });
+  const saved = () =>
+    Object.keys(localStorage)
+      .filter((key) => key.includes("follow-up:"))
+      .map((key) => JSON.parse(localStorage.getItem(key) ?? "null"));
+  expect(saved().map((row) => row.tokens)).toEqual([[chips.folder]]);
+
+  const edit = async () => {
+    await userEvent.click(
+      within(queue).getByRole("button", { name: "Edit queued message" }),
+    );
+    expect(
+      await within(h.input()).findByRole("img", { name: "Folder @notes" }),
+    ).toBeVisible();
+  };
+  // An edit that keeps the chip keeps its folder.
+  await edit();
+  h.submit();
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  expect(saved().map((row) => row.tokens)).toEqual([[chips.folder]]);
+  // Typing over the chip removes it, and its folder with it.
+  await edit();
+  h.fill("Use /notes now");
+  expect(
+    within(h.input()).queryByRole("img", { name: "Folder @notes" }),
+  ).not.toBeInTheDocument();
+  h.submit();
+  await waitFor(() =>
+    expect(saved().map((row) => row.text)).toEqual(["Use /notes now"]),
+  );
+  expect(saved()[0]).not.toHaveProperty("tokens");
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
 it.each([
   "available",
   "archived",
@@ -19117,17 +19222,23 @@ it("inserts a bundled provider's chip as one atom and signs it into the sent mes
   ).toHaveTextContent(/^@notes$/);
   // The relay writer reads the chips the composer is signing as it sends.
   let signed: string[][] = [];
-  h.messages.send.mockImplementation(() => {
-    signed = signedMessageTokenTags();
+  h.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
     return "channel-id";
   });
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(1));
   // The chip sends its text, the folder's path, in place of its label.
   expect(h.messages.send.mock.calls[0]?.[1]).toBe("Use /notes ");
-  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([folder])]]);
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([folder])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(h.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
   // Nothing is left for a later, unrelated send.
-  expect(signedMessageTokenTags()).toEqual([]);
+  expect(signedMessageTokenTags("")).toEqual([]);
 });
 
 /** A mention provider the test publishes for, over the real `@` syntax. */
@@ -22501,15 +22612,21 @@ it("lets a send gate keep or refuse a message the composer would publish, and pu
   expect(later).toEqual(["Send me"]);
 
   let signed: string[][] = [];
-  h.messages.send.mockImplementation(() => {
-    signed = signedMessageTokenTags();
+  h.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
     return "channel-id";
   });
   await expect(
     publishOutgoing(session as RelaySession, kept[0] as OutgoingMessage),
   ).resolves.toBe("channel-id");
   expect(h.messages.send.mock.calls[1]?.[1]).toBe("Hold /notes ");
-  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([folder])]]);
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([folder])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(h.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
 });
 
 function mountAccessory(component: ComponentType<ComposerAccessoryProps>) {

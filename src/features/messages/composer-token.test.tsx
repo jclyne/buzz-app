@@ -290,6 +290,18 @@ it("restores a reopened message's chips from their text only where it is unambig
   act(() => f.input.undo(false));
   expect(chips(f.draft()).map((c) => c.token)).toEqual([a, bold]);
 
+  // Punctuation escaped differently at a line's start and within it.
+  const issue = notes("i", "#123: Draft");
+  const e = mount("See #123&#58; Draft\n\n\\#123&#58; Draft");
+  act(() => e.input.restoreChips([issue]));
+  expect(chips(e.draft())).toEqual([]);
+  const m = mount("See #123&#58; Draft now");
+  act(() => m.input.restoreChips([issue]));
+  expect(chips(m.draft()).map((c) => c.token)).toEqual([issue]);
+  const l = mount("\\#123&#58; Draft now");
+  act(() => l.input.restoreChips([issue]));
+  expect(chips(l.draft()).map((c) => c.token)).toEqual([issue]);
+
   // Text inside a longer word never becomes the chip.
   const g = mount("See 13 comments");
   act(() => g.input.restoreChips([a]));

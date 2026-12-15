@@ -2,7 +2,9 @@
 import { soloDraft } from "../channel-navigation/routes";
 import {
   MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
   signedMessageTokenTags,
+  tokensTextDigest,
 } from "../messages/message-tokens";
 import "@testing-library/jest-dom/vitest";
 import { webcrypto } from "node:crypto";
@@ -4933,8 +4935,8 @@ it("starts a New chat from a saved folder chip and signs the chip into its first
   const chip = { kind: "folder", id: "/repo", label: "@repo" };
   // The relay writer reads the chips the draft is signing as it sends.
   let signed: string[][] = [];
-  f.messages.send.mockImplementation(() => {
-    signed = signedMessageTokenTags();
+  f.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
     return "e".repeat(64);
   });
   const own = projectComposerDocument(
@@ -4970,7 +4972,13 @@ it("starts a New chat from a saved folder chip and signs the chip into its first
     .click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(started).toHaveBeenCalledOnce());
   expect(f.messages.send.mock.calls[0]?.[1]).toBe("@Member agent Fix /repo");
-  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([chip])]]);
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([chip])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(f.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
 });
 
 it("shares the ordinary draft with an embedded editor and waits for confirmation", async () => {

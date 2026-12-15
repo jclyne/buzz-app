@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   composerChips,
   composerSchema,
@@ -17,6 +19,15 @@ import { byteSize, OUTBOX_INPUT_MAX_BYTES } from "../relay/budget";
 /** A message's chips, signed by the author's own composer. Readers trust them
  * only as far as they trust that author. */
 export const MESSAGE_TOKENS_TAG = "buzz-tokens-v1";
+/** The SHA-256 of the text the chips were signed with. An editor that keeps
+ * tags it doesn't know, as Stable's scheduled edit does, changes the text but
+ * not this, so readers drop chips that no longer describe the text. */
+export const MESSAGE_TOKENS_TEXT_TAG = "buzz-tokens-text";
+
+/** The hex SHA-256 of a message's text, which binds its chips to it. */
+export function tokensTextDigest(text: string) {
+  return bytesToHex(sha256(utf8ToBytes(text)));
+}
 const MAX_BYTES = 16 * 1024;
 /** Room a message event keeps for its id, key, signature, time and other
  * tags, beside its text and chips. */
@@ -87,20 +98,33 @@ export function signMessageTokens<T>(
     signing = previous;
   }
 }
-/** The tag for the chips `signMessageTokens` is publishing, if any. The first
- * caller takes them. */
-export function signedMessageTokenTags() {
+/** The tags for the chips `signMessageTokens` is publishing, if any, bound to
+ * the message's final text. The first caller takes them. */
+export function signedMessageTokenTags(content: string) {
   const tokens = signing;
   signing = [];
-  return messageTokenTags(tokens);
+  const tags = messageTokenTags(tokens);
+  return tags.length
+    ? [...tags, [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)]]
+    : tags;
 }
 
-/** Unknown versions are inert. Never recover chips from prose. */
-export function readMessageTokens(
-  tags: readonly (readonly string[])[],
-): readonly ComposerToken[] {
+/** Unknown versions are inert. Never recover chips from prose. Chips bound to
+ * other text than the message's are dropped: an older build edited the text
+ * and kept the tag. Chips with no binding, from builds before it, stay. */
+export function readMessageTokens(event: {
+  content: string;
+  tags: readonly (readonly string[])[];
+}): readonly ComposerToken[] {
+  const { tags } = event;
   const found = tags.filter(([name]) => name === MESSAGE_TOKENS_TAG);
   if (!found.length) return [];
+  const bound = tags.filter(([name]) => name === MESSAGE_TOKENS_TEXT_TAG);
+  if (
+    bound.length > 1 ||
+    (bound.length === 1 && bound[0]?.[1] !== tokensTextDigest(event.content))
+  )
+    return [];
   const tag = found[0];
   if (
     found.length !== 1 ||
@@ -123,33 +147,22 @@ export function draftTokens(draft: Pick<MentionDraft, "document">) {
   );
 }
 
-const occurrences = (text: string, part: string) =>
-  part ? text.split(part).length - 1 : 0;
-
-/** The text a sent chip leaves in its message: its Markdown form, escaped
- * where its label has punctuation, and its plain source. */
+/** The text a sent chip leaves in its message: its Markdown form at the
+ * start of a line and within one, escaped where its label has punctuation,
+ * and its plain source. */
 export function chipTextForms(token: ComposerToken): readonly string[] {
   const source = composerTokenText(token);
-  const doc = composerSchema.node("doc", null, [
-    composerSchema.node("paragraph", null, [
-      composerSchema.nodes.token.create({ source, semantic: token }),
-    ]),
-  ]);
-  return [
-    ...new Set([composerMarkdown(projectComposerDocument(doc).draft), source]),
-  ].filter(Boolean);
-}
-
-/** Whether an edit of a queued message's text kept a chip's text. The
- * text holds the chip as Markdown, escaped where its label has punctuation;
- * the chip stays while that form appears as often as before. A chip whose
- * form can't be found in the original stays, as it did before edits checked. */
-export function keepsChip(token: ComposerToken, before: string, after: string) {
-  const forms = chipTextForms(token).filter(
-    (form) => occurrences(before, form) > 0,
-  );
-  return (
-    !forms.length ||
-    forms.some((form) => occurrences(after, form) >= occurrences(before, form))
-  );
+  const markdown = (before: string) => {
+    const chip = composerSchema.nodes.token.create({ source, semantic: token });
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node(
+        "paragraph",
+        null,
+        before ? [composerSchema.text(before), chip] : [chip],
+      ),
+    ]);
+    const text = composerMarkdown(projectComposerDocument(doc).draft);
+    return text.startsWith(before) ? text.slice(before.length) : "";
+  };
+  return [...new Set([markdown(""), markdown("a "), source])].filter(Boolean);
 }

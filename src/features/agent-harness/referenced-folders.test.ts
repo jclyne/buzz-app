@@ -21,6 +21,7 @@ const listed = {
 const chip = (id: string) => ({ kind: "folder" as const, id, label: "notes" });
 const event = (pubkey: string, ...ids: string[]) => ({
   pubkey,
+  content: "",
   tags: [["h", "chat"], ...messageTokenTags(ids.map(chip))],
 });
 
@@ -72,11 +73,16 @@ it("grants only folders the owner referenced that their repositories folder list
 it("grants nothing without chips, for malformed chips, or when the listing fails", async () => {
   const list = vi.fn(async () => [listed]);
   expect(
-    await referencedFolders({ pubkey: owner, tags: [] }, owner, scope, list),
+    await referencedFolders(
+      { pubkey: owner, content: "", tags: [] },
+      owner,
+      scope,
+      list,
+    ),
   ).toEqual({ section: "", directories: [] });
   expect(
     await referencedFolders(
-      { pubkey: owner, tags: [["buzz-tokens-v1", "{bad"]] },
+      { pubkey: owner, content: "", tags: [["buzz-tokens-v1", "{bad"]] },
       owner,
       scope,
       list,
@@ -157,6 +163,7 @@ it("names only skills the owner chose for this agent, quoted", () => {
   });
   const signed = (pubkey: string, ...tokens: ReturnType<typeof skill>[]) => ({
     pubkey,
+    content: "",
     tags: [["h", "chat"], ...messageTokenTags(tokens)],
   });
   const section = referencedSkills(
@@ -187,7 +194,7 @@ it("names only skills the owner chose for this agent, quoted", () => {
   );
   expect(
     referencedSkills(
-      { pubkey: owner, tags: [["buzz-tokens-v1", "{bad"]] },
+      { pubkey: owner, content: "", tags: [["buzz-tokens-v1", "{bad"]] },
       owner,
       agent,
     ),
@@ -211,13 +218,13 @@ it("hands an agent the context of a message's plugin chips, as literal data", ()
     },
     { kind: "plugin", id: "c2", label: "bare", owner: "genui:plan" },
   ]);
-  const section = referencedChips({ tags });
+  const section = referencedChips({ content: "", tags });
   expect(section.startsWith("<message-chips>\n")).toBe(true);
   expect(section).toContain('"the plan"');
   expect(section).toContain("\\u003c/message-chips\\u003e");
   expect(section.match(/<\/message-chips>/g)).toHaveLength(1);
   expect(section).not.toContain('"bare"');
-  expect(referencedChips({ tags: [] })).toBe("");
+  expect(referencedChips({ content: "", tags: [] })).toBe("");
 });
 
 it("keeps the readable chip section to a budget; the event record has the rest", () => {
@@ -229,7 +236,7 @@ it("keeps the readable chip section to a budget; the event record has the rest",
     context: "<>".repeat(1300),
   });
   const tags = messageTokenTags(["a", "b", "c"].map(heavy));
-  const section = referencedChips({ tags });
+  const section = referencedChips({ content: "", tags });
   expect(new TextEncoder().encode(section).length).toBeLessThan(17_000);
   expect(section).toContain('- "a": ');
   expect(section).toMatch(
@@ -256,7 +263,7 @@ it("skips only the chip rows that don't fit the readable section", () => {
       context: "short",
     },
   ]);
-  const section = referencedChips({ tags });
+  const section = referencedChips({ content: "", tags });
   expect(section).toContain('- "a": ');
   expect(section).not.toContain('- "b": ');
   expect(section).toContain('- "c": "short"');

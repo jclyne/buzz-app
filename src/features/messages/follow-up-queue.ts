@@ -1,7 +1,8 @@
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery, OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
-import { keepsChip, messageTokenTags } from "./message-tokens";
+import type { ComposerToken } from "./composer-token";
+import { messageTokenTags } from "./message-tokens";
 
 import {
   followUpStorage,
@@ -1303,6 +1304,7 @@ function createQueue(session: RelaySession) {
       )
         throw new Error("This queued message is no longer available to edit.");
       const originalText = entry.text;
+      const originalTokens = JSON.stringify(entry.message.tokens ?? []);
       edits.add(id);
       let closed = false;
       const cancel = () => {
@@ -1313,7 +1315,8 @@ function createQueue(session: RelaySession) {
       };
       return {
         cancel,
-        async save(text: string) {
+        /** Saves the edit's text and the chips it still shows. */
+        async save(text: string, tokens: readonly ComposerToken[] = []) {
           if (closed) throw new Error("This edit is no longer available.");
           if (
             !text.trim() &&
@@ -1328,22 +1331,21 @@ function createQueue(session: RelaySession) {
               throw new Error(
                 "This message has already been sent or removed. Your edit has been kept.",
               );
-            if (saved.text !== originalText)
+            if (
+              saved.text !== originalText ||
+              JSON.stringify(saved.tokens ?? []) !== originalTokens
+            )
               throw new Error(
                 "This message changed in another window. Your edit has been kept.",
               );
-            // A chip whose text the edit removed doesn't send its context.
-            const tokens = saved.tokens?.filter((token) =>
-              keepsChip(token, originalText, text),
-            );
             // Refuse an edit the message could no longer send, as the
             // composer does.
-            messageTokenTags(tokens ?? [], text);
+            messageTokenTags(tokens, text);
             const { tokens: _old, ...rest } = saved;
             storage.save({
               ...rest,
               text,
-              ...(tokens?.length ? { tokens } : {}),
+              ...(tokens.length ? { tokens } : {}),
             });
             entry.text = text;
             if (entry.message) adoptSaved(entry.message, { text, tokens });

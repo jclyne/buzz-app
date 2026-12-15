@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 
@@ -56,6 +57,11 @@ test("a plugin's chip goes into the draft, updates in place, opens its popover a
   const [sent] = messages();
   expect(sent.content).toBe("Please review Launch plan v2");
   expect(JSON.stringify(sent.tags)).toContain("Revised launch plan");
+  // The chips are bound to the text they were signed with.
+  expect(sent.tags).toContainEqual([
+    "buzz-tokens-text",
+    createHash("sha256").update(sent.content).digest("hex"),
+  ]);
   await expect(
     composer.getByRole("button", { name: "Launch plan v2" }),
   ).toHaveCount(0);

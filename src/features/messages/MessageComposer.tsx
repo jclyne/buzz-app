@@ -2646,13 +2646,18 @@ function Composer({
       const body = editing.startDraft({
         id,
         content: entry.text,
-        saveDraft: lease.save,
+        // The edit keeps the chips still in it, so a removed chip's context
+        // never sends.
+        saveDraft: (text) => lease.save(text, draftTokens(valueRef.current)),
         cancelDraft: lease.cancel,
       });
       const next = mentionDraft(body);
       valueRef.current = next;
       updateDraft(next);
       input.current.reset(next);
+      // Its chips come back as chips where their text is unambiguous; the
+      // rest stay text and send no context.
+      input.current.restoreChips(entry.message.tokens ?? []);
       setLinkEdit(null);
       caret.current = next.text.length;
       setError(undefined);
@@ -2726,7 +2731,7 @@ function Composer({
     )?.[1];
     let signed: readonly ComposerToken[] = [];
     try {
-      signed = readMessageTokens(item.message.tags);
+      signed = readMessageTokens(item.message);
     } catch {
       // Invalid chips were never shown; the edit restores none of them.
     }

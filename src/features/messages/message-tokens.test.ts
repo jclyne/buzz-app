@@ -2,10 +2,12 @@ import { expect, it } from "vitest";
 import { composerTokenText, type ComposerToken } from "./composer-token";
 import {
   MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
   messageTokenTags,
   readMessageTokens,
   signMessageTokens,
   signedMessageTokenTags,
+  tokensTextDigest,
 } from "./message-tokens";
 import { scanMarkdown } from "../relay/message-content";
 import {
@@ -81,13 +83,42 @@ it("serializes syntax-like chip text literally, including under rich formatting"
   expect(output).toMatch(/\*\* after$/);
 });
 
+/** Read chips from tags no text binds, as messages from older builds carry. */
+const readTags = (tags: string[][]) => readMessageTokens({ content: "", tags });
+
+it("reads chips only while the text they were signed with is unchanged", () => {
+  const content = "Use /notes";
+  const signed = signMessageTokens([folder], () =>
+    signedMessageTokenTags(content),
+  );
+  expect(signed).toEqual([
+    ...messageTokenTags([folder]),
+    [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)],
+  ]);
+  expect(readMessageTokens({ content, tags: signed })).toEqual([folder]);
+  // A build that edits the text but copies the tags, as a scheduled or queued
+  // edit on an older build does, leaves the chips unbound.
+  expect(readMessageTokens({ content: "Use it", tags: signed })).toEqual([]);
+  // A second binding cannot vouch for different text.
+  const extra = [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("Use it")];
+  expect(
+    readMessageTokens({ content: "Use it", tags: [...signed, extra] }),
+  ).toEqual([]);
+  expect(readMessageTokens({ content, tags: [...signed, extra] })).toEqual([]);
+  // Chips an older build signed without a binding still read.
+  expect(readTags(messageTokenTags([folder]))).toEqual([folder]);
+  expect(tokensTextDigest("é")).toBe(
+    "4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c",
+  );
+});
+
 it("round-trips exact chips with extra metadata in one tag", () => {
   expect(messageTokenTags([])).toEqual([]);
   const extra = { ...folder, executionHost: "example-host" };
   const tags = messageTokenTags([extra, skill]);
   expect(tags.map(([name]) => name)).toEqual([MESSAGE_TOKENS_TAG]);
-  expect(readMessageTokens(tags)).toEqual([extra, skill]);
-  expect(readMessageTokens([["buzz-tokens-v2", "future bytes"]])).toEqual([]);
+  expect(readTags(tags)).toEqual([extra, skill]);
+  expect(readTags([["buzz-tokens-v2", "future bytes"]])).toEqual([]);
 });
 
 it("skips chips of kinds a newer build writes and keeps the rest", () => {
@@ -101,11 +132,8 @@ it("skips chips of kinds a newer build writes and keeps the rest", () => {
   const tag = (tokens: unknown[]) => [
     [MESSAGE_TOKENS_TAG, JSON.stringify(tokens)],
   ];
-  expect(readMessageTokens(tag([folder, newer, skill]))).toEqual([
-    folder,
-    skill,
-  ]);
-  expect(readMessageTokens(tag([newer]))).toEqual([]);
+  expect(readTags(tag([folder, newer, skill]))).toEqual([folder, skill]);
+  expect(readTags(tag([newer]))).toEqual([]);
   // A misspelt known kind, or a newer chip without a chip's fields, is
   // malformed, not newer.
   for (const broken of [
@@ -114,7 +142,7 @@ it("skips chips of kinds a newer build writes and keeps the rest", () => {
     { kind: "poll" },
     { ...newer, label: "" },
   ])
-    expect(() => readMessageTokens(tag([folder, broken]))).toThrow();
+    expect(() => readTags(tag([folder, broken]))).toThrow();
   const saved = [folder, newer] as unknown as ComposerToken[];
   expect(messageTokenTags(saved)).toEqual(messageTokenTags([folder]));
   expect(messageTokenTags([newer] as unknown as ComposerToken[])).toEqual([]);
@@ -129,7 +157,7 @@ it("rejects duplicate tags or chips, malformed shapes and oversized payloads", (
     [[MESSAGE_TOKENS_TAG, "[]"]],
     [[MESSAGE_TOKENS_TAG, JSON.stringify([{ ...skill, target: "agent" }])]],
   ])
-    expect(() => readMessageTokens(tags)).toThrow();
+    expect(() => readTags(tags)).toThrow();
   expect(() => messageTokenTags([folder, folder])).toThrow("duplicate");
   const large = Array.from({ length: 3 }, (_, i) => ({
     ...folder,
@@ -138,7 +166,7 @@ it("rejects duplicate tags or chips, malformed shapes and oversized payloads", (
   }));
   expect(() => messageTokenTags(large)).toThrow("too large");
   expect(() =>
-    readMessageTokens([[MESSAGE_TOKENS_TAG, JSON.stringify(large)]]),
+    readTags([[MESSAGE_TOKENS_TAG, JSON.stringify(large)]]),
   ).toThrow();
   expect(() =>
     messageTokenTags(
@@ -150,21 +178,27 @@ it("rejects duplicate tags or chips, malformed shapes and oversized payloads", (
 it("gives the chips being signed only to the first send inside it", () => {
   const seen: string[][][] = [];
   const id = signMessageTokens([folder], () => {
-    seen.push(signedMessageTokenTags());
+    seen.push(signedMessageTokenTags("Use /notes"));
     // A send an outbox subscriber makes meanwhile carries none.
-    seen.push(signedMessageTokenTags());
+    seen.push(signedMessageTokenTags("Other"));
     return "event";
   });
   expect(id).toBe("event");
-  expect(seen).toEqual([messageTokenTags([folder]), []]);
-  expect(signedMessageTokenTags()).toEqual([]);
+  expect(seen).toEqual([
+    [
+      ...messageTokenTags([folder]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("Use /notes")],
+    ],
+    [],
+  ]);
+  expect(signedMessageTokenTags("Use /notes")).toEqual([]);
   expect(() =>
     signMessageTokens([skill], () => {
       throw new Error("refused");
     }),
   ).toThrow("refused");
   // A refused send leaves nothing for the next one.
-  expect(signedMessageTokenTags()).toEqual([]);
+  expect(signedMessageTokenTags("Use /notes")).toEqual([]);
 });
 
 it("carries a plugin chip's label in the text and its owner and context in the tag", () => {
@@ -176,7 +210,7 @@ it("carries a plugin chip's label in the text and its owner and context in the t
     context: "> to their passage\n\nTighten this.",
   };
   expect(composerTokenText(chip)).toBe(chip.label);
-  expect(readMessageTokens(messageTokenTags([chip]))).toEqual([chip]);
+  expect(readTags(messageTokenTags([chip]))).toEqual([chip]);
   // Two owners may use the same id; one owner may not.
   expect(() =>
     messageTokenTags([chip, { ...chip, owner: "other:accessory" }]),

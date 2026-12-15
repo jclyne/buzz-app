@@ -1899,8 +1899,19 @@ export function EditableInput({
               start: at,
               end: at + form.length,
             });
+        // One form can hold another, as an escaped one holds its unescaped
+        // rest: that is one place, not two.
+        const places = [...found.values()].filter(
+          (place) =>
+            ![...found.values()].some(
+              (other) =>
+                other !== place &&
+                other.start <= place.start &&
+                other.end >= place.end,
+            ),
+        );
         // Ambiguous or absent text stays text, and so does its context.
-        const [only, ...more] = found.values();
+        const [only, ...more] = places;
         if (!only || more.length) continue;
         const { start, end } = only;
         const word = /[\p{L}\p{N}_]/u;

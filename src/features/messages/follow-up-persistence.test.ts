@@ -21,6 +21,7 @@ import {
   type FollowUpMessage,
 } from "./follow-up-storage";
 import { messageTokenTags } from "./message-tokens";
+import { readView, writeView } from "../../shared/view-state";
 
 const secret = new Uint8Array(32).fill(7);
 const viewer = getPublicKey(secret);
@@ -2743,7 +2744,7 @@ it("edits durable text in place and publishes that text from another window", as
   expect(second.send.mock.calls[0]?.[1]).toBe("Updated queued request");
 });
 
-it("drops a queued chip whose text an edit removed, in every window", async () => {
+it("saves only the chips an edit kept, and ignores chips an older build's edit left behind", async () => {
   const folder = {
     kind: "folder" as const,
     id: "/example/repos/notes",
@@ -2764,9 +2765,31 @@ it("drops a queued chip whose text an edit removed, in every window", async () =
   });
   // Another window loaded the message before the edits.
   const second = fixture();
-  await first.queue.edit(id).save(`${folder.id} only`);
+  cleanup.push(first.queue.subscribe(() => {}));
+  cleanup.push(second.queue.subscribe(() => {}));
+  await first.queue.edit(id).save(`${folder.id} only`, [folder]);
+  window.dispatchEvent(new StorageEvent("storage"));
   expect(followUpStorage(scope).load()[0]?.tokens).toEqual([folder]);
-  await first.queue.edit(id).save("nothing left");
+  // An edit the message could no longer send with its chips is refused.
+  const long = first.queue.edit(id);
+  await expect(
+    long.save(`${folder.id} ${"x".repeat(40_000)}`, [folder]),
+  ).rejects.toThrow("too large to send together");
+  long.cancel();
+  // Chips another window removed without changing the text stay removed.
+  const stale = first.queue.edit(id);
+  await second.queue.edit(id).save(`${folder.id} only`);
+  await expect(stale.save(`${folder.id} only`, [folder])).rejects.toThrow(
+    "changed in another window",
+  );
+  stale.cancel();
+  window.dispatchEvent(new StorageEvent("storage"));
+  await first.queue.edit(id).save(`${folder.id} again`, [folder]);
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual([folder]);
+  // An older build edits the text and keeps every other field, chips too.
+  const key = `follow-up:${id}`;
+  const saved = readView<Record<string, unknown>>(scope, key, {});
+  writeView(scope, key, { ...saved, text: "nothing left" });
   expect(followUpStorage(scope).load()[0]).not.toHaveProperty("tokens");
   second.queue.sendNow(id);
   await vi.waitFor(() => expect(second.publish).toHaveBeenCalledOnce());
@@ -2776,30 +2799,23 @@ it("drops a queued chip whose text an edit removed, in every window", async () =
   expect(event.tags.some(([name]) => name === "buzz-tokens-v1")).toBe(false);
 });
 
-it("keeps a queued chip whose label has Markdown punctuation through an edit elsewhere", async () => {
+it("keeps the chips of a queued message an older build saved", () => {
   const plan = {
     kind: "plugin" as const,
     id: "plan",
-    label: "**Launch**",
+    label: "Launch plan",
     owner: "example/plans",
     context: "Hidden notes",
   };
-  const first = fixture();
-  const id = first.enqueue({
+  const id = "older";
+  writeView(scope, `follow-up:${id}`, {
     ...structuredClone(message),
-    text: "Review \\*\\*Launch\\*\\* tomorow",
+    text: "Ship the Launch plan",
     tokens: [plan],
+    id,
+    createdAt: 1,
   });
-  await first.queue.edit(id).save("Review \\*\\*Launch\\*\\* tomorrow");
   expect(followUpStorage(scope).load()[0]?.tokens).toEqual([plan]);
-  // An edit the message could no longer send with its chips is refused.
-  const long = first.queue.edit(id);
-  await expect(
-    long.save(`Review \\*\\*Launch\\*\\* ${"x".repeat(40_000)}`),
-  ).rejects.toThrow("too large to send together");
-  long.cancel();
-  await first.queue.edit(id).save("Review tomorrow");
-  expect(followUpStorage(scope).load()[0]).not.toHaveProperty("tokens");
 });
 
 it("keeps the original text after cancelling and rejects a stale edit", async () => {

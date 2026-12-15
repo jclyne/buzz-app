@@ -11,7 +11,7 @@ import {
 } from "../relay/attachments";
 import type { MentionPicks } from "../relay/messages";
 import type { ComposerToken } from "./composer-token";
-import { messageTokenTags } from "./message-tokens";
+import { messageTokenTags, tokensTextDigest } from "./message-tokens";
 
 export type FollowUpMessage = {
   channelId: string;
@@ -45,6 +45,20 @@ export type FollowUpHandoff = {
    * Recover needs no handoff owner check for it. */
   marked?: true;
 };
+/** The fingerprint of the text a queued message's chips were saved with. An
+ * older build edits the text and keeps the other fields, so a fingerprint
+ * that no longer matches means the chips may not be in the text any more. */
+const TOKENS_TEXT = "tokensText";
+type StoredFollowUp = SavedFollowUp & { [TOKENS_TEXT]?: unknown };
+/** The saved message with the chips its text still vouches for. */
+function bound(value: StoredFollowUp): SavedFollowUp {
+  const { [TOKENS_TEXT]: digest, ...saved } = value;
+  // A message an older build saved has no fingerprint and keeps its chips.
+  if (digest === undefined || digest === tokensTextDigest(saved.text))
+    return saved;
+  const { tokens: _dropped, ...rest } = saved;
+  return rest;
+}
 const prefix = "follow-up:";
 export const followUpRecovery = (id: string) => ({
   key: prefix + id,
@@ -105,7 +119,7 @@ export function followUpStorage(scope: string) {
           throw new Error(
             "A saved queued message could not be read. Its saved copy has been kept.",
           );
-        records.push(value.held === true ? notSending(value) : value);
+        records.push(bound(value.held === true ? notSending(value) : value));
       }
       return records.sort(
         (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
@@ -140,9 +154,12 @@ export function followUpStorage(scope: string) {
       return saved?.sending === true && saved.held !== true;
     },
     save(value: SavedFollowUp) {
-      const saved =
+      const held =
         value.held === true ? { ...value, sending: true as const } : value;
-      if (!writeView(scope, key(value.id), saved))
+      const stored: StoredFollowUp = held.tokens?.length
+        ? { ...held, [TOKENS_TEXT]: tokensTextDigest(held.text) }
+        : held;
+      if (!writeView(scope, key(value.id), stored))
         throw new Error(
           "Could not save the queued message. Your draft has been kept.",
         );

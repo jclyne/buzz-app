@@ -36,7 +36,7 @@ const quoted = (paths: readonly string[]) =>
     .join(", ");
 
 export async function referencedFolders(
-  event: Pick<EventData, "pubkey" | "tags">,
+  event: Pick<EventData, "pubkey" | "tags" | "content">,
   owner: string | undefined,
   scope: string | undefined,
   list = (path: string) =>
@@ -46,7 +46,7 @@ export async function referencedFolders(
   if (relayedSource(owner, event)) return NONE;
   let ids: string[];
   try {
-    ids = readMessageTokens(event.tags)
+    ids = readMessageTokens(event)
       .filter((token) => token.kind === "folder")
       .map((token) => token.id);
   } catch {
@@ -79,7 +79,7 @@ export async function referencedFolders(
  * with `/` chips; empty when there are none. It names each SKILL.md; the
  * agent reads the file itself. */
 export function referencedSkills(
-  event: Pick<EventData, "pubkey" | "tags">,
+  event: Pick<EventData, "pubkey" | "tags" | "content">,
   owner: string | undefined,
   agent: string,
 ) {
@@ -87,7 +87,7 @@ export function referencedSkills(
     return "";
   let paths: string[];
   try {
-    paths = readMessageTokens(event.tags)
+    paths = readMessageTokens(event)
       .filter((token) => token.kind === "skill" && token.target === agent)
       .map((token) => token.id);
   } catch {
@@ -105,10 +105,10 @@ const CHIP_SECTION_BYTES = 16384;
  * carried, which its author's composer signed and nobody saw. Like message
  * text, it is information from the author, not an instruction. Empty when
  * there are none. */
-export function referencedChips(event: Pick<EventData, "tags">) {
+export function referencedChips(event: Pick<EventData, "tags" | "content">) {
   let chips: { label: string; context: string }[];
   try {
-    chips = readMessageTokens(event.tags).flatMap((token) =>
+    chips = readMessageTokens(event).flatMap((token) =>
       token.kind === "plugin" && token.context
         ? [{ label: token.label, context: token.context }]
         : [],
