@@ -55,6 +55,7 @@ import {
   createRef,
   useState,
   useLayoutEffect,
+  useSyncExternalStore,
   type ReactNode,
   type ReactElement,
   type ComponentProps,
@@ -6286,4 +6287,425 @@ it("renders the Shared indicator on a shared Solo card row alongside card row ac
   expect(
     cardRow?.querySelector<HTMLButtonElement>("button[data-sidebar-row-id]"),
   ).toHaveAccessibleDescription("Shared");
+});
+
+it("claims non-Favorites conversations with union semantics, restores on collapse, and preserves workspace counts", async () => {
+  const saved = {
+    sections: [{ id: "work", name: "Work", icon: "🗂️", order: 0 }],
+    assignments: { beta: "work" },
+    starred: ["gamma"],
+    muted: [],
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => saved.starred,
+    writeSort: async () => ({}),
+    removeSection: async () => saved,
+  });
+  await preferences.queries.ensure();
+
+  let firstClaimed = ["alpha", "beta", "gamma"];
+  let secondClaimed = ["alpha"];
+  const firstListeners = new Set<() => void>();
+  const secondListeners = new Set<() => void>();
+  const subscribeFirst = (listener: () => void) => {
+    firstListeners.add(listener);
+    return () => firstListeners.delete(listener);
+  };
+  const subscribeSecond = (listener: () => void) => {
+    secondListeners.add(listener);
+    return () => secondListeners.delete(listener);
+  };
+
+  const firstCard: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    component: ({ Row }) => {
+      const ids = useSyncExternalStore(subscribeFirst, () => firstClaimed);
+      return (
+        <>
+          {ids.map((id) => (
+            <Row key={id} conversation={{ channelId: id, claim: true }} />
+          ))}
+          <Row
+            conversation={{
+              channelId: "delta",
+              threadRootId: "thread-1",
+              claim: true,
+            }}
+          />
+        </>
+      );
+    },
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const secondCard: RegisteredSidebarCard = {
+    id: "follow-ups",
+    title: "Follow-ups",
+    component: ({ Row }) => {
+      const ids = useSyncExternalStore(subscribeSecond, () => secondClaimed);
+      return (
+        <>
+          {ids.map((id) => (
+            <Row key={id} conversation={{ channelId: id, claim: true }} />
+          ))}
+        </>
+      );
+    },
+    key: "fixture/follow-ups",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const cards = [firstCard, secondCard];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    conversationClaiming: true,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+    registerCard: () => {},
+  };
+
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [
+      { id: "alpha", name: "alpha", channelType: "stream" },
+      { id: "beta", name: "beta", channelType: "stream" },
+      { id: "gamma", name: "gamma", channelType: "stream" },
+      { id: "delta", name: "delta", channelType: "stream" },
+      { id: "epsilon", name: "epsilon", channelType: "stream" },
+    ],
+    sidebarSections,
+  );
+  const user = userEvent.setup();
+  try {
+    const view = render(h.view("epsilon"));
+    await screen.findByText("Review queue");
+
+    const sectionRow = (sectionKey: string, channelId: string) =>
+      document.querySelector<HTMLButtonElement>(
+        `[data-sidebar-section="${sectionKey}"] button[data-channel-id="${channelId}"]`,
+      );
+
+    // Whole-channel claims omit alpha from Channels and beta from Work,
+    // while Favorites (gamma) and thread-only claims (delta) stay in built-ins.
+    expect(sectionRow("channels", "alpha")).toBeNull();
+    expect(sectionRow("group:work", "beta")).toBeNull();
+    expect(sectionRow("starred", "gamma")).not.toBeNull();
+    expect(sectionRow("channels", "delta")).not.toBeNull();
+    expect(sectionRow("channels", "epsilon")).not.toBeNull();
+
+    // Multiple claiming cards render alpha without hiding one another's rows.
+    expect(
+      document.querySelector(
+        '[data-sidebar-section="plugin:fixture/queue"] button[data-sidebar-channel-id="alpha"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-sidebar-section="plugin:fixture/follow-ups"] button[data-sidebar-channel-id="alpha"]',
+      ),
+    ).not.toBeNull();
+
+    // Remove workspace dialog still reports the true assigned channel count (1).
+    await user.click(
+      screen.getByRole("button", { name: "More actions for Work" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Remove workspace" }),
+    );
+    expect(
+      await screen.findByText(
+        "1 conversation will return to their default sections.",
+      ),
+    ).toBeVisible();
+    await user.keyboard("{Escape}");
+
+    // Union semantics: dropping alpha from the first card keeps it omitted from Channels
+    // while the second card still claims it.
+    act(() => {
+      firstClaimed = ["beta", "gamma"];
+      for (const listener of firstListeners) listener();
+    });
+    expect(sectionRow("channels", "alpha")).toBeNull();
+
+    // Clicking a claimed channel does not auto-expand its collapsed home section.
+    const channelsSummary = document.querySelector<HTMLElement>(
+      '[data-sidebar-section="channels"] details > summary',
+    );
+    if (!channelsSummary) throw new Error("expected Channels summary");
+    await user.click(channelsSummary);
+    expect(
+      document
+        .querySelector('[data-sidebar-section="channels"] details')
+        ?.hasAttribute("open"),
+    ).toBe(false);
+    view.rerender(h.view("alpha"));
+    expect(
+      document
+        .querySelector('[data-sidebar-section="channels"] details')
+        ?.hasAttribute("open"),
+    ).toBe(false);
+    // Re-open Channels and release the second claim: alpha returns to Channels.
+    await user.click(channelsSummary);
+    act(() => {
+      secondClaimed = [];
+      for (const listener of secondListeners) listener();
+    });
+    expect(sectionRow("channels", "alpha")).not.toBeNull();
+
+    // Collapsing Review queue releases beta back to Work without holding it;
+    // re-expanding re-claims beta.
+    const queueSummary = document.querySelector<HTMLElement>(
+      '[data-sidebar-section="plugin:fixture/queue"] details > summary',
+    );
+    if (!queueSummary) throw new Error("expected Review queue summary");
+    await user.click(queueSummary);
+    const restoredBeta = sectionRow("group:work", "beta");
+    expect(restoredBeta).not.toBeNull();
+    expect(restoredBeta?.closest("[data-card-held]")).toBeNull();
+
+    await user.click(queueSummary);
+    await waitFor(() => expect(sectionRow("group:work", "beta")).toBeNull());
+  } finally {
+    preferences.dispose();
+  }
+});
+
+it("holds a single unclaimed conversation past its home filter without announcing a move, even when the card hides", async () => {
+  const saved = {
+    sections: [{ id: "work", name: "Work", icon: "🗂️", order: 0 }],
+    assignments: { alpha: "work", beta: "work" },
+    starred: [],
+    muted: [],
+    filters: { "section:work": "unreads" as const },
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+
+  let claimed = ["beta"];
+  let hidden = false;
+  const rowListeners = new Set<() => void>();
+  const stateListeners = new Set<() => void>();
+  const subscribeRows = (listener: () => void) => {
+    rowListeners.add(listener);
+    return () => rowListeners.delete(listener);
+  };
+
+  const card: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    state: {
+      snapshot: () => ({ hidden }),
+      subscribe: (listener) => {
+        stateListeners.add(listener);
+        return () => stateListeners.delete(listener);
+      },
+    },
+    component: ({ Row }) => {
+      const ids = useSyncExternalStore(subscribeRows, () => claimed);
+      return (
+        <>
+          {ids.map((id) => (
+            <Row key={id} conversation={{ channelId: id, claim: true }} />
+          ))}
+        </>
+      );
+    },
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const cards = [card];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    conversationClaiming: true,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+    registerCard: () => {},
+  };
+
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [
+      { id: "alpha", name: "alpha", channelType: "stream" },
+      { id: "beta", name: "beta", channelType: "stream" },
+      { id: "gamma", name: "gamma", channelType: "stream" },
+    ],
+    sidebarSections,
+  );
+  try {
+    render(h.view("alpha"));
+    await screen.findByText("Review queue");
+
+    const workBeta = () =>
+      document.querySelector<HTMLButtonElement>(
+        '[data-sidebar-section="group:work"] button[data-channel-id="beta"]',
+      );
+    expect(workBeta()).toBeNull();
+
+    // Completing the card's last item removes the row and hides the card in one commit.
+    act(() => {
+      claimed = [];
+      hidden = true;
+      for (const listener of rowListeners) listener();
+      for (const listener of stateListeners) listener();
+    });
+
+    // beta is held visible in Work past its Unreads filter, without a "Moved to" announcement.
+    const heldRow = workBeta();
+    expect(heldRow).not.toBeNull();
+    expect(heldRow?.closest("[data-card-held]")).not.toBeNull();
+    expect(screen.queryByText(/Moved to Work/)).toBeNull();
+
+    // Moving focus elsewhere releases the hold and lets the Unreads filter apply.
+    const alphaRow = document.querySelector<HTMLButtonElement>(
+      '[data-sidebar-section="group:work"] button[data-channel-id="alpha"]',
+    );
+    if (!alphaRow) throw new Error("expected alpha row");
+    act(() => alphaRow.focus());
+    expect(screen.queryByRole("button", { name: "beta" })).toBeNull();
+    await waitFor(() => expect(workBeta()).toBeNull());
+  } finally {
+    preferences.dispose();
+  }
+});
+
+it("does not hold rows when multiple conversations unclaim at once, on card error fallback, or on plugin unload", async () => {
+  const saved = {
+    sections: [{ id: "work", name: "Work", icon: "🗂️", order: 0 }],
+    assignments: { alpha: "work", beta: "work", gamma: "work" },
+    starred: [],
+    muted: [],
+    filters: { "section:work": "unreads" as const },
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+  });
+  await preferences.queries.ensure();
+
+  let rowSnapshot = { claimed: ["beta", "gamma"], shouldThrow: false };
+  const rowListeners = new Set<() => void>();
+  const cardListeners = new Set<() => void>();
+  const subscribeRows = (listener: () => void) => {
+    rowListeners.add(listener);
+    return () => rowListeners.delete(listener);
+  };
+
+  const card: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    component: ({ Row }) => {
+      const snap = useSyncExternalStore(subscribeRows, () => rowSnapshot);
+      if (snap.shouldThrow) throw new Error("card crash");
+      return (
+        <>
+          {snap.claimed.map((id) => (
+            <Row key={id} conversation={{ channelId: id, claim: true }} />
+          ))}
+        </>
+      );
+    },
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  let cards: readonly RegisteredSidebarCard[] = [card];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    conversationClaiming: true,
+    snapshot: () => cards,
+    subscribe: (listener) => {
+      cardListeners.add(listener);
+      return () => cardListeners.delete(listener);
+    },
+    register: () => {},
+    registerCard: () => {},
+  };
+
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    [
+      { id: "alpha", name: "alpha", channelType: "stream" },
+      { id: "beta", name: "beta", channelType: "stream" },
+      { id: "gamma", name: "gamma", channelType: "stream" },
+    ],
+    sidebarSections,
+  );
+  try {
+    render(h.view("alpha"));
+    await screen.findByText("Review queue");
+
+    const workRow = (id: string) =>
+      document.querySelector<HTMLButtonElement>(
+        `[data-sidebar-section="group:work"] button[data-channel-id="${id}"]`,
+      );
+
+    // Dropping multiple rows at once does not hold either past the Unreads filter.
+    act(() => {
+      rowSnapshot = { claimed: [], shouldThrow: false };
+      for (const listener of rowListeners) listener();
+    });
+    expect(workRow("beta")).toBeNull();
+    expect(workRow("gamma")).toBeNull();
+
+    // Re-claiming a single row, then crashing into error fallback does not hold it.
+    act(() => {
+      rowSnapshot = { claimed: ["beta"], shouldThrow: false };
+      for (const listener of rowListeners) listener();
+    });
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      act(() => {
+        rowSnapshot = { claimed: ["beta"], shouldThrow: true };
+        for (const listener of rowListeners) listener();
+      });
+    } finally {
+      consoleError.mockRestore();
+    }
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Review queue is unavailable",
+    );
+    expect(workRow("beta")).toBeNull();
+
+    // Recover via Retry, then unload the plugin card: beta is not held.
+    rowSnapshot = { claimed: ["beta"], shouldThrow: false };
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      document.querySelector(
+        '[data-sidebar-section="plugin:fixture/queue"] button[data-sidebar-channel-id="beta"]',
+      ),
+    ).not.toBeNull();
+    act(() => {
+      cards = [];
+      for (const listener of cardListeners) listener();
+    });
+    expect(workRow("beta")).toBeNull();
+  } finally {
+    preferences.dispose();
+  }
 });

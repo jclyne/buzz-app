@@ -3428,3 +3428,154 @@ it("honors relay activity row state for thread needs-you cues and Next unread wh
     owner.dispose();
   }
 });
+
+it("claims whole-channel rows while open and classifies collapse, fallback and unload releases", () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const claimed: Array<{
+    channelId: string;
+    released?: boolean | undefined;
+    holdEligible?: boolean | undefined;
+  }> = [];
+  const baseHost = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "beta", name: "beta", channelType: "stream" },
+  ]);
+  const host: SidebarCardConversationHost = {
+    ...baseHost,
+    claimConversation: (channelId) => {
+      const record: {
+        channelId: string;
+        released?: boolean | undefined;
+        holdEligible?: boolean | undefined;
+      } = {
+        channelId,
+      };
+      claimed.push(record);
+      return (options) => {
+        record.released = true;
+        record.holdEligible = options?.holdEligible;
+      };
+    },
+  };
+
+  let showAlpha = true;
+  let shouldThrow = false;
+  const entry: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Queue",
+    component: ({ Row }) => {
+      if (shouldThrow) throw new Error("boom");
+      return (
+        <>
+          {showAlpha && (
+            <Row
+              conversation={{
+                channelId: "alpha",
+                open: { threadRootId: "root-1" },
+                claim: true,
+              }}
+            />
+          )}
+          <Row
+            conversation={{
+              channelId: "beta",
+              threadRootId: "root-2",
+              claim: true,
+            }}
+          />
+        </>
+      );
+    },
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  let registered: readonly RegisteredSidebarCard[] = [entry];
+  const registry = { snapshot: () => registered };
+
+  const renderCard = (open: boolean) => (
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={registry}
+        scope={scope}
+        navigator={navigatorAt(target)}
+        target={target}
+        open={open}
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+        conversationHost={host}
+      />
+    </ChannelSidebarDnd>
+  );
+
+  // Deep-linked whole-channel row claims; thread-only row with claim: true does not.
+  const { rerender } = render(renderCard(true));
+  expect(claimed).toEqual([{ channelId: "alpha" }]);
+
+  // Collapsing releases without hold eligibility.
+  rerender(renderCard(false));
+  expect(claimed[0]).toEqual({
+    channelId: "alpha",
+    released: true,
+    holdEligible: false,
+  });
+
+  // Re-expanding claims again; dropping a single row while open is hold-eligible.
+  rerender(renderCard(true));
+  expect(claimed).toHaveLength(2);
+  showAlpha = false;
+  rerender(renderCard(true));
+  expect(claimed[1]).toEqual({
+    channelId: "alpha",
+    released: true,
+    holdEligible: true,
+  });
+
+  // Error fallback releases without hold eligibility.
+  showAlpha = true;
+  rerender(renderCard(true));
+  expect(claimed).toHaveLength(3);
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    shouldThrow = true;
+    rerender(renderCard(true));
+  } finally {
+    consoleError.mockRestore();
+  }
+  expect(claimed[2]).toEqual({
+    channelId: "alpha",
+    released: true,
+    holdEligible: false,
+  });
+
+  // Recovery via Retry re-claims, and plugin unload releases without hold eligibility.
+  shouldThrow = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(claimed).toHaveLength(4);
+  registered = [];
+  rerender(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      {null}
+    </ChannelSidebarDnd>,
+  );
+  expect(claimed[3]).toEqual({
+    channelId: "alpha",
+    released: true,
+    holdEligible: false,
+  });
+});

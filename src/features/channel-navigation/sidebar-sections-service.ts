@@ -129,6 +129,14 @@ export type SidebarCardConversation = Readonly<{
    * indicators and any `trailing` text.
    */
   actions?: readonly SidebarCardRowAction[];
+  /**
+   * When true on a whole-channel row, omits `channelId` from non-Favorites
+   * built-in sidebar sections while this card is open and visible. Favorites
+   * (Starred) is never suppressed, and multiple claiming cards share union
+   * semantics without hiding one another's rows. Ignored on thread-only rows
+   * (`threadRootId` set).
+   */
+  claim?: boolean | undefined;
 }>;
 
 /** Props for a row a card draws with the host's own sidebar row. */
@@ -253,6 +261,8 @@ export type SidebarSections = Readonly<{
   conversationRows?: true;
   /** `registerCard` accepts `state` (visibility and header metadata) and `collapsible: false`. */
   cardLifecycle?: true;
+  /** `Row` with `conversation: { channelId, claim: true }` claims the channel from non-Favorites built-in sidebar sections while the card is open. */
+  conversationClaiming?: true;
   registerContext?: (context: SidebarContext) => void;
   contextSnapshot?: () => readonly RegisteredSidebarContext[];
   contextSubscribe?: (listener: () => void) => () => void;
@@ -335,6 +345,7 @@ export class SidebarSectionsService extends Service implements SidebarSections {
   readonly cardMenuActions = true as const;
   readonly conversationRows = true as const;
   readonly cardLifecycle = true as const;
+  readonly conversationClaiming = true as const;
 
   constructor(ctx: Context) {
     super(ctx, "sidebarSections");

@@ -178,6 +178,7 @@ import {
   useHiddenSidebarCardKeys,
   type SidebarCardConversationHost,
 } from "../../features/channel-navigation/SidebarCard";
+import { useSidebarCardClaims } from "../../features/channel-navigation/useSidebarCardClaims";
 import { DEFAULT_SIZE, useSidebarCardWindow } from "./SidebarCardResize";
 import { useUnreadState } from "./UnreadBadge";
 import {
@@ -799,6 +800,8 @@ export function ChannelInventory({
   /** A row just moved from the sidebar stays in its new card, past that
    * card's filter, until focus or the open conversation moves elsewhere. */
   const [moved, setMoved] = useState<{ channelId: string; key: string }>();
+  const { claimedChannelIds, unclaimedId, claimConversation, clearUnclaimed } =
+    useSidebarCardClaims(scope);
   /** A row whose menu or dialog is open stays in view past its card's edge,
    * so the menu never hangs off a hidden row and focus comes back to it. */
   const [actingOn, setActingOn] = useState<string>();
@@ -1149,10 +1152,12 @@ export function ChannelInventory({
   }
   const selectedSection =
     target.kind === "conversation"
-      ? sections.find(({ rows }) =>
+      ? sections.find(({ key, rows }) =>
           rows.some(
             ({ id, channelType }) =>
-              id === target.channelId && channelType !== "solo",
+              id === target.channelId &&
+              channelType !== "solo" &&
+              (key === "starred" || !claimedChannelIds.has(id)),
           ),
         )?.key
       : undefined;
@@ -1569,24 +1574,46 @@ export function ChannelInventory({
       }),
     [sortedSections, showsUnreadsFirst, waitingChannels],
   );
+  // A single row returning from a claiming plugin card reuses the same hold as
+  // a freshly moved row so it stays visible in its home card past filters/caps.
+  const effectiveUnclaimedId =
+    unclaimedId &&
+    !claimedChannelIds.has(unclaimedId) &&
+    sections.some(
+      (section) =>
+        section.key !== "starred" &&
+        section.rows.some((row) => row.id === unclaimedId),
+    )
+      ? unclaimedId
+      : undefined;
   // Filtering keeps the open conversation, any that need you and the row being
   // acted on, so Mark read in an Unreads card keeps your place; the card's size
   // then cuts off what the filter leaves.
   const shownSections = useSidebarFilters(
     orderedSections
       .filter(({ key }) => !workspaceFrames.has(key))
-      .map((section) =>
-        composedChatSections.has(section.key)
-          ? { ...section, rows: [] }
-          : section,
-      ),
+      .map((section) => {
+        if (composedChatSections.has(section.key))
+          return { ...section, rows: [] };
+        if (section.key === "starred" || claimedChannelIds.size === 0)
+          return section;
+        const rows = section.rows.filter(
+          (channel) => !claimedChannelIds.has(channel.id),
+        );
+        return rows.length === section.rows.length
+          ? section
+          : { ...section, rows };
+      }),
     sectionPreferences(preferences.data?.filters),
     current?.id,
-    moved || actingOn
+    moved || actingOn || effectiveUnclaimedId
       ? new Set(
-          [...waitingChannels, moved?.channelId, actingOn].filter(
-            (id): id is string => !!id,
-          ),
+          [
+            ...waitingChannels,
+            moved?.channelId,
+            actingOn,
+            effectiveUnclaimedId,
+          ].filter((id): id is string => !!id),
         )
       : waitingChannels,
     queries.unread,
@@ -1596,12 +1623,14 @@ export function ChannelInventory({
   );
   const movedId = moved?.channelId;
   useReleaseOnLeave(movedId, () => setMoved(undefined));
+  useReleaseOnLeave(effectiveUnclaimedId, clearUnclaimed);
   useReleaseOnLeave(actingOn, () => setActingOn(undefined));
   // Opening any conversation lets the filter apply again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: clears on change
   useEffect(() => {
     setMoved(undefined);
     setActingOn(undefined);
+    clearUnclaimed();
   }, [current?.id]);
   const focusChannelPlacement = (channelId: string) => {
     const key = channelSectionKey(channelId);
@@ -2487,6 +2516,7 @@ export function ChannelInventory({
       onOpenAgentActivity: openAgentActivity,
       menuItems: (channel, options) =>
         buildCardRowMenuItemsRef.current(channel, options),
+      claimConversation,
     }),
     [
       queries,
@@ -2499,6 +2529,7 @@ export function ChannelInventory({
       openActivityMessage,
       openWorkingAgent,
       openAgentActivity,
+      claimConversation,
     ],
   );
   // Publish presentation callbacks, not a second mutation owner. Header renders
@@ -2960,7 +2991,10 @@ export function ChannelInventory({
                               : open,
                           )
                         }
-                        channelCount={section.allRows.length}
+                        channelCount={
+                          sections.find(({ key }) => key === section.key)?.rows
+                            .length ?? section.allRows.length
+                        }
                         onRemove={
                           preferences.removeSectionWritable &&
                           section.key.startsWith("group:")
@@ -2980,7 +3014,11 @@ export function ChannelInventory({
                                     unread={queries.unread}
                                     channelIds={
                                       new Set(
-                                        section.allRows.map(({ id }) => id),
+                                        (
+                                          sections.find(
+                                            ({ key }) => key === section.key,
+                                          )?.rows ?? section.allRows
+                                        ).map(({ id }) => id),
                                       )
                                     }
                                     notify={notify}
@@ -3186,6 +3224,7 @@ export function ChannelInventory({
                                   !preserveSidebar ? current?.id : undefined,
                                   renamingChat,
                                   movedId,
+                                  effectiveUnclaimedId,
                                   actingOn,
                                   lifecycleDialog?.channel.id,
                                 ].filter((id): id is string => !!id),
@@ -3286,6 +3325,7 @@ export function ChannelInventory({
                                   }
                                   held={
                                     movedId === channel.id ||
+                                    effectiveUnclaimedId === channel.id ||
                                     actingOn === channel.id ||
                                     lifecycleDialog?.channel.id === channel.id
                                   }

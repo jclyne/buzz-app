@@ -1274,9 +1274,9 @@ its body up to a limit, and a taller body scrolls inside the card.
 
 Check `sidebarSections.conversationRows === true` before passing
 `conversation` or `subtitle` to `Row`. With `conversation: { channelId,
-threadRootId?, open?, actions? }`, Buzz draws the conversation using the same
-host row primitives as its own sidebar sections: native channel, DM or Solo
-icon and avatar, presence, live title (including Solo inline rename), muted
+threadRootId?, open?, actions?, claim? }`, Buzz draws the conversation using
+the same host row primitives as its own sidebar sections: native channel, DM or
+Solo icon and avatar, presence, live title (including Solo inline rename), muted
 `subtitle` preview line, unread, mention and working-agent indicators, hover
 activity popover, and the native context and overflow row menu (including
 other plugins' `sidebarRows.menuItems`, without running `sidebarRows.render`).
@@ -1291,6 +1291,21 @@ channel** entry for the channel top level. Setting `threadRootId` on
 channel, with its own sidebar row ID and thread-scoped selection. Older hosts
 lack `conversationRows` and accept only `{ label, icon?, trailing?,
 destination }`.
+
+Check `sidebarSections.conversationClaiming === true` before relying on
+`claim: true` in `conversation`. When a whole-channel row sets `claim: true`
+inside an open, visible card, Buzz omits `channelId` from non-Favorites
+built-in sections (Channels, Direct messages, Solo chats, and custom
+workspaces) before applying section filters, row caps, and empty states.
+Favorites (Starred) is never suppressed, thread-only rows (`threadRootId` set)
+do not claim, and multiple claiming cards share union semantics without hiding
+one another's rows. Claims follow mounted rows automatically, so collapsing or
+hiding the card, hitting the card's error fallback, or disabling the plugin
+immediately restores the conversation in its home section. When a single row
+drops its claim outside collapse, error, or plugin removal, Buzz holds that
+returning row visible in its home section past active filters and caps until
+focus or navigation moves elsewhere. Older hosts lack `conversationClaiming`
+and ignore `claim`.
 
 Check `sidebarSections.cardLifecycle === true` before relying on `state` or
 `collapsible: false` in `registerCard`. `state: { snapshot(), subscribe(fn) }`

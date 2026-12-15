@@ -367,6 +367,7 @@ it("publishes conversationRows and cardLifecycle markers and validates state and
   const registry = new SidebarSectionsService(root);
   expect(registry.conversationRows).toBe(true);
   expect(registry.cardLifecycle).toBe(true);
+  expect(registry.conversationClaiming).toBe(true);
   const scope = root.extend({
     pluginOwner: { id: "example.plugin", revision: "one" },
   });
