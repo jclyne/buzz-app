@@ -14,6 +14,8 @@ import {
 import { StrictMode, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { Contribution } from "../../plugins/contributions";
+import type { ThreadBroadcastPolicy } from "../conversation/contracts";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
 import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
@@ -391,19 +393,14 @@ it("restores the broadcast choice for another human root or reply and live polic
   });
   let enabled = true;
   const changes = new EventTarget();
-  const policies = [
+  const policies: Contribution<ThreadBroadcastPolicy>[] = [
     {
       id: "quiet",
       key: "example/quiet",
       pluginId: "example",
       revision: "1",
-      hideWhenAlone: ({
-        channelId,
-        threadRootId,
-      }: {
-        channelId: string;
-        threadRootId: string;
-      }) => enabled && channelId === row.channelId && threadRootId === row.id,
+      hideWhenAlone: ({ channelId, threadRootId }) =>
+        enabled && channelId === row.channelId && threadRootId === row.id,
       subscribe(listener: () => void) {
         changes.addEventListener("change", listener);
         return () => changes.removeEventListener("change", listener);

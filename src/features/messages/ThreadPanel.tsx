@@ -1817,47 +1817,13 @@ function ThreadMessages({
   const [mediaSeek, setMediaSeek] = useState<MediaSeek>();
   useLayoutEffect(() => mediaSeek?.observeHides(), [mediaSeek]);
   const rootId = snapshot.root?.id;
-  const policies = useSyncExternalStore(
-    extensions?.threadBroadcastPolicies?.subscribe ?? noSubscribe,
-    extensions?.threadBroadcastPolicies?.snapshot ?? noContributions,
-    noContributions,
-  );
-  const eligibleRoot = canBroadcast && !subthreadId ? rootId : undefined;
-  const hideWhenAlone = useSyncExternalStore(
-    useCallback(
-      (listener: () => void) => {
-        if (!eligibleRoot) return noSubscribe();
-        const cleanup = policies.map((policy) => {
-          try {
-            return policy.subscribe(listener);
-          } catch (error) {
-            console.warn("Thread broadcast subscription failed", error);
-            return undefined;
-          }
-        });
-        return () => {
-          for (const off of cleanup) off?.();
-        };
-      },
-      [eligibleRoot, policies],
-    ),
-    () =>
-      !!eligibleRoot &&
-      policies.some((policy) => {
-        try {
-          return (
-            policy.hideWhenAlone({ channelId, threadRootId: eligibleRoot }) ===
-            true
-          );
-        } catch (error) {
-          console.warn("Thread broadcast policy failed", error);
-          return false;
-        }
-      }),
-    () => false,
+  const policyHidesWhenAlone = useThreadBroadcastPolicy(
+    extensions?.threadBroadcastPolicies,
+    channelId,
+    canBroadcast && !subthreadId ? rootId : undefined,
   );
   const hideBroadcast =
-    hideWhenAlone &&
+    policyHidesWhenAlone &&
     !rows.some(
       (row) =>
         row.authorId !== session.viewer &&
@@ -3823,6 +3789,51 @@ function shownAnchor(anchor: { element: HTMLElement; top: number }) {
 function contentTop(row: HTMLElement) {
   return (row.querySelector(contentSelector) ?? row).getBoundingClientRect()
     .top;
+}
+
+function useThreadBroadcastPolicy(
+  reader: ConversationExtensions["threadBroadcastPolicies"],
+  channelId: string,
+  eligibleRoot: string | undefined,
+) {
+  const policies = useSyncExternalStore(
+    reader?.subscribe ?? noSubscribe,
+    reader?.snapshot ?? noContributions,
+    noContributions,
+  );
+  return useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => {
+        if (!eligibleRoot) return noSubscribe();
+        const cleanup = policies.map((policy) => {
+          try {
+            return policy.subscribe(listener);
+          } catch (error) {
+            console.warn("Thread broadcast subscription failed", error);
+            return undefined;
+          }
+        });
+        return () => {
+          for (const off of cleanup) off?.();
+        };
+      },
+      [eligibleRoot, policies],
+    ),
+    () =>
+      !!eligibleRoot &&
+      policies.some((policy) => {
+        try {
+          return (
+            policy.hideWhenAlone({ channelId, threadRootId: eligibleRoot }) ===
+            true
+          );
+        } catch (error) {
+          console.warn("Thread broadcast policy failed", error);
+          return false;
+        }
+      }),
+    () => false,
+  );
 }
 
 const noSubscribe = () => () => {};
