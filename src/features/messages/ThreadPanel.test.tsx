@@ -424,6 +424,7 @@ it("restores the broadcast choice for another human root or reply and live polic
   h.snapshot.root = { ...row, authorId: viewer };
   h.snapshot.replies = [
     { ...threadReply("d", row.id), authorId: agent },
+    { ...threadReply("2", row.id), workflowOwnerId: viewer },
     {
       ...threadReply("f", row.id),
       authorId: row.authorId,

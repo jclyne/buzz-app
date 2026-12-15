@@ -1467,8 +1467,8 @@ Call `ctx.conversation.registerThreadBroadcastPolicy?.({ id, hideWhenAlone, subs
 Older hosts lack this method. Return true synchronously from
 `hideWhenAlone({ channelId, threadRootId })` for threads where you want to
 hide **Also send to channel** until another person posts. Buzz checks the
-loaded root and replies, excluding the viewer, known agents and relayed
-messages. Any matching policy can hide the choice. Hiding clears a check,
+loaded root and replies, excluding the viewer, known agents, workflow posts
+and relayed messages. Any matching policy can hide the choice. Hiding clears a check,
 and the choice returns unchecked. Call the listener from `subscribe(listener)`
 when your answer may change and return an unsubscribe function.
 

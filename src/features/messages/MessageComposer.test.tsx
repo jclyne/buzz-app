@@ -22063,10 +22063,13 @@ it.each(heldReplies)("holds $name until release", async (testCase) => {
       return true;
     },
   };
+  let allowed = !subthread;
   const h = await mountUploadComposer({
     threadRootId: parentId ?? root,
     ...(parentId ? { sourceRootId: root, replyParentId: parentId } : {}),
-    allowChannelBroadcast: !subthread,
+    get allowChannelBroadcast() {
+      return allowed;
+    },
     publish: async (event) => published.resolve(event),
     extensions: {
       tools: none,
@@ -22076,10 +22079,18 @@ it.each(heldReplies)("holds $name until release", async (testCase) => {
     },
   });
   fireEvent.change(h.input(), { target: { value: "Held reply" } });
-  if (broadcast)
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also send to channel" }),
-    );
+  if (!subthread) {
+    const option = { name: "Also send to channel" };
+    fireEvent.click(screen.getByRole("checkbox", option));
+    if (!broadcast) {
+      allowed = false;
+      h.present(true);
+      expect(screen.queryByRole("checkbox", option)).not.toBeInTheDocument();
+      allowed = true;
+      h.present(true);
+      expect(screen.getByRole("checkbox", option)).not.toBeChecked();
+    }
+  }
   await waitFor(() => expect(h.send()).toBeEnabled());
   fireEvent.click(h.send());
   const { message, session } = await held.promise;
