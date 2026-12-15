@@ -2799,6 +2799,28 @@ it("saves only the chips an edit kept, and ignores chips an older build's edit l
   expect(event.tags.some(([name]) => name === "buzz-tokens-v1")).toBe(false);
 });
 
+it("loads a queued message whose chips fit only the limit older builds wrote with", () => {
+  // Quotes double when the tag is escaped into the signed event.
+  const plans = ["a", "b"].map((id) => ({
+    kind: "plugin" as const,
+    id,
+    label: `Plan ${id}`,
+    owner: "example/plans",
+    context: '"'.repeat(3_900),
+  }));
+  const id = "older-large";
+  writeView(scope, `follow-up:${id}`, {
+    ...structuredClone(message),
+    text: "Ship Plan a and Plan b",
+    tokens: plans,
+    id,
+    createdAt: 1,
+  });
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual(plans);
+  // It can't send with them, but it can still be edited or removed.
+  expect(() => messageTokenTags(plans)).toThrow("too large");
+});
+
 it("keeps the chips of a queued message an older build saved", () => {
   const plan = {
     kind: "plugin" as const,

@@ -81,6 +81,17 @@ export function messageTokenTags(
   return [[MESSAGE_TOKENS_TAG, json]];
 }
 
+/** Chips a saved draft or queued message holds, checked against the limit
+ * every build wrote with, so a row an older build saved stays readable,
+ * editable and removable. Sending still checks the tighter limit. */
+export function savedTokens(tokens: readonly unknown[]) {
+  if (!tokens.length) return [];
+  const known = checked(tokens);
+  if (new TextEncoder().encode(JSON.stringify(known)).length > MAX_BYTES)
+    throw new Error("These chips are too large.");
+  return known;
+}
+
 let signing: readonly ComposerToken[] = [];
 /** Host composers and `ctx.conversation.publish` only: the first message
  * `send` or `reply` that `publish` makes synchronously carries these chips. A
@@ -109,6 +120,19 @@ export function signedMessageTokenTags(content: string) {
     : tags;
 }
 
+/** Whether a message's chips still describe its text: no binding, from
+ * builds before it, or exactly one that matches. */
+export function chipsBound(event: {
+  content: string;
+  tags: readonly (readonly string[])[];
+}) {
+  const bound = event.tags.filter(([name]) => name === MESSAGE_TOKENS_TEXT_TAG);
+  return (
+    !bound.length ||
+    (bound.length === 1 && bound[0]?.[1] === tokensTextDigest(event.content))
+  );
+}
+
 /** Unknown versions are inert. Never recover chips from prose. Chips bound to
  * other text than the message's are dropped: an older build edited the text
  * and kept the tag. Chips with no binding, from builds before it, stay. */
@@ -118,13 +142,7 @@ export function readMessageTokens(event: {
 }): readonly ComposerToken[] {
   const { tags } = event;
   const found = tags.filter(([name]) => name === MESSAGE_TOKENS_TAG);
-  if (!found.length) return [];
-  const bound = tags.filter(([name]) => name === MESSAGE_TOKENS_TEXT_TAG);
-  if (
-    bound.length > 1 ||
-    (bound.length === 1 && bound[0]?.[1] !== tokensTextDigest(event.content))
-  )
-    return [];
+  if (!found.length || !chipsBound(event)) return [];
   const tag = found[0];
   if (
     found.length !== 1 ||

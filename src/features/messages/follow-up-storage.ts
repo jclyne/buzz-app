@@ -11,7 +11,7 @@ import {
 } from "../relay/attachments";
 import type { MentionPicks } from "../relay/messages";
 import type { ComposerToken } from "./composer-token";
-import { messageTokenTags, tokensTextDigest } from "./message-tokens";
+import { savedTokens, tokensTextDigest } from "./message-tokens";
 
 export type FollowUpMessage = {
   channelId: string;
@@ -239,7 +239,7 @@ function valid(value: unknown): value is SavedFollowUp {
   try {
     if (v.tokens !== undefined) {
       if (!Array.isArray(v.tokens)) return false;
-      messageTokenTags(v.tokens);
+      savedTokens(v.tokens);
     }
   } catch {
     return false;

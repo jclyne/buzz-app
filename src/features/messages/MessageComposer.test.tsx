@@ -18366,6 +18366,22 @@ it("reopens a queued message's chips as chips and saves only the ones its edit k
       await within(h.input()).findByRole("img", { name: "Folder @notes" }),
     ).toBeVisible();
   };
+  // Opening an edit never saves it over the message draft, even when its
+  // chips come back before the edit's target settles.
+  h.fill("Draft A");
+  await waitFor(() =>
+    expect(readView("scope", "draft:channel", null)).toMatchObject({
+      text: "Draft A",
+    }),
+  );
+  await edit();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "Draft A",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+  expect(h.input()).toHaveValue("Draft A");
+  h.fill("");
   // An edit that keeps the chip keeps its folder.
   await edit();
   h.submit();

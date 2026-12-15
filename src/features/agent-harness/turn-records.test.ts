@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import type { EventData } from "../relay/events";
 import { contentFields, eventBody, readEventBody } from "./turn-records";
@@ -123,4 +124,21 @@ it("shows who wrote text the owner relayed, only on the owner's own message", ()
   );
   expect(body).not.toContain("</buzz-event>");
   expect(readEventBody(body)).toEqual({ pubkey, request: "go" });
+});
+
+it("leaves out chips whose text binding no longer matches, and keeps the rest", () => {
+  const chips = ["buzz-tokens-v1", '[{"kind":"folder","id":"/a","label":"a"}]'];
+  const bind = (text: string) => [
+    "buzz-tokens-text",
+    createHash("sha256").update(text).digest("hex"),
+  ];
+  const shown = (content: string, tags: string[][]) =>
+    JSON.parse(eventBody({ ...event, content, tags }).split("\n")[0] ?? "")
+      .tags;
+  expect(shown("Use a", [chips, bind("Use a")])).toEqual([
+    chips,
+    bind("Use a"),
+  ]);
+  expect(shown("Use b", [chips, bind("Use a")])).toEqual([]);
+  expect(shown("Use b", [chips])).toEqual([chips]);
 });
