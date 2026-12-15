@@ -7,10 +7,11 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import type { ChannelMessage } from "../relay/contracts";
+import type { ChannelMessage, Profile } from "../relay/contracts";
 import { createRelaySession } from "../relay/session";
 import { matchesEvent } from "../relay/projection";
 import type { LiveCallbacks } from "../relay/live";
@@ -32,6 +33,9 @@ import {
 import { PanelsService } from "../panels/service";
 import { PluginMarkdown } from "./PluginMarkdown";
 import { ThreadPanel } from "./ThreadPanel";
+import { setThreadTitlePresentation } from "./thread-title-preference";
+import type { PageNavigation } from "../navigation/service";
+import type { ThreadSnapshot, ThreadView } from "../relay/threads";
 import { createAgentActivity } from "../agents/activity";
 import { createLocalAgentActivity } from "../agents/local-activity";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
@@ -472,5 +476,286 @@ it("opens matching PluginMarkdown links from a thread's trailing slot with the t
     await runtime.dispose();
     await ctx.fiber.dispose();
     owner.dispose();
+  }
+});
+
+it("reopens a manually folded relayed reply in both Cmd/Ctrl-click and deep-link orders while the gutter tray stays open", async () => {
+  localStorage.clear();
+  const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = () => {};
+  const scope = "gutter-reopen-test";
+  setThreadTitlePresentation(scope, "a", "gutter");
+  const owner = createRelaySession(null);
+  const viewerId = owner.session.viewer ?? "viewer";
+  const agentId = "agent-nova";
+  const profiles = new Map<string, Profile>([
+    [viewerId, { name: "Avery" }],
+    [agentId, { name: "Nova", isAgent: true }],
+  ]);
+  const root: ChannelMessage = {
+    id: "1".repeat(64),
+    channelId: "a",
+    authorId: viewerId,
+    content: "Release rollout thread",
+    createdAt: 1,
+    mentions: [],
+    participants: [viewerId],
+    attachments: [],
+    reactions: [],
+    replyCount: 1,
+  };
+  const relayedReply: ChannelMessage = {
+    id: "2".repeat(64),
+    channelId: "a",
+    authorId: viewerId,
+    threadRootId: root.id,
+    replyParentId: root.id,
+    content: "Relayed for Nova\n\nDetailed staging status report",
+    createdAt: 2,
+    mentions: [],
+    participants: [],
+    attachments: [],
+    reactions: [],
+    replyCount: 0,
+    relayedFrom: {
+      agent: agentId,
+      verified: true,
+      notice: "Relayed for Nova",
+    },
+  };
+  let snapshot: ThreadSnapshot = {
+    status: "ready",
+    root,
+    replies: [relayedReply],
+    error: undefined,
+    canLoadMore: false,
+    limited: false,
+  };
+  const listeners = new Set<() => void>();
+  const threadView: ThreadView = {
+    snapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    refresh: async () => {},
+    loadMore: async () => {},
+    retarget: async (targetId) => {
+      snapshot = {
+        ...snapshot,
+        target: targetId === relayedReply.id ? relayedReply : root,
+        targetStatus: "ready",
+      };
+      for (const listener of listeners) listener();
+      return "selected";
+    },
+    dispose: () => {},
+  };
+  const session = {
+    ...owner.session,
+    viewer: viewerId,
+    profiles: {
+      ...owner.session.profiles,
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+    thread: () => threadView,
+  };
+  const nav = (
+    entryId: string,
+    messageId: string,
+    threadRootId?: string,
+  ): PageNavigation => {
+    const navigation: PageNavigation = {
+      entryId,
+      openingId: entryId,
+      target: {
+        version: 1,
+        kind: "conversation",
+        channelId: "a",
+        messageId,
+        ...(threadRootId ? { threadRootId } : {}),
+        scope: { viewer: viewerId, communityOrigin: "https://relay.example" },
+      },
+      signal: new AbortController().signal,
+      complete: () => true,
+      resolve: () => true,
+      forSession: () => navigation,
+      position: () => undefined,
+      savePosition: () => {},
+      passThrough: () => () => {},
+    };
+    return navigation;
+  };
+
+  try {
+    const view = render(
+      <ThreadPanel
+        active
+        retainThread
+        session={session}
+        scope={scope}
+        channelName="A"
+        channelId="a"
+        messageId={root.id}
+        navigation={nav("open-root", root.id, root.id)}
+        close={() => {}}
+        onOpenLink={() => false}
+      />,
+    );
+
+    const mark = await screen.findByRole("button", {
+      name: "Nova: Detailed staging status report",
+    });
+    // Order (a): Cmd/Ctrl-click opens tray + real RelayedMessageRow body inline.
+    fireEvent.click(mark, { metaKey: true });
+    expect(mark).toHaveAttribute("aria-expanded", "true");
+    const tray = screen.getByRole("region", { name: "1 update" });
+    const relayTrigger = within(tray).getByRole("button", {
+      name: /^Nova: Detailed staging status report/,
+    });
+    expect(relayTrigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Detailed staging status report")).toBeVisible();
+    expect(screen.getByText(/Sent as you/)).toBeVisible();
+
+    // Collapse just the relay body while keeping the tray open, then follow a deep link to it.
+    fireEvent.click(relayTrigger);
+    expect(relayTrigger).toHaveAttribute("aria-expanded", "false");
+    await act(async () => {
+      view.rerender(
+        <ThreadPanel
+          active
+          retainThread
+          session={session}
+          scope={scope}
+          channelName="A"
+          channelId="a"
+          messageId={relayedReply.id}
+          navigation={nav("deep-link", relayedReply.id)}
+          close={() => {}}
+          onOpenLink={() => false}
+        />,
+      );
+    });
+    expect(relayTrigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Detailed staging status report")).toBeVisible();
+
+    // Order (b): collapse just the relay body while keeping the tray open, then Cmd/Ctrl-click the mark.
+    fireEvent.click(relayTrigger);
+    expect(relayTrigger).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(mark, { metaKey: true });
+    expect(relayTrigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Detailed staging status report")).toBeVisible();
+
+    // Closing and plain-clicking the mark reopens the tray with the relay body collapsed.
+    fireEvent.click(mark);
+    expect(mark).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(mark);
+    expect(mark).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(screen.getByRole("region", { name: "1 update" })).getByRole(
+        "button",
+        { name: /^Nova: Detailed staging status report/ },
+      ),
+    ).toHaveAttribute("aria-expanded", "false");
+
+    // Back traversal restoring a saved THREAD_PLACE at another reply must not
+    // replay messageId to reopen a manually dismissed linked relay.
+    const otherReply: ChannelMessage = {
+      id: "3".repeat(64),
+      channelId: "a",
+      authorId: viewerId,
+      threadRootId: root.id,
+      replyParentId: root.id,
+      content: "Later ordinary reply",
+      createdAt: 3,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+    };
+    snapshot = { ...snapshot, replies: [relayedReply, otherReply] };
+    const backNav: PageNavigation = {
+      ...nav("deep-link", relayedReply.id),
+      traversal: true,
+      position: (key) =>
+        key === "thread"
+          ? { anchor: { id: otherReply.id, top: 0, ancestors: [] } }
+          : undefined,
+    };
+    await act(async () => {
+      view.rerender(
+        <ThreadPanel
+          active
+          retainThread
+          session={session}
+          scope={scope}
+          channelName="A"
+          channelId="a"
+          messageId={relayedReply.id}
+          navigation={backNav}
+          close={() => {}}
+          onOpenLink={() => false}
+        />,
+      );
+    });
+    const trayTrigger = within(
+      screen.getByRole("region", { name: "1 update" }),
+    ).getByRole("button", { name: /^Nova: Detailed staging status report/ });
+    expect(trayTrigger).toHaveAttribute("aria-expanded", "false");
+
+    // Plain-clicking the relay open inside the expanded tray preserves its
+    // expanded state if a first nested reply arrives and moves it inline.
+    fireEvent.click(trayTrigger);
+    expect(trayTrigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Detailed staging status report/)).toBeVisible();
+    const nestedChild: ChannelMessage = {
+      id: "4".repeat(64),
+      channelId: "a",
+      authorId: viewerId,
+      threadRootId: root.id,
+      replyParentId: relayedReply.id,
+      content: "Nested follow-up reply",
+      createdAt: 4,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+    };
+    snapshot = {
+      ...snapshot,
+      replies: [{ ...relayedReply, replyCount: 1 }, nestedChild, otherReply],
+    };
+    await act(async () => {
+      view.rerender(
+        <ThreadPanel
+          active
+          retainThread
+          session={session}
+          scope={scope}
+          channelName="A"
+          channelId="a"
+          messageId={relayedReply.id}
+          navigation={backNav}
+          close={() => {}}
+          onOpenLink={() => false}
+        />,
+      );
+    });
+    expect(screen.queryByRole("region", { name: "1 update" })).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: /^Nova: Detailed staging status report/,
+      }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Detailed staging status report/)).toBeVisible();
+  } finally {
+    cleanup();
+    owner.dispose();
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    localStorage.clear();
   }
 });

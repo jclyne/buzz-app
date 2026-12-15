@@ -12,6 +12,7 @@ import {
   observeOverlays,
 } from "../../shared/design-system/overlayLayer";
 import type { ChannelMessage, ChannelWindow } from "../relay/contracts";
+import { gutterRunRowSide } from "./activity-groups";
 import {
   ARRIVAL_BURST_EXTEND_MS,
   ARRIVAL_ENTER_MS,
@@ -537,7 +538,12 @@ export function useGutterArrivalPreview({
 
     recordCurrentWindow();
 
-    // Reconcile an existing active preview if its run changed or disappeared.
+    const sideOfRunRow = (
+      runRows: readonly ChannelMessage[],
+      row: ChannelMessage,
+    ): GutterArrivalSide => gutterRunRowSide(runRows, row, { compact, viewer });
+
+    // Reconcile an existing active preview if its run or seam side changed or disappeared.
     if (activeRef.current) {
       const current = activeRef.current;
       const matchingRun = runs.find((run) =>
@@ -547,8 +553,18 @@ export function useGutterArrivalPreview({
         dismiss();
       } else {
         const nextRunId = matchingRun.ids[0];
-        if (nextRunId && nextRunId !== current.runId) {
-          current.runId = nextRunId;
+        const matchedRow = [...matchingRun.gutter]
+          .reverse()
+          .find((row) => current.rowIds.includes(row.id));
+        const nextSide = matchedRow
+          ? sideOfRunRow(matchingRun.gutter, matchedRow)
+          : current.side;
+        if (
+          (nextRunId && nextRunId !== current.runId) ||
+          nextSide !== current.side
+        ) {
+          if (nextRunId) current.runId = nextRunId;
+          current.side = nextSide;
           setActive(snapshot(current));
         }
       }
@@ -568,13 +584,11 @@ export function useGutterArrivalPreview({
       if (!run || !runId || expandedIds.has(runId)) continue;
       const arrivedInRun = run.gutter.filter((row) => newRowIds.has(row.id));
       if (!arrivedInRun.length) continue;
-      const sideOf = (row: ChannelMessage): GutterArrivalSide =>
-        compact || row.authorId === viewer ? "right" : "left";
       const newestRow = arrivedInRun.at(-1);
       if (!newestRow) continue;
-      const newestSide = sideOf(newestRow);
+      const newestSide = sideOfRunRow(run.gutter, newestRow);
       const winnerRows = arrivedInRun.filter(
-        (row) => sideOf(row) === newestSide,
+        (row) => sideOfRunRow(run.gutter, row) === newestSide,
       );
       enqueue(runId, newestSide, winnerRows);
       break;

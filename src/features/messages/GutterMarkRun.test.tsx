@@ -9,10 +9,11 @@ import {
   screen,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 import { createRelaySession } from "../relay/session";
-import type { ChannelMessage } from "../relay/contracts";
+import type { ChannelMessage, Profile } from "../relay/contracts";
 import type { GutterMark } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
 import { FlagIcon } from "../../shared/design-system/icons";
@@ -397,5 +398,217 @@ it("expands a single mark on a plain click or Enter, even when its mark has a de
     ).toBeInTheDocument();
   } finally {
     owner.dispose();
+  }
+});
+
+it("renders shared gutter marks for single, consecutive, and mixed verified relays with effective identity and inline reveal", async () => {
+  const showPopover = HTMLElement.prototype.showPopover;
+  HTMLElement.prototype.showPopover = function () {
+    this.style.display = "block";
+  };
+  const owner = createRelaySession(null);
+  const channels = {
+    status: "ready" as const,
+    channels: [
+      {
+        id: "accessible-chat",
+        name: "release-ops",
+        channelType: "stream" as const,
+        members: [],
+      },
+    ],
+  };
+  const session = {
+    ...owner.session,
+    channels: {
+      ...owner.session.channels,
+      list: () => channels,
+      subscribeList: () => () => {},
+    },
+  };
+  const agentId = "agent-nova";
+  const agentTwoId = "agent-pixel";
+  const profiles = new Map<string, Profile>([
+    ["viewer", { name: "Avery" }],
+    ["owner-signer", { name: "Blake" }],
+    [agentId, { name: "Nova", isAgent: true }],
+    [agentTwoId, { name: "Pixel", isAgent: true }],
+  ]);
+  const agentPubkeys = new Set([agentId, agentTwoId]);
+  const { threadTitle: _title, ...baseRow } = row;
+  const relayRow = (
+    id: string,
+    agent: string,
+    channelId: string,
+    body: string,
+    notice = "Relayed for Nova\n\n",
+  ): ChannelMessage => ({
+    ...baseRow,
+    id,
+    authorId: "owner-signer",
+    replyCount: 0,
+    content: `${notice}${body}`,
+    relayedFrom: { agent, channelId, verified: true, notice: notice.trim() },
+  });
+  const singleRelay = relayRow(
+    "relay-1",
+    agentId,
+    "accessible-chat",
+    "Deployment checklist verified",
+  );
+  const restrictedRelay = relayRow(
+    "relay-2",
+    agentTwoId,
+    "restricted-private-chat",
+    "Private summary hidden",
+    "Relayed for Pixel\n\n",
+  );
+  const viewerTitle: ChannelMessage = {
+    ...row,
+    id: "viewer-title",
+    authorId: "viewer",
+    content: "Release notes thread",
+    threadTitle: true,
+    replyCount: 2,
+  };
+  function Harness({ items }: { items: readonly ChannelMessage[] }) {
+    const [expanded, setExpanded] = useState(false);
+    return (
+      <ol>
+        <li>
+          <GutterMarkRun
+            rows={items}
+            session={session}
+            profiles={profiles}
+            agentPubkeys={agentPubkeys}
+            viewer="viewer"
+            expanded={expanded}
+            onToggle={() => setExpanded((value) => !value)}
+            onOpenThread={() => {}}
+            renderHistory={(entry, openTitle) => (
+              <div data-message-id={entry.id}>
+                <button
+                  type="button"
+                  onClick={entry.relayedFrom ? undefined : openTitle}
+                >
+                  {entry.id}
+                </button>
+              </div>
+            )}
+          />
+        </li>
+      </ol>
+    );
+  }
+  try {
+    const user = userEvent.setup();
+    // 1. Single verified relay: effective agent name and accessible source.
+    const view = render(<Harness items={[singleRelay]} />);
+    const singleMark = screen.getByRole("button", {
+      name: "Nova from #release-ops: Deployment checklist verified",
+    });
+
+    // Hover preview uses effective agent identity, accessible source, and notice-stripped snippet.
+    await user.hover(singleMark);
+    expect(
+      await screen.findByRole("group", { name: "Message from Nova" }),
+    ).toBeVisible();
+    const previewRow = await screen.findByRole("button", {
+      name: "Show message: Nova from #release-ops: Deployment checklist verified",
+    });
+
+    // Selecting relay in preview opens tray and focuses the relay trigger.
+    await user.click(previewRow);
+    expect(singleMark).toHaveAttribute("aria-expanded", "true");
+    const relayTrigger = screen.getByRole("button", { name: "relay-1" });
+    expect(relayTrigger).toHaveFocus();
+
+    // Escape collapses tray; plain click toggles it back open and closed.
+    await user.keyboard("{Escape}");
+    expect(singleMark).toHaveAttribute("aria-expanded", "false");
+    await user.click(singleMark);
+    expect(singleMark).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "relay-1" })).toBeVisible();
+    await user.click(singleMark);
+    expect(singleMark).toHaveAttribute("aria-expanded", "false");
+
+    // Cmd/Ctrl+click on single relay mark opens tray and focuses its trigger.
+    await user.keyboard("{Meta>}");
+    await user.click(singleMark);
+    await user.keyboard("{/Meta}");
+    expect(singleMark).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "relay-1" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+
+    // 2. Mixed viewer-authored title + 2 verified relays across signer sides:
+    // ONE mark with combined count (2 faces + +1) and restricted channel name omitted.
+    view.rerender(
+      <Harness items={[viewerTitle, singleRelay, restrictedRelay]} />,
+    );
+    const [mixedMark] = screen.getAllByRole("button", { name: "3 updates" });
+    if (!mixedMark) throw new Error("Missing mixed gutter mark");
+    expect(screen.getAllByRole("button", { name: "3 updates" })).toHaveLength(
+      1,
+    );
+    expect(mixedMark.textContent).toContain("+1");
+
+    // Unhover and move pointer away so collapse's pointermove guard clears before hovering again.
+    await user.unhover(mixedMark);
+    fireEvent.pointerMove(document.body, { clientX: 10, clientY: 10 });
+    await user.hover(mixedMark);
+    expect(
+      await screen.findByRole("button", {
+        name: "Open thread: Release notes thread by Avery",
+      }),
+    ).toBeVisible();
+    const restrictedPreview = await screen.findByRole("button", {
+      name: "Show message: Pixel: Private summary hidden",
+    });
+    expect(restrictedPreview.textContent).not.toContain(
+      "restricted-private-chat",
+    );
+    expect(restrictedPreview.textContent).not.toContain("from ");
+
+    // Clicking the restricted relay preview opens the tray and focuses that relay.
+    await user.click(restrictedPreview);
+    expect(screen.getByRole("button", { name: "relay-1" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "relay-2" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "viewer-title" })).toBeVisible();
+    await user.click(mixedMark);
+    expect(mixedMark).toHaveAttribute("aria-expanded", "false");
+
+    // 3. Quiet verified-relay thread title (audience="agents" + threadTitle):
+    // uses verified agent name and strips relay notice in mark and hover preview.
+    const quietRelayedTitle: ChannelMessage = {
+      ...row,
+      id: "quiet-title",
+      authorId: "viewer",
+      audience: "agents",
+      threadTitle: true,
+      threadTitleFromEdit: true,
+      replyCount: 0,
+      content: "Relayed for Nova\n\nQuiet title update",
+      relayedFrom: {
+        agent: agentId,
+        verified: true,
+        notice: "Relayed for Nova",
+      },
+    };
+    view.rerender(<Harness items={[quietRelayedTitle]} />);
+    const quietMark = screen.getByRole("button", {
+      name: "Nova thread: Quiet title update",
+    });
+    expect(quietMark).toBeVisible();
+    await user.unhover(quietMark);
+    fireEvent.pointerMove(document.body, { clientX: 20, clientY: 20 });
+    await user.hover(quietMark);
+    expect(
+      await screen.findByRole("button", {
+        name: "Open thread: Quiet title update by Nova",
+      }),
+    ).toBeVisible();
+  } finally {
+    owner.dispose();
+    HTMLElement.prototype.showPopover = showPopover;
   }
 });

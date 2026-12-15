@@ -13,7 +13,11 @@ import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
 import { useLatestMessageName } from "../conversation/typing-presentation";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { RelayedRunPreview } from "./RelayedRunPreview";
-import { relayedRuns } from "./activity-groups";
+import {
+  isGutterEligibleRelay,
+  isVerifiedRelay,
+  relayedRuns,
+} from "./activity-groups";
 import { ActivityExpansion } from "./ActivityExpansion";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useMessageSelectionCopy } from "./selection-copy";
@@ -951,19 +955,16 @@ function Timeline({
     extensions?.messages?.snapshot ?? noContributions,
     noContributions,
   );
-  const relayed = useMemo(
-    () => relayedRuns(chronologicalRows, newMessageBoundaryId),
-    [chronologicalRows, newMessageBoundaryId],
-  );
   const titleRuns = useMemo(() => {
-    if (titlePresentation !== "gutter" || !onOpenThread) return [];
-    const relayedIds = new Set(relayed.flatMap((run) => run.ids));
+    if (titlePresentation !== "gutter") return [];
     return gutterRuns(
       chronologicalRows,
-      (row) =>
-        !relayedIds.has(row.id) &&
-        isThreadTitleLine(row, startsThreads) &&
-        !findMessageRenderer(messageRenderers, row),
+      (row) => {
+        if (findMessageRenderer(messageRenderers, row)) return false;
+        if (isGutterEligibleRelay(row))
+          return !row.threadRootId && row.replyCount === 0;
+        return !!onOpenThread && isThreadTitleLine(row, startsThreads);
+      },
       newMessageBoundaryId,
     );
   }, [
@@ -973,11 +974,14 @@ function Timeline({
     startsThreads,
     messageRenderers,
     newMessageBoundaryId,
-    relayed,
   ]);
   const gutterIds = useMemo(
     () => new Set(titleRuns.flatMap((run) => run.ids)),
     [titleRuns],
+  );
+  const relayed = useMemo(
+    () => relayedRuns(chronologicalRows, newMessageBoundaryId, gutterIds),
+    [chronologicalRows, newMessageBoundaryId, gutterIds],
   );
   const presentation = useActivityPresentation(
     chronologicalRows,
@@ -1399,7 +1403,7 @@ function Timeline({
   detached.current = !!window.hasNewer && !window.refreshing;
   const messageDensity = useMessageDensity();
   const gutterArrival = useGutterArrivalPreview({
-    enabled: titlePresentation === "gutter" && !!onOpenThread,
+    enabled: titlePresentation === "gutter",
     runs: titleRuns,
     rows,
     windowStatus: window.status,
@@ -1646,22 +1650,87 @@ function Timeline({
     });
   }, [targetIndex]);
   const targetSignal = inlineSignal ?? navigation?.signal;
+  const [relayOpen, setRelayOpen] = useState<
+    { id: string; token: object } | undefined
+  >(undefined);
+  const [openRelays, setOpenRelays] = useState<ReadonlySet<string>>(new Set());
+  const handleRelayOpenChange = useCallback((id: string, next: boolean) => {
+    setOpenRelays((current) => {
+      if (current.has(id) === next) return current;
+      const copy = new Set(current);
+      if (next) copy.add(id);
+      else copy.delete(id);
+      return copy;
+    });
+  }, []);
+  const openRelayRow = useCallback((id: string) => {
+    setRelayOpen({ id, token: {} });
+    setOpenRelays((current) =>
+      current.has(id) ? current : new Set([...current, id]),
+    );
+  }, []);
+  // Relays hidden inside an unexpanded gutter mark start closed when that mark
+  // is plain-clicked open later, while open relays leaving an expanded tray
+  // (e.g. when their first reply arrives) stay continuously expanded inline.
+  useLayoutEffect(() => {
+    if (!openRelays.size) return;
+    const hidden = new Set(
+      titleRuns.flatMap((run) =>
+        run.ids.some((id) => expandedActivity.has(id)) ? [] : run.ids,
+      ),
+    );
+    if (!hidden.size) return;
+    setOpenRelays((current) => {
+      let changed = false;
+      for (const id of current) {
+        if (hidden.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return current;
+      const next = new Set(current);
+      for (const id of hidden) next.delete(id);
+      return next;
+    });
+  }, [openRelays, titleRuns, expandedActivity]);
   const activityReveal = useRef<unknown[]>([]);
+  const relayReveal = useRef<
+    { id: string; request: unknown; relayed: boolean } | undefined
+  >(undefined);
   useLayoutEffect(() => {
     const id = targetId ?? revealMessageId;
     const request = targetSignal ?? revealMessageId;
     if (!id || !request) return;
-    if (!chronologicalRows.some((row) => row.id === id)) return;
+    const targetRow = chronologicalRows.find((row) => row.id === id);
+    if (!targetRow) return;
     const older = activity.find((group) => group.ids.includes(id))?.ids;
     // A target that joins a group later, as a relay does once its owner
     // verifies, opens that group. One that stays in a group stays as the
     // reader left it, even when paging or the unread line reshapes the group.
     const visit = [request, !!older];
-    if (visit.every((part, index) => part === activityReveal.current[index]))
-      return;
-    activityReveal.current = visit;
-    if (older && foldedActivity.has(id))
-      setExpandedActivity((expanded) => new Set([...expanded, ...older]));
+    if (!visit.every((part, index) => part === activityReveal.current[index])) {
+      activityReveal.current = visit;
+      if (
+        older &&
+        (foldedActivity.has(id) ||
+          (gutterIds.has(id) &&
+            !older.some((member) => expandedActivity.has(member))))
+      )
+        setExpandedActivity((expanded) => new Set([...expanded, ...older]));
+    }
+    const relayedTarget = isVerifiedRelay(targetRow);
+    const prior = relayReveal.current;
+    const sameReveal = prior?.id === id && Object.is(prior.request, request);
+    if (!sameReveal || prior.relayed !== relayedTarget) {
+      relayReveal.current = { id, request, relayed: relayedTarget };
+      if (relayedTarget) {
+        setRelayOpen({ id, token: {} });
+        setOpenRelays((current) =>
+          current.has(id) ? current : new Set([...current, id]),
+        );
+      }
+    }
   }, [
     activity,
     chronologicalRows,
@@ -1669,6 +1738,8 @@ function Timeline({
     targetSignal,
     revealMessageId,
     foldedActivity,
+    gutterIds,
+    expandedActivity,
   ]);
   // Positioning waits for the exact reveal, then must run again: a reveal that
   // leaves the reader at the bottom keeps following late row measurement.
@@ -3114,6 +3185,17 @@ function Timeline({
                 if (disclosure.expanded) next.delete(id);
                 else next.add(id);
               }
+              if (disclosure.expanded) {
+                if (relayOpen && disclosure.ids.includes(relayOpen.id))
+                  setRelayOpen(undefined);
+                setOpenRelays((current) => {
+                  if (!disclosure.ids.some((id) => current.has(id)))
+                    return current;
+                  const copy = new Set(current);
+                  for (const id of disclosure.ids) copy.delete(id);
+                  return copy;
+                });
+              }
               setExpandedActivity(next);
             };
             const stacksUnderPrevious =
@@ -3192,6 +3274,11 @@ function Timeline({
                   canOpenLink={canOpenLink}
                   onOpenThread={onOpenThread}
                   onOpenTitle={onOpenTitle}
+                  openRequest={
+                    relayOpen?.id === row.id ? relayOpen.token : undefined
+                  }
+                  relayOpen={openRelays.has(row.id)}
+                  onRelayOpenChange={handleRelayOpenChange}
                   startsThreads={startsThreads}
                   {...(onOpenMediaReview ? { onOpenMediaReview } : {})}
                   retry={queries.outbox?.retry}
@@ -3304,8 +3391,18 @@ function Timeline({
                           if (
                             bounds.top >= viewport.top &&
                             bounds.bottom <= viewport.bottom
-                          )
+                          ) {
+                            // Collapsing a tray can land back at the bottom
+                            // without changing scrollTop or firing a scroll
+                            // event; record the settled position once rows
+                            // finish measuring.
+                            if (measured && settled.current) {
+                              recordPosition(element, true);
+                              updateJumpToLatest(element);
+                              readingPositioned(element);
+                            }
                             return measured;
+                          }
                           target.scrollIntoView({
                             block: "nearest",
                             behavior: "instant",
@@ -3333,6 +3430,10 @@ function Timeline({
                               latest.current.edgeHeight -
                               list.getItemOffset(index),
                           });
+                          if (measured && settled.current) {
+                            recordPosition(element, true);
+                            updateJumpToLatest(element);
+                          }
                           readingPositioned(element);
                           return measured;
                         }}
@@ -3340,6 +3441,7 @@ function Timeline({
                           renderMessage(entry, true, openTitle)
                         }
                         onOpenThread={onOpenThread}
+                        onOpenRelay={openRelayRow}
                         previousId={previousRow?.id}
                         nextId={nextRow?.id}
                       />

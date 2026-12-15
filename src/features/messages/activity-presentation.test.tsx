@@ -736,3 +736,53 @@ it("binds each agent row to the first local run that published it, among many", 
   for (const agents of representedAgents.values())
     expect(agents).toEqual([agent]);
 });
+
+it("keeps stopped-notice reply handoff on the agent's real reply rather than an unrelated cross-chat relay", () => {
+  const row = (
+    id: string,
+    authorId: string,
+    createdAt: number,
+    extra: Partial<ChannelMessage> = {},
+  ): ChannelMessage => ({
+    id,
+    channelId: "channel",
+    authorId,
+    content: id,
+    createdAt,
+    mentions: [],
+    participants: [],
+    attachments: [],
+    reactions: [],
+    replyCount: 0,
+    ...extra,
+  });
+  const request = row("request", "person", 1);
+  const directReply = row("direct-reply", agent, 2);
+  const unrelatedRelay = row("relay", "person", 3, {
+    relayedFrom: { agent, channelId: "other-channel", verified: true },
+  });
+
+  // Case 1: Agent replied publicly, then owner relays unrelated text from another chat.
+  // Public reply handoff stays on the agent's direct reply, never overwritten by the relay.
+  const withDirectReply = activityPresentation(
+    [request, directReply, unrelatedRelay],
+    undefined,
+    new Set([agent]),
+  );
+  expect(withDirectReply.replyRequests.get(directReply.id)).toBe(request.id);
+  expect(withDirectReply.replyRequests.get(unrelatedRelay.id)).toBeUndefined();
+  expect(withDirectReply.repliedAgents.get(request.id)).toEqual([agent]);
+
+  // Case 2: Agent was stopped before replying publicly, then owner relays unrelated text.
+  // The request keeps no represented or replied agent from the unrelated relay.
+  const withoutDirectReply = activityPresentation(
+    [request, unrelatedRelay],
+    undefined,
+    new Set([agent]),
+  );
+  expect(withoutDirectReply.representedAgents.get(request.id)).toBeUndefined();
+  expect(withoutDirectReply.repliedAgents.get(request.id)).toBeUndefined();
+  expect(
+    withoutDirectReply.replyRequests.get(unrelatedRelay.id),
+  ).toBeUndefined();
+});

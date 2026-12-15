@@ -6,7 +6,7 @@ import type { RelaySession } from "../relay/session";
 import { sameRequestState } from "../agents/request-activity";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import { continuesMessageGroup } from "./message-grouping";
-import { activityRuns } from "./activity-groups";
+import { activityRuns, effectiveMessageAuthor } from "./activity-groups";
 
 type Activity = RelaySession["agentActivity"];
 type Snapshot = ReturnType<Activity["snapshot"]>;
@@ -119,7 +119,7 @@ function activityStatus(
   const work = snapshot
     ? participants.flatMap((agent) => {
         const ids = group.history
-          .filter((row) => row.authorId === agent)
+          .filter((row) => effectiveMessageAuthor(row) === agent)
           .flatMap((row) => {
             const link = causes.get(row.id) ?? row.replyParentId;
             return [row.id, ...(link ? [link] : [])];
@@ -178,7 +178,7 @@ const authorsOf = (list: readonly ChannelMessage[]) =>
   new Set(
     list
       .filter((row) => row.audience === "agents" || row.agentEnvelope)
-      .map((row) => row.authorId),
+      .map(effectiveMessageAuthor),
   );
 
 /** An agent's notice that its work failed, shown as a caption: no activity
@@ -321,10 +321,13 @@ export function activityPresentation(
   // Each request's latest public reply row per agent.
   const publicReplies = new Map<string, Map<string, string>>();
   const activityAuthors = authorsOf(rows);
-  const isAgent = (row: ChannelMessage) =>
-    activityAuthors.has(row.authorId) || agents?.has(row.authorId);
+  const isAgent = (row: ChannelMessage) => {
+    const author = effectiveMessageAuthor(row);
+    return activityAuthors.has(author) || agents?.has(author);
+  };
   const isRequest = (row: ChannelMessage) =>
     row.audience !== "agents" &&
+    !row.relayedFrom?.verified &&
     !isAgent(row) &&
     !row.membership &&
     !!agents &&
@@ -339,6 +342,7 @@ export function activityPresentation(
   );
   let request = rootId;
   for (const row of rows) {
+    const author = effectiveMessageAuthor(row);
     const isAgentRow = isAgent(row);
     if (isRequest(row)) request = row.id;
     const claimed = row.request && humanRequests.get(row.request);
@@ -354,21 +358,33 @@ export function activityPresentation(
       causes.set(row.id, claimed.id);
     // A thread root is a scope, not necessarily the latest triggering request.
     // Prefer causal evidence, then explicit reply links; otherwise follow the
-    // preceding request.
+    // preceding request. An unclaimed public verified relay from another chat
+    // does not represent the preceding local human request.
     const parentRequest =
       causes.get(row.id) ??
       (row.replyParentId
         ? (requests.get(row.replyParentId) ?? row.replyParentId)
         : undefined);
-    const rowRequest = isAgentRow ? (parentRequest ?? request) : request;
+    const unclaimedPublicRelay =
+      !!row.relayedFrom?.verified &&
+      row.audience !== "agents" &&
+      !claimed &&
+      !causes.has(row.id);
+    const rowRequest = isAgentRow
+      ? unclaimedPublicRelay
+        ? undefined
+        : (parentRequest ?? request)
+      : request;
     if (rowRequest) requests.set(row.id, rowRequest);
     if (rowRequest && !row.membership && isAgentRow) {
       const represented = representedAgents.get(rowRequest) ?? [];
-      if (!represented.includes(row.authorId)) represented.push(row.authorId);
+      if (!represented.includes(author)) represented.push(author);
       representedAgents.set(rowRequest, represented);
-      if (row.audience !== "agents") {
+      // Relayed rows render as RelayedMessageRow without ActivityAccessory, so
+      // they never take over publicReplies / stopped-notice handoff.
+      if (row.audience !== "agents" && !row.relayedFrom?.verified) {
         const replies = publicReplies.get(rowRequest) ?? new Map();
-        replies.set(row.authorId, row.id);
+        replies.set(author, row.id);
         publicReplies.set(rowRequest, replies);
       }
     }
@@ -385,7 +401,7 @@ export function activityPresentation(
       row.channelId,
       row.threadRootId,
       requests.get(row.id) ?? row.threadRootId,
-      row.authorId,
+      effectiveMessageAuthor(row),
     ]);
   const latestUpdates = new Map(
     rows
@@ -415,11 +431,11 @@ export function activityPresentation(
     const first = history[0];
     const latest = history.at(-1);
     if (!first || !latest) continue;
-    const participants = [...new Set(history.map((row) => row.authorId))];
+    const participants = [...new Set(history.map(effectiveMessageAuthor))];
     const liveParticipants = participants.filter((agent) =>
       history.some(
         (row) =>
-          row.authorId === agent &&
+          effectiveMessageAuthor(row) === agent &&
           latestUpdates.get(activityKey(row)) === row.id,
       ),
     );
@@ -447,20 +463,21 @@ export function activityPresentation(
       anchor.threadRootId !== first.threadRootId ||
       !continuesMessageGroup(anchor, first);
     if (!standalone && anchor) bubbleAnchors.add(anchor.id);
-    const lastByAgent = new Map(history.map((row) => [row.authorId, row.id]));
+    const lastByAgent = new Map(
+      history.map((row) => [effectiveMessageAuthor(row), row.id]),
+    );
     for (const row of history) {
-      const last = lastByAgent.get(row.authorId) === row.id;
+      const author = effectiveMessageAuthor(row);
+      const last = lastByAgent.get(author) === row.id;
       byRow.set(row.id, {
         requestId: group.requestId,
         active:
-          last &&
-          liveParticipants.includes(row.authorId) &&
-          working.has(row.authorId),
+          last && liveParticipants.includes(author) && working.has(author),
         ownsLive:
           last &&
-          liveParticipants.includes(row.authorId) &&
+          liveParticipants.includes(author) &&
           !retired &&
-          (working.has(row.authorId) || !group.followingMessage),
+          (working.has(author) || !group.followingMessage),
         followed: !!group.followingMessage,
         container: row.id === first.id && standalone ? "standalone" : "bubble",
         showAuthor:
@@ -483,12 +500,14 @@ export function activityPresentation(
       ),
       working: liveParticipants.some((agent) => working.has(agent)),
       workingUpdate: history
-        .filter(
-          (row) =>
+        .filter((row) => {
+          const author = effectiveMessageAuthor(row);
+          return (
             row.audience === "agents" &&
-            liveParticipants.includes(row.authorId) &&
-            working.has(row.authorId),
-        )
+            liveParticipants.includes(author) &&
+            working.has(author)
+          );
+        })
         .at(-1),
       standalone,
     });

@@ -8126,6 +8126,167 @@ it("reads a relayed line's date when Message timestamps hides its clock", () => 
     setClockPreference({ messageTimestamps: "show" });
   }
 });
+
+it("preserves verified agent identity in quiet activity for notice-free relays and supports openRequest on RelayedMessageRow", async () => {
+  const subscribe = () => () => {};
+  const profiles = new Map<string, Profile>([
+    ["nova", { name: "Nova", isAgent: true }],
+    ["owner", { name: "Avery" }],
+  ]);
+  const list = { status: "ready", channels: [] };
+  const session = {
+    viewer: "owner",
+    channels: { list: () => list, subscribeList: subscribe },
+    messages: {},
+    profiles: { snapshot: () => profiles, subscribe },
+  } as unknown as RelaySession;
+  const baseRow: ChannelMessage = {
+    ...row,
+    authorId: "owner",
+    replyCount: 0,
+    content: "Relayed for Nova\n\nDetailed report body",
+    relayedFrom: {
+      agent: "nova",
+      verified: true,
+      notice: "Relayed for Nova",
+    },
+  };
+  // Notice-free verified relay with audience="agents": stays in quiet activity
+  // attributed to Nova (never Avery) without RelayedMessageRow attribution footer.
+  const quietRelayRow: ChannelMessage = {
+    ...row,
+    authorId: "owner",
+    audience: "agents",
+    replyCount: 0,
+    content: "Quiet progress update",
+    relayedFrom: {
+      agent: "nova",
+      verified: true,
+    },
+  };
+  const view = renderDom(
+    <MessageRow
+      row={quietRelayRow}
+      profile={{ name: "Avery" }}
+      session={session}
+      viewer="owner"
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  try {
+    const quietTrigger = screen.getByRole("button", {
+      name: "Nova: Quiet progress update",
+    });
+    expect(quietTrigger).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Avery:/ })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(quietTrigger);
+    expect(quietTrigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByText(/Sent as you/)).toBeNull();
+
+    // Controlled openRequest opens RelayedMessageRow inline and still permits manual collapse.
+    const token1 = { id: 1 };
+    view.rerender(
+      <MessageRow
+        row={baseRow}
+        profile={{ name: "Avery" }}
+        session={session}
+        viewer="owner"
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        openRequest={token1}
+      />,
+    );
+    const trigger = screen.getByRole("button", {
+      name: /^Nova: Detailed report body/,
+    });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Detailed report body")).toBeVisible();
+    expect(screen.getByText(/Sent as you/)).toBeVisible();
+
+    // User can manually collapse it; remounting with the same token keeps it collapsed.
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    view.unmount();
+    const remounted = renderDom(
+      <MessageRow
+        row={baseRow}
+        profile={{ name: "Avery" }}
+        session={session}
+        viewer="owner"
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        openRequest={token1}
+      />,
+    );
+    const remountedTrigger = screen.getByRole("button", {
+      name: /^Nova: Detailed report body/,
+    });
+    expect(remountedTrigger).toHaveAttribute("aria-expanded", "false");
+
+    // A new openRequest token opens it inline again.
+    remounted.rerender(
+      <MessageRow
+        row={baseRow}
+        profile={{ name: "Avery" }}
+        session={session}
+        viewer="owner"
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        openRequest={{ id: 2 }}
+      />,
+    );
+    expect(remountedTrigger).toHaveAttribute("aria-expanded", "true");
+
+    // A quiet verified-relay thread title (audience="agents" + threadTitle)
+    // attributes the title row to the verified agent with its notice stripped.
+    remounted.rerender(
+      <MessageRow
+        row={{
+          ...row,
+          authorId: "owner",
+          audience: "agents",
+          threadTitle: true,
+          threadTitleFromEdit: true,
+          replyCount: 0,
+          content: "Relayed for Nova\n\nQuiet title update",
+          relayedFrom: {
+            agent: "nova",
+            verified: true,
+            notice: "Relayed for Nova",
+          },
+        }}
+        profile={{ name: "Avery" }}
+        session={session}
+        viewer="owner"
+        media={() => undefined}
+        onOpenLink={() => false}
+        onOpenThread={() => {}}
+        day={false}
+        retry={undefined}
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /^Thread by Nova: Quiet title update/,
+      }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /^Thread by Avery:/ }),
+    ).toBeNull();
+  } finally {
+    cleanup();
+  }
+});
 it("keeps a media disclosure focused and restores its state when the row returns", async () => {
   const props = {
     row: {

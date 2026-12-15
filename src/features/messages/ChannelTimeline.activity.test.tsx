@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { ActivityAccessory } from "../../bundled/agent-activity/ActivityAccessory";
 import { createLocalAgentActivity } from "../agents/local-activity";
@@ -20,6 +27,8 @@ import {
   scriptedTransport,
 } from "../relay/testing";
 import { ChannelTimeline } from "./ChannelTimeline";
+import { setThreadTitlePresentation } from "./thread-title-preference";
+import type { ChannelMessage, ChannelWindow } from "../relay/contracts";
 
 // The timeline's own wiring for agent work, with the real rows, accessory,
 // end cue and session: the timeline works out which agents posted after each
@@ -266,4 +275,203 @@ it("shows running work once, in the end cue, once its agent has posted after the
   ).toHaveLength(2);
   expect(cue()).toBeNull();
   expect(under(second)).toEqual(["Blossom, Received · waiting to start"]);
+});
+
+it("keeps a manually dismissed lone gutter relay closed when its first reply arrives", () => {
+  localStorage.clear();
+  const scope = "gutter-dismiss-first-reply";
+  setThreadTitlePresentation(scope, "c", "gutter");
+  const owner = createRelaySession(null);
+  const viewerId = owner.session.viewer ?? "viewer";
+  const agentId = "agent-nova";
+  const profiles = new Map([
+    [viewerId, { name: "Avery" }],
+    [agentId, { name: "Nova", isAgent: true as const }],
+  ]);
+  const session = {
+    ...owner.session,
+    viewer: viewerId,
+    profiles: {
+      ...owner.session.profiles,
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+  };
+  const relayRow = (replyCount: number): ChannelMessage => ({
+    id: "1".repeat(64),
+    channelId: "c",
+    authorId: viewerId,
+    createdAt: 1,
+    content: "Relayed for Nova\n\nLone gutter relay body",
+    mentions: [],
+    participants: [],
+    attachments: [],
+    reactions: [],
+    replyCount,
+    relayedFrom: {
+      agent: agentId,
+      verified: true,
+      notice: "Relayed for Nova",
+    },
+  });
+  const makeWindow = (replyCount: number): ChannelWindow => ({
+    channelId: "c",
+    rows: [relayRow(replyCount)],
+    status: "ready",
+    hasMore: false,
+    loadingOlder: false,
+    freshness: "verified",
+    error: undefined,
+  });
+  const inlineTarget = {
+    messageId: "1".repeat(64),
+    signal: new AbortController().signal,
+  };
+  try {
+    const view = render(
+      <ChannelTimeline
+        channelId="c"
+        scope={scope}
+        viewer={viewerId}
+        queries={session}
+        window={makeWindow(0)}
+        inlineTarget={inlineTarget}
+        transient
+        marksRead={false}
+        onOpenLink={() => false}
+      />,
+    );
+    const tray = screen.getByRole("region", { name: "1 update" });
+    const trigger = within(tray).getByRole("button", {
+      name: /^Nova: Lone gutter relay body/,
+    });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    // Manually collapse the relay body.
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    // First reply arrives: the relay leaves the gutter run and renders inline,
+    // but must stay collapsed rather than issuing a new open token.
+    view.rerender(
+      <ChannelTimeline
+        channelId="c"
+        scope={scope}
+        viewer={viewerId}
+        queries={session}
+        window={makeWindow(1)}
+        inlineTarget={inlineTarget}
+        transient
+        marksRead={false}
+        onOpenLink={() => false}
+      />,
+    );
+    expect(screen.queryByRole("region", { name: "1 update" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^Nova: Lone gutter relay body/ }),
+    ).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    cleanup();
+    owner.dispose();
+    localStorage.clear();
+  }
+});
+
+it("keeps a manually expanded gutter relay open when its first reply moves it inline", () => {
+  localStorage.clear();
+  const scope = "gutter-manual-open-persist";
+  setThreadTitlePresentation(scope, "c", "gutter");
+  const owner = createRelaySession(null);
+  const viewerId = owner.session.viewer ?? "viewer";
+  const agentId = "agent-nova";
+  const profiles = new Map([
+    [viewerId, { name: "Avery" }],
+    [agentId, { name: "Nova", isAgent: true as const }],
+  ]);
+  const session = {
+    ...owner.session,
+    profiles: {
+      ...owner.session.profiles,
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+      ensure: async () => {},
+    },
+  };
+  const relayRow = (replyCount: number): ChannelMessage => ({
+    id: "2".repeat(64),
+    channelId: "c",
+    authorId: viewerId,
+    content:
+      "Relayed for Nova\n\nDeployment status body\nAll smoke checks green",
+    createdAt: 10,
+    mentions: [],
+    participants: [],
+    attachments: [],
+    reactions: [],
+    replyCount,
+    relayedFrom: {
+      agent: agentId,
+      verified: true,
+      notice: "Relayed for Nova",
+    },
+  });
+  const makeWindow = (replyCount: number): ChannelWindow => ({
+    channelId: "c",
+    rows: [relayRow(replyCount)],
+    status: "ready",
+    hasMore: false,
+    loadingOlder: false,
+    freshness: "verified",
+    error: undefined,
+  });
+  try {
+    const view = render(
+      <ChannelTimeline
+        channelId="c"
+        scope={scope}
+        viewer={viewerId}
+        queries={session}
+        window={makeWindow(0)}
+        transient
+        marksRead={false}
+        onOpenLink={() => false}
+      />,
+    );
+    // Plain-click the gutter mark, then plain-click the relay open.
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Nova: Deployment status body/ }),
+    );
+    const tray = screen.getByRole("region", { name: "1 update" });
+    const trigger = within(tray).getByRole("button", {
+      name: /^Nova: Deployment status body/,
+    });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/All smoke checks green/)).toBeVisible();
+
+    // First reply arrives: relay moves out of the gutter tray inline and stays open.
+    view.rerender(
+      <ChannelTimeline
+        channelId="c"
+        scope={scope}
+        viewer={viewerId}
+        queries={session}
+        window={makeWindow(1)}
+        transient
+        marksRead={false}
+        onOpenLink={() => false}
+      />,
+    );
+    expect(screen.queryByRole("region", { name: "1 update" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^Nova: Deployment status body/ }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/All smoke checks green/)).toBeVisible();
+  } finally {
+    cleanup();
+    owner.dispose();
+    localStorage.clear();
+  }
 });

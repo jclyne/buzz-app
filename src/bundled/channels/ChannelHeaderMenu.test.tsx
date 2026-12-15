@@ -405,3 +405,34 @@ it.each([true, false])(
     expect(h.run).not.toHaveBeenCalled();
   },
 );
+
+it("exposes Thread titles and agent relays in ChannelHeaderMenu and reports save errors", async () => {
+  localStorage.clear();
+  const h = harness();
+  (h.props.session as { scope: string }).scope = "community:viewer";
+  h.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Channel actions" }));
+  expect(
+    await screen.findByText("Thread titles and agent relays"),
+  ).toBeVisible();
+  const compact = screen.getByRole("menuitemradio", { name: "Compact rows" });
+  const gutter = screen.getByRole("menuitemradio", { name: "Gutter marks" });
+  expect(compact).toHaveAttribute("aria-checked", "true");
+  expect(gutter).toHaveAttribute("aria-checked", "false");
+  await user.click(gutter);
+  expect(gutter).toHaveAttribute("aria-checked", "true");
+
+  // Simulate storage failure and confirm the inline alert renders.
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("quota");
+    });
+  await user.click(screen.getByRole("menuitemradio", { name: "Compact rows" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn’t save this choice on this device. Try again.",
+  );
+  setItem.mockRestore();
+  localStorage.clear();
+});

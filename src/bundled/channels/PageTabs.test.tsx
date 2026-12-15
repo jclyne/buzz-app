@@ -797,8 +797,9 @@ it.each([
 );
 
 it.each([false, true])(
-  "a workspace shows its header actions before the actions menu (menu=%s)",
-  (menu) => {
+  "a workspace shows its header actions before the actions menu, including when no custom actions are supplied (menu=%s)",
+  async (menu) => {
+    localStorage.clear();
     const f = fixture();
     cleanup();
     render(
@@ -823,7 +824,47 @@ it.each([false, true])(
         .filter(
           (name) => name === "Dashboard" || name === "Conversation actions",
         ),
-    ).toEqual(menu ? ["Dashboard", "Conversation actions"] : ["Dashboard"]);
+    ).toEqual(["Dashboard", "Conversation actions"]);
+
+    const user = userEvent.setup();
+    await user.click(
+      within(header).getByRole("button", { name: "Conversation actions" }),
+    );
+    if (menu) {
+      expect(
+        await screen.findByRole("menuitem", { name: "Archive" }),
+      ).toBeVisible();
+    } else {
+      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+    }
+    expect(
+      await screen.findByText("Thread titles and agent relays"),
+    ).toBeVisible();
+    const compact = screen.getByRole("menuitemradio", { name: "Compact rows" });
+    const gutter = screen.getByRole("menuitemradio", { name: "Gutter marks" });
+    expect(compact).toHaveAttribute("aria-checked", "true");
+    await user.click(gutter);
+    // Stored under PageTabs's scope + primaryChannel.id.
+    expect(gutter).toHaveAttribute("aria-checked", "true");
+    // Re-render a fresh workspace with the same scope to confirm persistence.
+    cleanup();
+    render(
+      <ConversationWorkspace
+        id="task"
+        session={f.session}
+        scope="origin:viewer"
+        target={{ channelId: "alpha" }}
+        label="Task"
+        host={f.host}
+      />,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Conversation actions" }),
+    );
+    expect(
+      await screen.findByRole("menuitemradio", { name: "Gutter marks" }),
+    ).toHaveAttribute("aria-checked", "true");
+    localStorage.clear();
   },
 );
 

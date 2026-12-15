@@ -5495,11 +5495,11 @@ html[data-keyboard-navigation]
    below cannot intercept events over an earlier seam mark, and restore
    hit-testing on the mark and its expanded tray unless Virtua suppresses list
    pointers while scrolling. */
-.feed ol > li:has([data-gutter-run]) {
+:is(.feed, .threadHistory) ol > li:has([data-gutter-run]) {
   z-index: 2;
   pointer-events: none;
 }
-.feed
+:is(.feed, .threadHistory)
   ol:not([style*="pointer-events: none"])
   [data-gutter-run]
   > :is([data-gutter-side], [data-gutter-tray]) {

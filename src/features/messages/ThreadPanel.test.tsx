@@ -15,6 +15,7 @@ import { StrictMode, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
+import { setThreadTitlePresentation } from "./thread-title-preference";
 import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import { selectNewestMessage } from "./message-selection";
@@ -4586,4 +4587,168 @@ it("remounts the status indicator when recovery ends in a terminal error and kee
   expect(alertEl).toHaveTextContent("Relay request failed (404)");
   expect(screen.getByRole("button", { name: "Retry thread" })).toHaveFocus();
   h.unmount();
+});
+
+it("folds first-level verified relays into gutter marks in thread gutter mode while keeping reply-bearing and nested relays visible", () => {
+  localStorage.clear();
+  setThreadTitlePresentation("scope", "channel", "gutter");
+  const h = messagesHarness();
+  try {
+    const topRelay1 = {
+      ...threadReply("1", row.id),
+      authorId: viewer,
+      threadRootId: row.id,
+      replyCount: 0,
+      createdAt: 2,
+      content: "Relayed for Nova\n\nFirst relayed reply",
+      relayedFrom: {
+        agent: "nova",
+        verified: true,
+        notice: "Relayed for Nova",
+      },
+    };
+    const topRelay2 = {
+      ...threadReply("2", row.id),
+      authorId: viewer,
+      threadRootId: row.id,
+      replyCount: 0,
+      createdAt: 3,
+      content: "Relayed for Nova\n\nSecond relayed reply",
+      relayedFrom: {
+        agent: "nova",
+        verified: true,
+        notice: "Relayed for Nova",
+      },
+    };
+    // Reply-bearing top-level relay stays visible inline so its nested branch stays usable.
+    const branchParent = {
+      ...threadReply("3", row.id),
+      authorId: viewer,
+      threadRootId: row.id,
+      replyCount: 1,
+      createdAt: 4,
+      content: "Relayed parent with child",
+      relayedFrom: { agent: "nova", verified: true },
+    };
+    const nestedRelay = {
+      ...threadReply("4", branchParent.id),
+      authorId: viewer,
+      threadRootId: row.id,
+      replyCount: 0,
+      createdAt: 5,
+      content: "Nested branch relay",
+      relayedFrom: { agent: "nova", verified: true },
+    };
+    h.snapshot.replies = [topRelay1, topRelay2, branchParent, nestedRelay];
+    h.render();
+
+    // First-level replyless relays fold into ONE gutter mark while reply-bearing and nested relays stay visible inline.
+    const mark = screen.getByRole("button", { name: "2 updates" });
+    expect(mark).toBeVisible();
+    expect(screen.queryByText(/First relayed reply/)).toBeNull();
+    expect(screen.queryByText(/Second relayed reply/)).toBeNull();
+    // Reply-bearing top-level relay remains visible inline.
+    expect(screen.getByText("Relayed parent with child")).toBeVisible();
+    // Expanding the branch shows the nested relay inline (never a nested gutter mark).
+    fireEvent.click(screen.getByRole("button", { name: "View 1 reply" }));
+    expect(screen.getByText("Nested branch relay")).toBeVisible();
+    expect(screen.getAllByRole("button", { name: /updates?$/ })).toHaveLength(
+      1,
+    );
+
+    // Expanding the gutter mark reveals the two relays inside the tray;
+    // pressing Escape inside the tray collapses it without closing the thread.
+    fireEvent.click(mark);
+    expect(mark).toHaveAttribute("aria-expanded", "true");
+    const tray = screen.getByRole("region", { name: "2 updates" });
+    const replyButton = within(tray).getByRole("button", {
+      name: /Reply to .*First relayed reply/,
+    });
+    expect(replyButton).toBeVisible();
+    expect(
+      within(tray).getByRole("button", {
+        name: /Reply to .*Second relayed reply/,
+      }),
+    ).toBeVisible();
+    replyButton.focus();
+    fireEvent.keyDown(replyButton, { key: "Escape" });
+    expect(mark).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Relayed parent with child")).toBeVisible();
+  } finally {
+    h.unmount();
+    localStorage.clear();
+  }
+});
+
+it("handles deep-link reveal, Back/Forward restoration, late verification, and selection filtering for thread gutter marks", () => {
+  localStorage.clear();
+  setThreadTitlePresentation("scope", "channel", "gutter");
+  const { places, visit, linked } = visitPlaces();
+  const makeReplies = (verified: boolean) =>
+    ["e", "f"].map((id, index) => ({
+      ...threadReply(id, row.id),
+      authorId: viewer,
+      threadRootId: row.id,
+      replyCount: 0,
+      createdAt: 2 + index,
+      content: `Relayed ${id}`,
+      relayedFrom: { agent: "nova", verified },
+    }));
+  try {
+    const initialReplies = makeReplies(true);
+    const [firstReply, targetReply] = initialReplies;
+    if (!firstReply || !targetReply)
+      throw new Error("Missing thread relay fixture");
+    // 1. Deep-link reveal expands the gutter mark containing the target reply.
+    const h1 = messagesHarness(
+      linked("thread-deep", undefined, targetReply.id),
+    );
+    h1.props.messageId = targetReply.id;
+    h1.snapshot.replies = initialReplies;
+    h1.snapshot.target = targetReply;
+    h1.snapshot.targetStatus = "ready";
+    h1.render();
+    expect(screen.getByRole("button", { name: "2 updates" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(
+      within(screen.getByRole("region", { name: "2 updates" })).getByText(
+        "Relayed f",
+      ),
+    ).toBeVisible();
+    h1.unmount();
+
+    // 2. Back/Forward restores a reply and keeps it shown when late verification folds it into a gutter mark.
+    places.set("thread-gutter:thread", {
+      anchor: { id: targetReply.id, top: -100, ancestors: [] },
+    });
+    const h2 = messagesHarness(visit("thread-gutter", true));
+    h2.snapshot.replies = makeReplies(false);
+    h2.render();
+    expect(screen.getByText("Relayed f")).toBeVisible();
+    h2.snapshot.replies = makeReplies(true);
+    h2.render();
+    const mark = screen.getByRole("button", { name: "2 updates" });
+    expect(mark).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Relayed f")).toBeVisible();
+
+    // Collapsing excludes folded gutter replies from keyboard message selection;
+    // expanding includes them again.
+    fireEvent.click(mark);
+    expect(mark).toHaveAttribute("aria-expanded", "false");
+    act(() => {
+      expect(selectNewestMessage(h2.element)).toBe(true);
+    });
+    expect(document.activeElement).toHaveTextContent(row.content);
+    fireEvent.click(mark);
+    expect(mark).toHaveAttribute("aria-expanded", "true");
+    act(() => {
+      expect(selectNewestMessage(h2.element)).toBe(true);
+    });
+    expect(document.activeElement).toHaveTextContent("Relayed f");
+    h2.unmount();
+  } finally {
+    localStorage.clear();
+  }
 });

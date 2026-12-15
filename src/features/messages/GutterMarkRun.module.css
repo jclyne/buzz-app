@@ -14,6 +14,9 @@
     2
   );
 }
+.run[data-layout="thread"] {
+  --gutter-text-start: calc(var(--size-message-avatar) + var(--space-2));
+}
 .mark {
   position: absolute;
   top: calc(var(--gutter-before, 0px) + var(--gutter-slide, 0px));
@@ -159,7 +162,24 @@
 }
 .tray {
   margin-inline: calc(var(--size-message-avatar) + var(--space-3));
+  min-width: 0;
   padding-block: var(--space-3);
+}
+.tray > * {
+  min-width: 0;
+}
+.run[data-layout="thread"] > .tray {
+  margin-inline: calc(var(--size-message-avatar) + var(--space-2));
+}
+@container messages (max-width: 20rem) {
+  .run:has(> [data-gutter-side="left"]):not(:has(> [data-gutter-side="right"]))
+    > .tray {
+    margin-inline-end: var(--space-2);
+  }
+  .run:has(> [data-gutter-side="right"]):not(:has(> [data-gutter-side="left"]))
+    > .tray {
+    margin-inline-start: var(--space-2);
+  }
 }
 .preview {
   width: min(22rem, var(--available-width, 100vw));
@@ -189,7 +209,25 @@
   height: var(--space-4);
   color: var(--text-subtle);
 }
+.previewName {
+  flex: none;
+  max-width: 7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--type-weight-semibold);
+  color: var(--text-standard);
+}
+.previewSource {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-subtle);
+}
 .previewTitle {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -200,7 +238,8 @@
   color: var(--text-subtle);
 }
 
-:where(html[data-message-density="compact"]) .run {
+:where(html[data-message-density="compact"])
+  :is(.run, .run[data-layout="thread"]) {
   --gutter-text-start: calc(var(--size-message-avatar) + var(--space-5));
 }
 
