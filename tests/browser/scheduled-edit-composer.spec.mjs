@@ -246,7 +246,10 @@ test.describe("a scheduled message with a chip", () => {
     ["keeps the chip", true],
     ["deletes the chip", false],
   ])
-    test(`signs its chip only while an edit ${edit}`, async ({ page, app }) => {
+    test(`signs its chip, without its context, only while an edit ${edit}`, async ({
+      page,
+      app,
+    }) => {
       await page.goto(app.origin);
       await openPage(page, "Messages");
       await page
@@ -281,8 +284,11 @@ test.describe("a scheduled message with a chip", () => {
       expect(inner.content).toBe(
         kept ? "Ship \\*\\*Launch\\*\\* plan tomorrow" : "Ship it tomorrow",
       );
-      expect(JSON.stringify(inner.tags).includes("Hidden launch context")).toBe(
+      // A kept chip stays, but a scheduled message never carries its hidden
+      // context.
+      expect(JSON.stringify(inner.tags).includes("fixture.chips/plans")).toBe(
         kept,
       );
+      expect(JSON.stringify(inner.tags)).not.toContain("Hidden launch context");
     });
 });

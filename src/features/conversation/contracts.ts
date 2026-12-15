@@ -447,7 +447,8 @@ export type ComposerAccessoryProps = Readonly<{
 /** A chip a plugin puts in the composer draft. `label` shows in the chip and
  * stands in the message text; `context` (up to 4 KB of UTF-8, and the whole
  * chip, JSON-escaped, within 8 KB) rides with the message, unshown, in its
- * signed chip tag, which channel readers can see. */
+ * signed chip tag, which channel readers can see. A scheduled message carries
+ * the chip's label but not its context. */
 export type ComposerChip = Readonly<{
   id: string;
   label: string;

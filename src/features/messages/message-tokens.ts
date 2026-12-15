@@ -92,6 +92,39 @@ export function savedTokens(tokens: readonly unknown[]) {
   return known;
 }
 
+/** A scheduled message's tags with its plugin chips' hidden context left
+ * out. Older builds keep a scheduled message's chip tag when they replace its
+ * text, so context there could outlive the chip; labels and ids stay. */
+export function withoutChipContext(
+  tags: readonly (readonly string[])[],
+): string[][] {
+  return tags.flatMap((tag) => {
+    if (tag[0] !== MESSAGE_TOKENS_TAG) return [[...tag]];
+    let tokens: unknown;
+    try {
+      tokens = JSON.parse(tag[1] ?? "");
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(tokens)) return [];
+    return [
+      [
+        MESSAGE_TOKENS_TAG,
+        JSON.stringify(
+          tokens.map((token) => {
+            if (!token || typeof token !== "object") return token;
+            const { context: _hidden, ...rest } = token as Record<
+              string,
+              unknown
+            >;
+            return rest;
+          }),
+        ),
+      ],
+    ];
+  });
+}
+
 let signing: readonly ComposerToken[] = [];
 /** Host composers and `ctx.conversation.publish` only: the first message
  * `send` or `reply` that `publish` makes synchronously carries these chips. A

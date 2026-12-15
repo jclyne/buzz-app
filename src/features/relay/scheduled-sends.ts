@@ -9,6 +9,7 @@ import { PublishRejected } from "./outbox";
 import {
   MESSAGE_TOKENS_TAG,
   MESSAGE_TOKENS_TEXT_TAG,
+  withoutChipContext,
 } from "../messages/message-tokens";
 import { retryRead } from "./read-retry";
 import { viewRevision, writeView } from "../../shared/view-state";
@@ -1463,7 +1464,11 @@ export function createScheduledSends(options: {
           `You can have up to ${currentLimits.maxPending} scheduled messages.`,
         );
       const id = randomD();
-      const message = await sign({ ...template, created_at: at });
+      const message = await sign({
+        ...template,
+        tags: withoutChipContext(template.tags),
+        created_at: at,
+      });
       await write(id, { d: id, generation: 1, createdAt: now(), message });
       return id;
     },
@@ -1520,7 +1525,7 @@ export function createScheduledSends(options: {
               ...current.message.tags.filter(
                 (value) => !followsText(value) && !removed(value),
               ),
-              ...template.tags.filter(
+              ...withoutChipContext(template.tags).filter(
                 (value) => followsText(value) || added(value),
               ),
             ],

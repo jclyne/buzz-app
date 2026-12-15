@@ -958,7 +958,7 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     ]);
   });
 
-  it("takes a scheduled message's chips from its edit, so a removed chip's context never sends", async () => {
+  it("schedules plugin chips without their hidden context, and takes an edit's chips from the edit", async () => {
     const h = makeHarness();
     const id = "f".repeat(32);
     const chip = (id: string, context: string) => ({
@@ -981,13 +981,42 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     h.storedInstructions.set(id, makeInstruction(authorSk, id, 1, inner));
     await h.client.refresh();
 
+    // An older build keeps a scheduled message's chip tag when it replaces
+    // the text, so a scheduled message never carries hidden context.
+    const { context: _hidden, ...labelOnly } = chip("B", "secret B");
+    const folder = { kind: "folder", id: "/notes", label: "notes" };
+    const created = await h.client.schedule(
+      {
+        kind: 9,
+        content: "Ship B",
+        tags: [
+          ["h", "c1"],
+          ["buzz-tokens-v1", JSON.stringify([chip("B", "secret B"), folder])],
+        ],
+      },
+      nowSec() + 3600,
+    );
+    const scheduled = h.published.at(-1);
+    if (!scheduled) throw new Error("Expected scheduled instruction");
+    expect(
+      openScheduledInstruction(scheduled, authorPk)?.message?.tags,
+    ).toEqual([
+      ["h", "c1"],
+      ["buzz-tokens-v1", JSON.stringify([labelOnly, folder])],
+    ]);
+    expect(created).toBeTruthy();
+
     // Replaced by chip B: only B is signed, bound to the new text.
-    const replaced = ["buzz-tokens-v1", JSON.stringify([chip("B", "B")])];
+    const replaced = ["buzz-tokens-v1", JSON.stringify([labelOnly])];
     const bound = ["buzz-tokens-text", "b".repeat(64)];
     await h.client.edit(id, {
       kind: 9,
       content: "Ship B",
-      tags: [["h", "c1"], replaced, bound],
+      tags: [
+        ["h", "c1"],
+        ["buzz-tokens-v1", JSON.stringify([chip("B", "secret B")])],
+        bound,
+      ],
     });
     const edited = h.published.at(-1);
     if (!edited) throw new Error("Expected edited instruction");
