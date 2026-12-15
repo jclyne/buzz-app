@@ -2840,6 +2840,39 @@ it("keeps the chips of a queued message an older build saved", () => {
   expect(followUpStorage(scope).load()[0]?.tokens).toEqual([plan]);
 });
 
+it("keeps a held row's chips bound to its text", () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    context: "Hidden notes",
+  };
+  const id = fixture().enqueue({
+    ...structuredClone(message),
+    text: "Ship the Launch plan",
+    tokens: [plan],
+  });
+  const storage = followUpStorage(scope);
+  const key = `follow-up:${id}`;
+  const digest = readView<Record<string, unknown>>(scope, key, {}).tokensText;
+  expect(digest).toEqual(expect.any(String));
+  // Holding and sending a row keep the fingerprint of the text it was saved with.
+  storage.hold(id);
+  storage.sending(id, true);
+  storage.sending(id, false);
+  expect(readView<Record<string, unknown>>(scope, key, {})).toMatchObject({
+    held: true,
+    tokensText: digest,
+  });
+  expect(storage.load()[0]).toMatchObject({ held: true, tokens: [plan] });
+  // An older build edits the held row's text: the chips no longer match it.
+  const saved = readView<Record<string, unknown>>(scope, key, {});
+  writeView(scope, key, { ...saved, text: "nothing left" });
+  expect(storage.load()[0]).toMatchObject({ held: true, text: "nothing left" });
+  expect(storage.load()[0]).not.toHaveProperty("tokens");
+});
+
 it("keeps the original text after cancelling and rejects a stale edit", async () => {
   const first = fixture();
   const id = first.enqueue(structuredClone(message));
