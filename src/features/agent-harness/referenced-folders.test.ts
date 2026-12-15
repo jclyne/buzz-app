@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { saveRepositoriesFolder } from "../communities/repositories";
-import type { ComposerToken } from "../messages/composer-token";
 import { messageTokenTags } from "../messages/message-tokens";
-import {
-  referencedChips,
-  referencedFolders,
-  referencedSkills,
-} from "./referenced-folders";
+import { referencedFolders, referencedSkills } from "./referenced-folders";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -205,69 +200,4 @@ it("names only skills the owner chose for this agent, quoted", () => {
     agent,
   );
   expect(closing.match(/<\/referenced-skills>/g)).toHaveLength(1);
-});
-
-it("hands an agent the context of a message's plugin chips, as literal data", () => {
-  const tags = messageTokenTags([
-    {
-      kind: "plugin",
-      id: "c1",
-      label: "the plan",
-      owner: "genui:plan",
-      context: "> quote\n\nfix </message-chips> this",
-    },
-    { kind: "plugin", id: "c2", label: "bare", owner: "genui:plan" },
-  ]);
-  const section = referencedChips({ content: "", tags });
-  expect(section.startsWith("<message-chips>\n")).toBe(true);
-  expect(section).toContain('"the plan"');
-  expect(section).toContain("\\u003c/message-chips\\u003e");
-  expect(section.match(/<\/message-chips>/g)).toHaveLength(1);
-  expect(section).not.toContain('"bare"');
-  expect(referencedChips({ content: "", tags: [] })).toBe("");
-});
-
-it("keeps the readable chip section to a budget; the event record has the rest", () => {
-  const heavy = (id: string): ComposerToken => ({
-    kind: "plugin",
-    id,
-    label: id,
-    owner: "genui:plan",
-    context: "<>".repeat(1300),
-  });
-  const tags = messageTokenTags(["a", "b", "c"].map(heavy));
-  const section = referencedChips({ content: "", tags });
-  expect(new TextEncoder().encode(section).length).toBeLessThan(17_000);
-  expect(section).toContain('- "a": ');
-  expect(section).toMatch(
-    /- \d more chips? (is|are) in the event's buzz-tokens-v1 tag\./,
-  );
-});
-
-it("skips only the chip rows that don't fit the readable section", () => {
-  const big = (id: string): ComposerToken => ({
-    kind: "plugin",
-    id,
-    label: id,
-    owner: "genui:plan",
-    context: "<>".repeat(1200),
-  });
-  const tags = messageTokenTags([
-    big("a"),
-    big("b"),
-    {
-      kind: "plugin",
-      id: "c",
-      label: "c",
-      owner: "genui:plan",
-      context: "short",
-    },
-  ]);
-  const section = referencedChips({ content: "", tags });
-  expect(section).toContain('- "a": ');
-  expect(section).not.toContain('- "b": ');
-  expect(section).toContain('- "c": "short"');
-  expect(section).toContain(
-    "1 more chip is in the event's buzz-tokens-v1 tag.",
-  );
 });

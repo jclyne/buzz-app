@@ -115,7 +115,6 @@ import {
 import {
   referencedFolders,
   referencedSkills,
-  referencedChips,
 } from "../../features/agent-harness/referenced-folders";
 import { SessionControls } from "../../features/agent-harness/session-control";
 import type {
@@ -2394,7 +2393,6 @@ export class ClaudeRuntime {
       project?.section,
       folders.section,
       referencedSkills(event, owner, agent.pubkey),
-      referencedChips(event),
     ]
       .filter(Boolean)
       .join("\n\n");
