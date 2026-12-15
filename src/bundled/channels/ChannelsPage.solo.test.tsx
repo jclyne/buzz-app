@@ -1976,6 +1976,11 @@ it.each(["the header's Share access", "Chat actions → Share access"])(
     };
     const actions = async (dialog: ReturnType<typeof within>, name: string) => {
       await user.click(
+        dialog.getByRole("tab", {
+          name: name === "Scout" ? /^Agents\b/ : /^People\b/,
+        }),
+      );
+      await user.click(
         await dialog.findByRole("button", { name: `Actions for ${name}` }),
       );
       return within(await screen.findByRole("menu"));
