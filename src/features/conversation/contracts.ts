@@ -661,7 +661,8 @@ export type ComposerDefault = Readonly<{
  * reason, a promise or a throw, passes to the next gate, and the host
  * publishes the message now when no gate decides. A message with a pasted
  * forward is never offered to gates: it publishes at once, and can't be
- * refused. */
+ * refused. Neither is a scheduled message or a scheduled edit: it doesn't go
+ * out now, and a held message couldn't keep its send time. */
 export type SendGate = Readonly<{
   id: string;
   hold(

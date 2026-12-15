@@ -4545,9 +4545,12 @@ function Composer({
             knownAgentPubkeys(profiles, session.agentChoices.snapshot()),
           )
         ) {
+          // Gates decide what goes out now. A held message can't keep its
+          // send time, so a scheduled send or edit is never offered to them.
           const gate =
             host &&
             !captured.forward &&
+            at === undefined &&
             heldBySendGate(
               extensions?.sendGates,
               {

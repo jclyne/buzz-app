@@ -22644,6 +22644,67 @@ it("lets a send gate keep or refuse a message the composer would publish, and pu
     ],
   ]);
 });
+it("never offers a scheduled edit to a send gate, which couldn't keep its send time", async () => {
+  const hold = vi.fn(() => true);
+  const gates = [
+    { id: "gate", key: "test/gate", pluginId: "test", revision: "1", hold },
+  ];
+  const edit = vi.fn(async () => {});
+  const schedules = { schedules: [] };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      sendGates: { snapshot: () => gates, subscribe: () => () => {} },
+    },
+    session: {
+      ...h.session,
+      messages: {
+        ...h.session.messages,
+        sendTemplate: (channelId: string, content: string) => ({
+          kind: 9,
+          content,
+          tags: [["h", channelId]],
+        }),
+      },
+      scheduledSends: {
+        edit,
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true },
+      },
+    } as unknown as RelaySession,
+  });
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"]],
+        content: "Ship it",
+      },
+    }),
+  );
+  h.fill("Ship it later");
+  h.submit();
+  await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+  expect(hold).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
 
 function mountAccessory(component: ComponentType<ComposerAccessoryProps>) {
   const empty: [] = [];
