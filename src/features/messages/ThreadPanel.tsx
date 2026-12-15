@@ -1817,6 +1817,53 @@ function ThreadMessages({
   const [mediaSeek, setMediaSeek] = useState<MediaSeek>();
   useLayoutEffect(() => mediaSeek?.observeHides(), [mediaSeek]);
   const rootId = snapshot.root?.id;
+  const policies = useSyncExternalStore(
+    extensions?.threadBroadcastPolicies?.subscribe ?? noSubscribe,
+    extensions?.threadBroadcastPolicies?.snapshot ?? noContributions,
+    noContributions,
+  );
+  const eligibleRoot = canBroadcast && !subthreadId ? rootId : undefined;
+  const hideWhenAlone = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => {
+        if (!eligibleRoot) return noSubscribe();
+        const cleanup = policies.map((policy) => {
+          try {
+            return policy.subscribe(listener);
+          } catch (error) {
+            console.warn("Thread broadcast subscription failed", error);
+            return undefined;
+          }
+        });
+        return () => {
+          for (const off of cleanup) off?.();
+        };
+      },
+      [eligibleRoot, policies],
+    ),
+    () =>
+      !!eligibleRoot &&
+      policies.some((policy) => {
+        try {
+          return (
+            policy.hideWhenAlone({ channelId, threadRootId: eligibleRoot }) ===
+            true
+          );
+        } catch (error) {
+          console.warn("Thread broadcast policy failed", error);
+          return false;
+        }
+      }),
+    () => false,
+  );
+  const hideBroadcast =
+    hideWhenAlone &&
+    !rows.some(
+      (row) =>
+        row.authorId !== session.viewer &&
+        !row.relayedFrom &&
+        !agentPubkeys.has(row.authorId),
+    );
   const rootPresentation = useMemo(
     () =>
       activityPresentation(
@@ -3617,6 +3664,7 @@ function ThreadMessages({
             threadRootId={composerRoot.id}
             allowChannelBroadcast={
               canBroadcast &&
+              !hideBroadcast &&
               !subthreadId &&
               !composerRoot.threadRootId &&
               !composerRoot.audience

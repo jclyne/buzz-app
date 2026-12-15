@@ -91,6 +91,7 @@ vi.mock("./MessageRow", () => ({
 }));
 vi.mock("./MessageComposer", () => ({
   MessageComposer: ({
+    allowChannelBroadcast,
     threadRootId,
     channelId,
     scope,
@@ -104,6 +105,7 @@ vi.mock("./MessageComposer", () => ({
   }: MessageComposerProps) => (
     <section
       aria-label="Composer"
+      data-broadcast={allowChannelBroadcast}
       data-root={threadRootId}
       data-seed={threadSeed?.mentions.join(",")}
       data-seed-id={threadSeed?.id}
@@ -377,6 +379,72 @@ it("switches between recent replies and history without replacing the reply comp
   });
   expect(document.activeElement).toHaveTextContent("reply 8");
   expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
+});
+it("restores the broadcast choice for another human root or reply and live policy changes", () => {
+  const h = messagesHarness();
+  const agent = "e".repeat(64);
+  h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+  Object.assign(h.session, {
+    channels: {
+      list: () => ({ channels: [{ id: "channel", channelType: "stream" }] }),
+    },
+  });
+  let enabled = true;
+  const changes = new EventTarget();
+  const policies = [
+    {
+      id: "quiet",
+      key: "example/quiet",
+      pluginId: "example",
+      revision: "1",
+      hideWhenAlone: ({
+        channelId,
+        threadRootId,
+      }: {
+        channelId: string;
+        threadRootId: string;
+      }) => enabled && channelId === row.channelId && threadRootId === row.id,
+      subscribe(listener: () => void) {
+        changes.addEventListener("change", listener);
+        return () => changes.removeEventListener("change", listener);
+      },
+    },
+  ];
+  Object.assign(h.props, {
+    extensions: {
+      threadBroadcastPolicies: {
+        snapshot: () => policies,
+        subscribe: () => () => {},
+      },
+    },
+  });
+  h.render();
+  const composer = screen.getByRole("region", { name: "Composer" });
+  expect(composer).toHaveAttribute("data-broadcast", "true");
+  h.snapshot.root = { ...row, authorId: viewer };
+  h.snapshot.replies = [
+    { ...threadReply("d", row.id), authorId: agent },
+    {
+      ...threadReply("f", row.id),
+      authorId: row.authorId,
+      relayedFrom: { agent, verified: true },
+    },
+  ];
+  h.render();
+  expect(composer).toHaveAttribute("data-broadcast", "false");
+  for (const value of [false, true]) {
+    enabled = value;
+    act(() => {
+      changes.dispatchEvent(new Event("change"));
+    });
+    expect(composer).toHaveAttribute("data-broadcast", String(!enabled));
+  }
+  h.snapshot.replies = [
+    ...h.snapshot.replies,
+    { ...threadReply("1", row.id), authorId: row.authorId },
+  ];
+  h.render();
+  expect(composer).toHaveAttribute("data-broadcast", "true");
 });
 it("allocates only after commit and disposes distinct owned views under StrictMode", () => {
   const h = messagesHarness();

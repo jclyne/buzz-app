@@ -51,6 +51,7 @@ import type {
   MessageRenderer,
   IdentityMark,
   DetailsPolicy,
+  ThreadBroadcastPolicy,
   ComposerDefault,
   MessageAction,
   ContributionReader,
@@ -157,6 +158,8 @@ export type Conversation = {
   detailsPolicies: ContributionReader<DetailsPolicy>;
   /** Opens details messages in full where they first show; see `DetailsPolicy`. */
   registerDetailsPolicy(policy: DetailsPolicy): void;
+  threadBroadcastPolicies: ContributionReader<ThreadBroadcastPolicy>;
+  registerThreadBroadcastPolicy?(value: ThreadBroadcastPolicy): void;
   composerDefaults: ContributionReader<ComposerDefault>;
   /** Names who a top-level composer starts addressed to; see `ComposerDefault`. */
   registerComposerDefault(value: ComposerDefault): void;
@@ -318,6 +321,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly sendGateEntries;
   readonly detailsPolicies;
   private readonly detailsPolicyEntries;
+  readonly threadBroadcastPolicies;
+  private readonly threadBroadcastPolicyEntries;
   readonly composerDefaults;
   private readonly composerDefaultEntries;
   private readonly tabEntries;
@@ -433,6 +438,13 @@ export class ConversationService extends Service implements Conversation {
     this.detailsPolicies = {
       snapshot: detailsPolicies.snapshot,
       subscribe: detailsPolicies.subscribe,
+    };
+    const threadBroadcastPolicies =
+      createContributions<ThreadBroadcastPolicy>(ctx);
+    this.threadBroadcastPolicyEntries = threadBroadcastPolicies;
+    this.threadBroadcastPolicies = {
+      snapshot: threadBroadcastPolicies.snapshot,
+      subscribe: threadBroadcastPolicies.subscribe,
     };
     const composerDefaults = createContributions<ComposerDefault>(ctx);
     this.composerDefaultEntries = composerDefaults;
@@ -593,6 +605,18 @@ export class ConversationService extends Service implements Conversation {
     )
       throw new Error("A details policy needs an id, title and opensByDefault");
     this.detailsPolicyEntries.register(this.ctx, value);
+  }
+  registerThreadBroadcastPolicy(value: ThreadBroadcastPolicy) {
+    if (
+      !value ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.hideWhenAlone !== "function" ||
+      typeof value.subscribe !== "function"
+    )
+      throw new Error(
+        "A thread broadcast policy needs an id, hideWhenAlone and subscribe functions",
+      );
+    this.threadBroadcastPolicyEntries.register(this.ctx, value);
   }
   registerComposerDefault(value: ComposerDefault) {
     if (

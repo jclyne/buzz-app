@@ -566,6 +566,15 @@ export type GutterMark = Readonly<{
   open?(message: ChannelMessage): boolean;
 }>;
 
+/** Hide the channel broadcast choice until another human posts in this thread. */
+export type ThreadBroadcastPolicy = Readonly<{
+  id: string;
+  hideWhenAlone(
+    context: Readonly<{ channelId: string; threadRootId: string }>,
+  ): boolean;
+  subscribe(listener: () => void): () => void;
+}>;
+
 export type ConversationExtensions = Readonly<{
   gutterMarks?: ContributionReader<GutterMark>;
   attachments?: ContributionReader<AttachmentRenderer>;
@@ -585,6 +594,7 @@ export type ConversationExtensions = Readonly<{
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
+  threadBroadcastPolicies?: ContributionReader<ThreadBroadcastPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
 }>;
 /** Who a conversation's top-level composer starts addressed to, such as the
