@@ -22682,14 +22682,14 @@ it.each(["no history that way", "a rebound Back"])(
   },
 );
 
-async function quietComposer() {
+async function quietDraft(members = [first.pubkey, second.pubkey]) {
   const agents = sessionAgents("thread");
   Object.assign(agents, { portable: async () => ({ agents: [] }) });
   const h = await mountUploadComposer({
     agents,
     threadRootId: "b".repeat(64),
     allowChannelBroadcast: true,
-    members: [first.pubkey, second.pubkey],
+    members,
     defaultMention: first,
   });
   const agent = agents.find(first.pubkey);
@@ -22698,6 +22698,27 @@ async function quietComposer() {
   Object.assign(agent, { owner: h.owner.session.viewer });
   Object.assign(type, { invocationRouting: true });
   await userEvent.type(h.input(), "Check coverage");
+  return h;
+}
+
+it("keeps a prefilled outside agent reference out of quiet delivery", async () => {
+  const h = await quietDraft([second.pubkey]);
+  expect(
+    screen.queryByRole("checkbox", { name: "Ask in a quiet subthread" }),
+  ).toBeNull();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const tags = h.publish.mock.calls[0]?.[0].tags;
+  expect(tags).not.toContainEqual(["p", first.pubkey]);
+  expect(tags).not.toContainEqual([
+    "buzz:subthread-audience",
+    "agents",
+    "participants",
+  ]);
+});
+
+async function quietComposer() {
+  const h = await quietDraft();
   const control = await screen.findByRole("checkbox", {
     name: "Ask in a quiet subthread",
   });

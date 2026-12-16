@@ -2306,6 +2306,7 @@ function Composer({
     host &&
     !submission &&
     targetAgent &&
+    !outside.muted.includes(targetAgent) &&
     supportsQuiet(targetAgent)
       ? targetAgent
       : undefined;
@@ -4245,6 +4246,16 @@ function Composer({
         !sameAttachmentSelection(sendingFiles(), capturedAttachments)
       )
         return;
+      if (
+        quiet &&
+        (recipients.length !== 1 ||
+          recipients[0] !== canAskQuietly ||
+          !canAskQuietly ||
+          !supportsQuiet(canAskQuietly))
+      ) {
+        setError("Check the agent for this quiet subthread and try again.");
+        return;
+      }
       const preparedRevision = viewRevision(scope, draftKey);
       if (preparedRevision !== savedRevision) {
         diagnose("send-prepare-conflict", savedRevision, preparedRevision);
