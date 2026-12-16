@@ -2326,95 +2326,71 @@ export function createUnread({
         : {}),
     });
   }
-  /** Cached across capped channels per `(reads.version(), indexGeneration, byId.size)`
-   * so checking `cutOff` across 3,000 channels never rescans `localUnreadKeys`. */
-  let missingMarkCache:
-    | { version: number; generation: number; size: number; missing: boolean }
-    | undefined;
-  function hasMissingMsgMark() {
-    const version = reads.version();
-    const size = byId.size;
-    if (
-      missingMarkCache &&
-      missingMarkCache.version === version &&
-      missingMarkCache.generation === indexGeneration &&
-      missingMarkCache.size === size
-    )
-      return missingMarkCache.missing;
-    const missing = reads
-      .localUnreadKeys()
-      .some(
-        (key) =>
-          key.startsWith("msg:") &&
-          !byId.has(key.slice(4)) &&
-          !!reads.localUnread(key),
-      );
-    missingMarkCache = {
-      version,
-      generation: indexGeneration,
-      size,
-      missing,
-    };
-    return missing;
+  /** `compute()`, recomputed only when `key()` changes, so checks across
+   * thousands of channels stay O(1) per channel. */
+  function memoized<T>(key: () => string, compute: () => T) {
+    let last: { key: string; value: T } | undefined;
+    return Object.assign(
+      () => {
+        const next = key();
+        if (last?.key !== next) last = { key: next, value: compute() };
+        return last.value;
+      },
+      {
+        reset: () => {
+          last = undefined;
+        },
+      },
+    );
   }
-  /** Cached set of channels for which NIP-RS stores at least one per-message
-   * receipt (`msg:<id>` or `seen:msg:<id>`), keyed on reads version and index
-   * sizes so carryover checks across 3,000 channels stay O(1) per channel. */
-  let receiptChannelsCache:
-    | {
-        version: number;
-        generation: number;
-        byIdSize: number;
-        previewSize: number;
-        lookupSize: number;
-        receiptHomeSize: number;
-        channels: Set<string>;
+  /** The NIP-RS per-message receipt id a frontier key names
+   * (`msg:<id>` or `seen:msg:<id>`), if any. */
+  const receiptIdOf = (key: string) =>
+    key.startsWith("msg:")
+      ? key.slice(4)
+      : key.startsWith("seen:msg:")
+        ? key.slice(9)
+        : undefined;
+  /** Whether a local `msg:` unread mark names a message outside the index. */
+  const hasMissingMsgMark = memoized(
+    () => `${reads.version()}:${indexGeneration}:${byId.size}`,
+    () =>
+      reads
+        .localUnreadKeys()
+        .some(
+          (key) =>
+            key.startsWith("msg:") &&
+            !byId.has(key.slice(4)) &&
+            !!reads.localUnread(key),
+        ),
+  );
+  /** Channels for which NIP-RS stores at least one per-message receipt. */
+  const receiptChannels = memoized(
+    () =>
+      [
+        reads.version(),
+        indexGeneration,
+        byId.size,
+        previewEvents.size,
+        lookupEvents.size,
+        receiptHomes.size,
+      ].join(":"),
+    (): ReadonlySet<string> => {
+      const channels = new Set<string>();
+      for (const key of Object.keys(reads.state().frontiers)) {
+        const id = receiptIdOf(key);
+        if (!id) continue;
+        const fetched = previewEvents.get(id) ?? lookupEvents.get(id);
+        const ch =
+          byId.get(id)?.channelId ??
+          reads.home(id) ??
+          receiptHomes.get(id) ??
+          (fetched ? channelOf(fetched) : undefined);
+        if (ch) channels.add(ch);
       }
-    | undefined;
-  function receiptChannels(): ReadonlySet<string> {
-    const version = reads.version();
-    const byIdSize = byId.size;
-    const previewSize = previewEvents.size;
-    const lookupSize = lookupEvents.size;
-    const receiptHomeSize = receiptHomes.size;
-    if (
-      receiptChannelsCache &&
-      receiptChannelsCache.version === version &&
-      receiptChannelsCache.generation === indexGeneration &&
-      receiptChannelsCache.byIdSize === byIdSize &&
-      receiptChannelsCache.previewSize === previewSize &&
-      receiptChannelsCache.lookupSize === lookupSize &&
-      receiptChannelsCache.receiptHomeSize === receiptHomeSize
-    )
-      return receiptChannelsCache.channels;
-    const channels = new Set<string>();
-    const { frontiers } = reads.state();
-    for (const key of Object.keys(frontiers)) {
-      let id: string | undefined;
-      if (key.startsWith("msg:")) id = key.slice(4);
-      else if (key.startsWith("seen:msg:")) id = key.slice(9);
-      if (!id) continue;
-      const preview = previewEvents.get(id);
-      const lookup = lookupEvents.get(id);
-      const ch =
-        byId.get(id)?.channelId ??
-        reads.home(id) ??
-        receiptHomes.get(id) ??
-        (preview ? channelOf(preview) : undefined) ??
-        (lookup ? channelOf(lookup) : undefined);
-      if (ch) channels.add(ch);
-    }
-    receiptChannelsCache = {
-      version,
-      generation: indexGeneration,
-      byIdSize,
-      previewSize,
-      lookupSize,
-      receiptHomeSize,
-      channels,
-    };
-    return channels;
-  }
+      return channels;
+    },
+  );
   /** A full repair batch may have left out rows of this channel at or before
    * its oldest one, and one of them can be unread: the channel's read mark
    * does not reach that row, or unread intent may name a message evidence
@@ -3115,8 +3091,8 @@ export function createUnread({
     emptyPreviews.clear();
     missingPreviews.clear();
     afterFrontierCache.clear();
-    missingMarkCache = undefined;
-    receiptChannelsCache = undefined;
+    hasMissingMsgMark.reset();
+    receiptChannels.reset();
     for (const [id, event] of witnesses)
       if (!allowed(channelOf(event) ?? "")) witnesses.delete(id);
     for (const [key, { channelId }] of queued)
@@ -5200,6 +5176,39 @@ export function createUnread({
       isSharedUnread(entry, state, dm, rowCut(entry, state, dm))
     );
   }
+  /** Reads events by id in relay-sized batches, handing each batch to
+   * `onBatch`; false when a read fails or the engine closed or reset. */
+  async function readIdsInBatches(
+    ids: readonly string[],
+    kinds: readonly number[],
+    includeAux: boolean,
+    onBatch: (fetched: readonly RelayEvent[], batch: readonly string[]) => void,
+  ): Promise<boolean> {
+    const generation = epoch;
+    for (let at = 0; at < ids.length; at += 500) {
+      if (closed || generation !== epoch) return false;
+      const batch = ids.slice(at, at + 500);
+      let fetched: readonly RelayEvent[];
+      try {
+        fetched = await reader.read(
+          [
+            {
+              kinds: [...kinds],
+              ids: batch,
+              ...(includeAux ? { include_aux: true } : {}),
+              limit: batch.length,
+            },
+          ],
+          { signal: lookupSignal(), priority: "background" },
+        );
+      } catch {
+        return false;
+      }
+      if (closed || generation !== epoch) return false;
+      onBatch(fetched, batch);
+    }
+    return true;
+  }
   async function resolvePreviewsForCarryover(
     targets: readonly Readonly<{
       channelId: string;
@@ -5230,50 +5239,38 @@ export function createUnread({
     }
     const ids = [...wanted.keys()];
     const generation = epoch;
-    for (let at = 0; at < ids.length; at += 500) {
-      if (closed || generation !== epoch) return false;
-      const batch = ids.slice(at, at + 500);
-      let fetched: readonly RelayEvent[];
-      try {
-        fetched = await reader.read(
-          [
-            {
-              kinds: contentKinds,
-              ids: batch,
-              include_aux: true,
-              limit: batch.length,
-            },
-          ],
-          { signal: lookupSignal(), priority: "background" },
-        );
-      } catch {
-        return false;
-      }
-      if (closed || generation !== epoch) return false;
-      const deletions = collectDeletions(fetched);
-      for (const event of fetched) {
-        if (!contentKind(event)) continue;
-        const expectedChannel = wanted.get(event.id);
-        if (!expectedChannel || channelOf(event) !== expectedChannel) continue;
-        if (deletedBy(deletions, event)) {
-          tombstones.add(event.id);
-          continue;
+    const fetchedAll = await readIdsInBatches(
+      ids,
+      contentKinds,
+      true,
+      (fetched, batch) => {
+        const deletions = collectDeletions(fetched);
+        for (const event of fetched) {
+          if (!contentKind(event)) continue;
+          const expectedChannel = wanted.get(event.id);
+          if (!expectedChannel || channelOf(event) !== expectedChannel)
+            continue;
+          if (deletedBy(deletions, event)) {
+            tombstones.add(event.id);
+            continue;
+          }
+          missingRoots.delete(event.id);
+          previewEvents.set(event.id, event);
         }
-        missingRoots.delete(event.id);
-        previewEvents.set(event.id, event);
-      }
-      for (const id of batch) {
-        if (
-          wantedRoots.has(id) &&
-          !byId.has(id) &&
-          !tombstones.has(id) &&
-          !lookupEvents.has(id) &&
-          !previewEvents.has(id)
-        ) {
-          missingRoots.add(id);
+        for (const id of batch) {
+          if (
+            wantedRoots.has(id) &&
+            !byId.has(id) &&
+            !tombstones.has(id) &&
+            !lookupEvents.has(id) &&
+            !previewEvents.has(id)
+          ) {
+            missingRoots.add(id);
+          }
         }
-      }
-    }
+      },
+    );
+    if (!fetchedAll) return false;
     for (const { channelId, messageId, rootId } of targets) {
       if (!rootId || !allowed(channelId)) continue;
       if (closed || generation !== epoch) return false;
@@ -5336,9 +5333,7 @@ export function createUnread({
     const unattributed: { id: string; at: number }[] = [];
     const seen = new Set<string>();
     for (const [key, value] of Object.entries(frontiers)) {
-      let id: string | undefined;
-      if (key.startsWith("msg:")) id = key.slice(4);
-      else if (key.startsWith("seen:msg:")) id = key.slice(9);
+      const id = receiptIdOf(key);
       if (!id || !HEX_ID.test(id) || seen.has(id)) continue;
       if (
         byId.has(id) ||
@@ -5357,35 +5352,21 @@ export function createUnread({
     const ids = unattributed
       .slice(0, MAX_RECEIPT_LOOKUP_IDS)
       .map((item) => item.id);
-    const generation = epoch;
     const receiptKinds = [...new Set([...contentKinds, 45001, 45003])];
-    for (let at = 0; at < ids.length; at += 500) {
-      if (closed || generation !== epoch) return false;
-      const batch = ids.slice(at, at + 500);
-      let fetched: readonly RelayEvent[];
-      try {
-        fetched = await reader.read(
-          [
-            {
-              kinds: receiptKinds,
-              ids: batch,
-              limit: batch.length,
-            },
-          ],
-          { signal: lookupSignal(), priority: "background" },
-        );
-      } catch {
-        return false;
-      }
-      if (closed || generation !== epoch) return false;
-      for (const event of fetched) {
-        const ch = channelOf(event);
-        if (ch && allowed(ch)) receiptHomes.set(event.id, ch);
-      }
-      for (const id of batch) checkedReceiptIds.add(id);
-    }
-    receiptChannelsCache = undefined;
-    return true;
+    const ok = await readIdsInBatches(
+      ids,
+      receiptKinds,
+      false,
+      (fetched, batch) => {
+        for (const event of fetched) {
+          const ch = channelOf(event);
+          if (ch && allowed(ch)) receiptHomes.set(event.id, ch);
+        }
+        for (const id of batch) checkedReceiptIds.add(id);
+      },
+    );
+    receiptChannels.reset();
+    return ok;
   }
   /** The first unread timeline message after `since` in `channelId`'s
    * history, false when history runs out without one, undefined when a read
@@ -6292,8 +6273,8 @@ export function createUnread({
       afterFrontierCache.clear();
       missingRoots.clear();
       previewMembership.clear();
-      missingMarkCache = undefined;
-      receiptChannelsCache = undefined;
+      hasMissingMsgMark.reset();
+      receiptChannels.reset();
       events.clear();
       verifiedRoots.clear();
       rootChannels.clear();
