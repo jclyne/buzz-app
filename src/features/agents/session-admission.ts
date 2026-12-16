@@ -331,7 +331,12 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
             })
           : undefined;
       check(input.signal);
-      const route = routed ?? (legacy === null ? quiet : undefined);
+      // A prepare-only router can record admission after we pinned the quiet
+      // route. Its receipt does not turn that route into legacy placement.
+      const route =
+        routed ??
+        (quiet && savedRoute) ??
+        (legacy === null ? quiet : undefined);
       if (quiet && route && route.parent !== quiet.parent)
         throw new Error(
           "The agent is already routed to a different subthread.",
