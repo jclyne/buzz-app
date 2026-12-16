@@ -2628,7 +2628,7 @@ it("never reads a held root in view, and reads it once the oldest reply shows it
   h.snapshot.canLoadMore = true;
   h.snapshot.replies = [reply];
   h.resize(600);
-  const observe = vi.fn(async () => {});
+  const observe = vi.fn(async () => undefined);
   h.props.session = {
     ...h.session,
     unread: {
@@ -2640,7 +2640,7 @@ it("never reads a held root in view, and reads it once the oldest reply shows it
       reading: () => ({
         view() {},
         observe,
-        catchUp: vi.fn(async () => {}),
+        catchUp: vi.fn(async () => undefined),
         dispose() {},
       }),
       leave() {},
