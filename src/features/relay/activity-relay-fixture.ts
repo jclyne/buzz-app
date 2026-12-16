@@ -117,18 +117,14 @@ export const applied = (count: number, rows: WireRow[] = []) => ({
 export function memoryStorage(
   initial?: unknown,
   initialFlags?: unknown,
-  initialQueue?: unknown,
 ): ActivityStorage & {
   value: unknown;
   flagValue: unknown;
-  queueValue: unknown;
   flags: ActivityFlagStorage;
-  queue: ActivityFlagStorage;
 } {
   const storage = {
     value: initial,
     flagValue: initialFlags,
-    queueValue: initialQueue,
     load: () => storage.value,
     save: (value: unknown) => {
       storage.value = JSON.parse(JSON.stringify(value));
@@ -141,13 +137,6 @@ export function memoryStorage(
       load: () => storage.flagValue,
       save: (value: unknown) => {
         storage.flagValue = JSON.parse(JSON.stringify(value));
-        return true;
-      },
-    },
-    queue: {
-      load: () => storage.queueValue,
-      save: (value: unknown) => {
-        storage.queueValue = JSON.parse(JSON.stringify(value));
         return true;
       },
     },
@@ -192,7 +181,6 @@ const stores = new Set<ActivityStore>();
 /** A store `disposeStores` disposes, so its retry timers stop with the test. */
 export function createTestStore(options: ActivityStoreOptions) {
   const store = createActivityStore({
-    writeCoalesceMs: 0,
     postWriteSyncDebounceMs: 0,
     ...options,
   });

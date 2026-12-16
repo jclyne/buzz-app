@@ -9569,10 +9569,15 @@ it("planCarryover closes all 7 carryover blockers: pinned floor, per-read 10 s l
         }
         // 6: Missing preview for chForum returns [].
         if (f?.ids?.includes(forumPreviewId)) return [];
-        // 4 + 1a: hasUnreadAfter for chBroadcast ticks currentFloor mid-scan.
+        // 4 + 1a: the first chBroadcast history scan ticks the floor past
+        // the channel frontier and a read elsewhere lands mid-scan; the
+        // recompute pass reuses the scan under the plan's pinned floor.
         if (f?.["#h"]?.includes(chBroadcast) && f.limit === 200) {
           broadcastScans++;
-          currentFloor = 11;
+          if (broadcastScans === 1) {
+            currentFloor = 145;
+            await reads.read(`seen:msg:${"e".repeat(64)}`, 1, () => true);
+          }
           return [bOlderPost];
         }
         // 7a: hasUnreadAfter for chForum returns 200 deleted messages on page 1,
@@ -9697,10 +9702,13 @@ it("planCarryover closes all 7 carryover blockers: pinned floor, per-read 10 s l
     await vi.advanceTimersByTimeAsync(11_000);
     expect(slowLookupCalls).toBe(2);
 
-    // 6: Forum preview returns empty on attempts 1 and 2 ("retry"), then
-    //    falls back to hasUnreadAfter on attempt 3 and settles "ready".
+    // 6: Forum preview returns empty on passes 1 and 2 (the read during the
+    //    chBroadcast scan adds a pass; the plan returns "retry"), then falls
+    //    back to a history scan on pass 3 and settles "ready".
     expect(await unread.planCarryover(input)).toEqual({ kind: "retry" });
-    expect(await unread.planCarryover(input)).toEqual({ kind: "retry" });
+    expect(broadcastScans).toBe(1);
+    // Back under every frontier, so the next plan's scan keys stay put.
+    currentFloor = 10;
     const plan = await unread.planCarryover(input);
     expect(plan.kind).toBe("ready");
     expect(foreignReads).toBe(1);
@@ -9972,6 +9980,14 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
     expect(plan).toEqual({
       kind: "ready",
       targets: [{ channelId: chOwnPreview }],
+    });
+
+    // A receipt on the message that made the scan positive leaves the
+    // channel's own read state alone, but the cached scan is not reused.
+    await cutReads.read(`msg:${olderPeerPost.id}`, 150, () => true);
+    expect(await cutUnread.planCarryover(cutInput)).toEqual({
+      kind: "ready",
+      targets: [],
     });
 
     // Second pass: if reads.version() mutates during an async history scan

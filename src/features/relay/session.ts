@@ -5918,7 +5918,7 @@ export function createRelaySession(
         localEpoch++;
         resumes.clear();
         unread.clear();
-        relayActivity?.clear({ keepQueued: true });
+        relayActivity?.clear();
         inboxFeed.clear();
         requests.invalidate();
         retireBackoffs();

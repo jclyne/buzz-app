@@ -9,11 +9,6 @@ import {
 } from "./activity-carryover";
 import { createActivityStore, type ActivityStore } from "./activity-store";
 import {
-  browserActivityStorage,
-  forgetActivityList,
-  purgeActivityStorage,
-} from "./activity-storage";
-import {
   applied,
   CHANNEL,
   conversationRow,
@@ -393,35 +388,6 @@ it("retries failed flags save on the next persist so carryover does not rerun af
   carryover.dispose();
 });
 
-it("forgetActivityList keeps carryover flags while purgeActivityStorage removes list, flags, and queue", async () => {
-  const backing = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => backing.get(key) ?? null,
-    setItem: (key: string, value: string) => backing.set(key, value),
-    removeItem: (key: string) => backing.delete(key),
-  });
-  const storage = browserActivityStorage("part-1");
-  await storage.save({ v: 1, marker: "1.0", rows: [], totals: totals() });
-  storage.flags?.save({ v: 1, carried: true, mutesMoved: true });
-  storage.queue?.save({ v: 1, pendingMutes: { [CHANNEL]: "muted" } });
-
-  await forgetActivityList("part-1");
-  expect(await storage.load()).toBeNull();
-  expect(storage.flags?.load()).toEqual({
-    v: 1,
-    carried: true,
-    mutesMoved: true,
-  });
-  expect(storage.queue?.load()).toEqual({
-    v: 1,
-    pendingMutes: { [CHANNEL]: "muted" },
-  });
-
-  await purgeActivityStorage("part-1");
-  expect(storage.flags?.load()).toBeNull();
-  expect(storage.queue?.load()).toBeNull();
-});
-
 it("reconciles mid-flight mute reversals and new mutes before settling mutes, and persists pre-sync unmutes without touching remote-only mutes", async () => {
   vi.useFakeTimers();
   const extra = "44444444-4444-4444-4444-444444444444";
@@ -493,68 +459,25 @@ it("reconciles mid-flight mute reversals and new mutes before settling mutes, an
   carryover.dispose();
 });
 
-it("drops restored mark_through on a carried scope after restart while keeping the row unread", async () => {
-  const replayStorage = memoryStorage();
-  const r1 = scriptedRelay();
-  r1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
-  const s1 = createActivityStore({ host: r1.host, storage: replayStorage });
-  stores.push(s1);
-  await s1.sync();
-  await s1.send([
-    {
-      type: "mark_through",
-      target: { channelId: CHANNEL },
-      messageId: hex("a"),
-    },
-    { type: "mark_unread", target: { channelId: CHANNEL } },
-  ]);
-  s1.dispose();
-
-  const r2 = scriptedRelay();
-  r2.read({ rows: [], totals: null, marker: "100.6" });
-  r2.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
-  r2.read({ rows: [], totals: null, marker: "100.7" });
-  const s2 = createActivityStore({ host: r2.host, storage: replayStorage });
-  stores.push(s2);
-  await s2.sync();
-  expect(s2.heldCount).toBe(2);
-
-  const c = createCarryover(
-    makeSource({
-      channels: [{ id: CHANNEL, dm: false }],
-      targets: [{ channelId: CHANNEL }],
-    }),
-    s2,
-    () => 0,
-  );
-  await c.run();
-  await s2.whenFlushed();
-  expect(s2.isCarried).toBe(true);
-  expect(s2.heldCount).toBe(0);
-  expect(r2.writes()).toHaveLength(1);
-  expect(r2.writes()[0]?.body).toEqual({
-    intents: [{ type: "carry_unread", target: { channel_id: CHANNEL } }],
-  });
-  expect(s2.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(true);
-  c.dispose();
-});
-
-it("keeps a mark_through queued while planCarryover is suspended awaiting network I/O", async () => {
+it("drops a mark the final plan pass reflected, and keeps one made after it", async () => {
   const { relay, store } = makeStore([
     conversationRow(CHANNEL, { unread: true }),
   ]);
   await store.sync();
   relay.write(applied(1)); // carry_unread
   relay.read({ rows: [], totals: null, marker: "100.6" });
-  relay.write(applied(1)); // mark_through queued while planning was suspended
+  relay.write(applied(1)); // the mark made after the final pass
   relay.read({ rows: [], totals: null, marker: "100.7" });
 
   let resolvePlan: ((res: CarryoverPlanResult) => void) | undefined;
+  let pass: (() => void) | undefined;
   const c = createCarryover(
     makeSource({
       channels: [{ id: CHANNEL, dm: false }],
-      planCarryover: () =>
+      planCarryover: ({ onPass }) =>
         new Promise<CarryoverPlanResult>((resolve) => {
+          pass = onPass;
+          pass?.();
           resolvePlan = resolve;
         }),
     }),
@@ -563,14 +486,16 @@ it("keeps a mark_through queued while planCarryover is suspended awaiting networ
   );
   const runP = c.run();
   await vi.waitFor(() => expect(resolvePlan).toBeDefined());
-  // User reads CHANNEL while planCarryover is in flight.
-  await store.send([
-    {
-      type: "mark_through",
-      target: { channelId: CHANNEL },
-      messageId: hex("e"),
-    },
-  ]);
+  const read = (messageId: string) =>
+    store.send([
+      { type: "mark_through", target: { channelId: CHANNEL }, messageId },
+    ]);
+  // Read while the plan awaits I/O; a recompute pass then pins read state
+  // that includes it.
+  await read(hex("e"));
+  pass?.();
+  // Read after the final pass: the plan does not reflect it.
+  await read(hex("f"));
   resolvePlan?.({ kind: "ready", targets: [{ channelId: CHANNEL }] });
   await runP;
   await store.whenFlushed();
@@ -581,7 +506,7 @@ it("keeps a mark_through queued while planCarryover is suspended awaiting networ
         {
           type: "mark_through",
           target: { channel_id: CHANNEL },
-          message_id: hex("e"),
+          message_id: hex("f"),
         },
       ],
     },

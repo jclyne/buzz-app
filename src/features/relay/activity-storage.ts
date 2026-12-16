@@ -1,13 +1,14 @@
-/** Where one community's `/buzz/v1` activity list, carryover flags, and queued
- * writes are kept across restarts. The list cache lives in IndexedDB (off the
- * origin-shared `localStorage` quota); tiny monotone flags and the bounded
- * write queue remain in separate `localStorage` keys. */
+/** Where one community's `/buzz/v1` activity list and carryover flags are
+ * kept across restarts. The list cache lives in IndexedDB (off the
+ * origin-shared `localStorage` quota); the tiny flags stay in
+ * `localStorage`. */
 
 import { byteSize } from "./budget";
 import { createCacheDatabase } from "./cache-idb";
 
-/** Whether the carryover and mute move ran, kept apart from the list: a
- * corrupt or forgotten list never loses them, and they only ever turn on. */
+/** Whether the carryover and mute move ran, plus mute changes not yet
+ * confirmed on the relay, kept apart from the list: a corrupt or forgotten
+ * list never loses them, and the move flags only ever turn on. */
 export interface ActivityFlagStorage {
   load(): unknown;
   /** False when the value could not be saved, such as over quota. */
@@ -18,20 +19,16 @@ export interface ActivityStorage {
   load(): unknown | Promise<unknown>;
   /** False when the list could not be saved. */
   save(value: unknown): boolean | Promise<boolean>;
-  /** Forgets the list only, never `flags` or `queue`. */
+  /** Forgets the list only, never `flags`. */
   clear(): void | Promise<void>;
   close?(): void;
   flags?: ActivityFlagStorage | undefined;
-  /** Pending read-state writes (`held` read marks and `pendingMutes`), kept
-   * apart from durable one-time carryover `flags`. */
-  queue?: ActivityFlagStorage | undefined;
 }
 
 const ACTIVITY_DB = "buzz-activity-list-v1";
 const ACTIVITY_STORE = "lists";
 const activityStorageKey = (scope: string) => `buzz-activity-v2:${scope}`;
 const activityFlagsKey = (scope: string) => `buzz-activity-flags-v1:${scope}`;
-const activityQueueKey = (scope: string) => `buzz-activity-queue-v1:${scope}`;
 
 type SavedListRecord = {
   scope: string;
@@ -88,7 +85,6 @@ function safeRemove(key: string) {
 export function browserActivityStorage(scope: string): ActivityStorage {
   const listKey = activityStorageKey(scope);
   const flagsKey = activityFlagsKey(scope);
-  const queueKey = activityQueueKey(scope);
   let db: ReturnType<typeof openActivityDatabase> | undefined;
   const database = () => {
     db ??= openActivityDatabase();
@@ -187,10 +183,6 @@ export function browserActivityStorage(scope: string): ActivityStorage {
       load: () => safeLoad(flagsKey),
       save: (value) => safeSave(flagsKey, value),
     },
-    queue: {
-      load: () => safeLoad(queueKey),
-      save: (value) => safeSave(queueKey, value),
-    },
   };
 }
 
@@ -223,8 +215,7 @@ export async function activityCacheUsage(scope: string): Promise<number> {
 }
 
 /** Clear cache: forget the saved list so the next read starts from page one,
- * keeping carryover flags and queued writes intact so one-time carryover never
- * reruns. */
+ * keeping carryover flags so one-time carryover never reruns. */
 export async function forgetActivityList(scope: string): Promise<void> {
   if (typeof localStorage !== "undefined")
     localStorage.removeItem(activityStorageKey(scope));
@@ -240,26 +231,11 @@ export async function forgetActivityList(scope: string): Promise<void> {
   }
 }
 
-/** Sign-out and partition erase: forget the saved list, carryover flags, and
- * queued writes for this partition. Removes the localStorage flags and queue
- * keys first so an IndexedDB delete failure never leaves them behind. */
+/** Sign-out and partition erase: forget the saved list and carryover flags
+ * for this partition. Removes the flags first so an IndexedDB delete failure
+ * never leaves them behind. */
 export async function purgeActivityStorage(scope: string): Promise<void> {
-  let firstError: unknown;
-  const run = (fn: () => void) => {
-    try {
-      fn();
-    } catch (error) {
-      firstError ??= error;
-    }
-  };
-  if (typeof localStorage !== "undefined") {
-    run(() => localStorage.removeItem(activityFlagsKey(scope)));
-    run(() => localStorage.removeItem(activityQueueKey(scope)));
-  }
-  try {
-    await forgetActivityList(scope);
-  } catch (error) {
-    firstError ??= error;
-  }
-  if (firstError !== undefined) throw firstError;
+  if (typeof localStorage !== "undefined")
+    localStorage.removeItem(activityFlagsKey(scope));
+  await forgetActivityList(scope);
 }

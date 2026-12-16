@@ -44,6 +44,7 @@ export type CarryoverSource = Readonly<{
       channels: readonly CarryoverChannel[];
       rows: ActivityState["rows"];
       muted: ReadonlySet<string>;
+      onPass?: () => void;
     }>,
   ): Promise<CarryoverPlanResult>;
   /** Signal fired when repair or a thread lookup batch finishes or fails, so
@@ -175,10 +176,10 @@ type PendingMove = {
    * `store.settleCarryover()` so held `mark_through` intents queued before the
    * carry was computed never undo a carried unread. */
   carriedScopes: Set<string>;
-  /** Held intent IDs already queued when `carries` was computed (restored or
-   * same-session), so `settleCarryover` drops pre-carry `mark_through`s on
+  /** `store.heldCursor` when the final plan pass pinned its read state, so
+   * `settleCarryover` drops the `mark_through`s that plan already reflects on
    * carried scopes while keeping reads made afterwards. */
-  preCarryHeldIds: ReadonlySet<string> | undefined;
+  heldCursor: number;
 };
 
 /** Reconciles in-progress carryover mute intents against current preferences
@@ -338,19 +339,20 @@ async function move(
   if (!carryBatch) {
     const confirmedMutes = readConfirmedMuted();
     if (!confirmedMutes) return { kind: "done" };
-    // Capture held IDs BEFORE awaiting `planCarryover` so a user read made
-    // while the planner awaits network I/O is never dropped as pre-carry.
-    const preCarryHeldIds = store.currentHeldIds();
+    let heldCursor = store.heldCursor;
     const plan = await source
       .planCarryover({
         channels: source.channels(),
         rows: store.snapshot().rows,
         muted: confirmedMutes,
+        onPass: () => {
+          heldCursor = store.heldCursor;
+        },
       })
       .catch(() => ({ kind: "retry" as const }));
     if (isClosed() || plan.kind === "wait") return { kind: "done" };
     if (plan.kind === "retry") return { kind: "retry", retryAfterMs: 0 };
-    pending.preCarryHeldIds = preCarryHeldIds;
+    pending.heldCursor = heldCursor;
     carryBatch = plan.targets
       .filter((target) => isValidActivityChannelId(target.channelId))
       .map(carryUnread);
@@ -366,7 +368,7 @@ async function move(
     return { kind: "retry", retryAfterMs: res.retryAfterMs };
   }
   pending.carries = undefined;
-  store.settleCarryover(pending.carriedScopes, pending.preCarryHeldIds);
+  store.settleCarryover(pending.carriedScopes, pending.heldCursor);
   return { kind: "done" };
 }
 
@@ -406,7 +408,7 @@ export function createCarryover(
     sentMutes: new Set(),
     carries: undefined,
     carriedScopes: new Set(),
-    preCarryHeldIds: undefined,
+    heldCursor: 0,
   };
   const trackMutePreferences = () => {
     if (closed || store.isMutesMoved) return;

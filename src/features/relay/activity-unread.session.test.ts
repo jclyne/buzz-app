@@ -158,35 +158,6 @@ it("marking a channel read shows at once in the store, and the mark waits for th
   expect(h.relay.writes()).toEqual([]);
 });
 
-it("a held mark followed by an empty since read does not overwrite the persisted relay list, and preserves the held mark across restart", async () => {
-  const storage = memoryStorage(saved(true));
-  const first = setup(storage, "1");
-  first.relay.read({ rows: [], totals: null, marker: "100.6" });
-  await first.session.unread.markChannelRead(CHANNEL);
-  expect(
-    first.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
-      ?.unread,
-  ).toBe(false);
-  await vi.waitFor(() => expect(first.relay.reads()).toHaveLength(1));
-  expect(first.relay.writes()).toEqual([]);
-  first.dispose();
-
-  // The persisted relay list itself was never overwritten as read.
-  const listOnly = setup(memoryStorage(storage.value, CARRIED_FLAGS), "1");
-  expect(rowUnread(listOnly.snapshot(), false, false)).toBe(true);
-  expect(listOnly.session.relayActivity?.snapshot().totals?.channel).toBe(1);
-  listOnly.dispose();
-
-  // Restarting from full storage (with queue) preserves the held mark so a
-  // quit while carryover waits never loses the user's read.
-  const second = setup(storage, "1");
-  expect(
-    second.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
-      ?.unread,
-  ).toBe(false);
-  expect(second.session.relayActivity?.snapshot().totals?.channel).toBe(0);
-});
-
 it.each(["shadow", "on"] as const)(
   "in %s mode, a newer live message after a held mark makes the relay row unread again",
   async (mode) => {
