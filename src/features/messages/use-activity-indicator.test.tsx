@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { createAgentActivity } from "../agents/activity";
 import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { keypair, signed } from "../relay/testing";
@@ -119,4 +120,121 @@ it("keeps an old update idle when the current trigger is ambiguous", () => {
     ],
   });
   expect(screen.queryByText("Working")).toBeNull();
+});
+
+it("keeps a delayed thread start's root so steered updates respect indicator ownership", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch * 1000);
+  const reqA = "1".repeat(64);
+  const reqB = "2".repeat(64);
+  const messages = new Map(
+    [reqA, reqB].map((id) => [
+      id,
+      {
+        id,
+        pubkey: viewer.pubkey,
+        kind: 9,
+        created_at: epoch,
+        content: "work",
+        tags: [
+          ["h", "here"],
+          ["e", thread, "", "reply"],
+        ],
+      },
+    ]),
+  );
+  let generation = 0;
+  let serial = 0;
+  const activity = createAgentActivity(
+    true,
+    (next) => {
+      generation = next ?? 0;
+    },
+    () => true,
+    undefined,
+    (id) => messages.get(id),
+  );
+  activity.queries.activate();
+  activity.state({
+    status: "connected",
+    routes: [{ id: "observer", status: "live", replay: "unknown" }],
+  });
+  const send = (item: Record<string, unknown>) =>
+    act(() =>
+      activity.receive(
+        {
+          id: (++serial).toString(16).padStart(64, "0"),
+          agent: agent.pubkey,
+          createdAt: epoch,
+          plaintext: JSON.stringify({
+            channelId: "here",
+            turnId: "turn-r",
+            ...item,
+          }),
+        },
+        generation,
+      ),
+    );
+  const session = {
+    agentActivity: activity.queries,
+    typing: { snapshot: () => [], subscribe: () => () => {} },
+    profiles: { snapshot: () => new Map(), subscribe: () => () => {} },
+    agentChoices: {
+      snapshot: () => ({ identities: [] }),
+      subscribe: () => () => {},
+    },
+  } as unknown as RelaySession;
+  function Indicator({
+    label,
+    requestId,
+  }: {
+    label: string;
+    requestId: string;
+  }) {
+    const live = useActivityIndicator(
+      session,
+      row(`update-${requestId}`, thread),
+      true,
+      undefined,
+      requestId,
+    );
+    return live ? <span>{label}</span> : null;
+  }
+  try {
+    render(
+      <>
+        <Indicator label="Update A" requestId={reqA} />
+        <Indicator label="Update B" requestId={reqB} />
+      </>,
+    );
+    const liveAt = Date.now();
+    // Rootless liveness arrives before an older start carrying thread R,
+    // followed by a rootless steer for B in R.
+    send({
+      kind: "turn_liveness",
+      seq: 2,
+      timestamp: new Date(liveAt).toISOString(),
+      payload: {},
+    });
+    send({
+      kind: "turn_started",
+      seq: 1,
+      timestamp: new Date(liveAt - 1000).toISOString(),
+      payload: { triggeringEventIds: [reqA], threadRootEventId: thread },
+    });
+    expect(activity.queries.snapshot("here").turns[0]).toMatchObject({
+      threadRootId: thread,
+      timestamp: liveAt,
+    });
+    send({
+      kind: "turn_steered",
+      seq: 3,
+      timestamp: new Date(liveAt + 1000).toISOString(),
+      payload: { triggeringEventIds: [reqB] },
+    });
+    expect(screen.getByText("Update A")).toBeVisible();
+    expect(screen.queryByText("Update B")).toBeNull();
+  } finally {
+    activity.dispose();
+  }
 });

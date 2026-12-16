@@ -37,6 +37,7 @@ import {
 } from "../profiles/target";
 import {
   currentActivity,
+  remoteOwnerTurnId,
   workingIndicators,
   type CurrentActivity,
 } from "../agents/current-activity";
@@ -436,6 +437,22 @@ export const TypingIndicator = memo(function TypingIndicator({
   };
   useSyncExternalStore(subscribeActivity, getLocal, getLocal);
   const agents = audience === "humans" ? [] : activeAgents;
+  const remoteOwnerTurn = useSyncExternalStore(
+    subscribeActivity,
+    () => {
+      const agent = agents.length === 1 ? agents[0] : undefined;
+      return agent
+        ? remoteOwnerTurnId(
+            session.agentActivity?.snapshot(channelId),
+            agent,
+            channelId,
+            threadRootId,
+            presentedRequests,
+          )
+        : undefined;
+    },
+    () => undefined,
+  );
   // The cue in flow shows these agents working below the conversation's
   // messages, so a request they have since replied to leaves them to it.
   useEndCue(session, channelId, threadRootId, inFlow ? agents : noRows);
@@ -775,7 +792,9 @@ export const TypingIndicator = memo(function TypingIndicator({
   const inline =
     firstAgent && single && singleOpen
       ? {
-          key: single.control.key,
+          key: single.work
+            ? single.control.key
+            : `${single.control.key}:${remoteOwnerTurn ?? ""}`,
           open: singleOpen,
           stopping: singleStopping,
           stop: stopButton(

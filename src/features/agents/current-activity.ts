@@ -240,3 +240,40 @@ export function workingIndicators(...args: Parameters<typeof workingRequests>) {
     return ids.length && !visible.length ? [] : [visible];
   });
 }
+
+/** The turn ID of the single unpresented remote working turn owning an
+ * indicator in this conversation, for keying inline Stop focus handoff. */
+export function remoteOwnerTurnId(
+  snapshot: Snapshot | undefined,
+  agent: string,
+  channelId: string,
+  threadRootId?: string,
+  presentedRequests?: ReadonlySet<string>,
+): string | undefined {
+  if (snapshot?.status !== "listening") return undefined;
+  if (
+    (snapshot.local ?? []).some(
+      (row) =>
+        row.agent === agent &&
+        row.channelId === channelId &&
+        (!threadRootId || localWorkMatchesThread(row, threadRootId)),
+    )
+  )
+    return undefined;
+  const matching = snapshot.turns.filter((turn) => {
+    if (
+      turn.agent !== agent ||
+      turn.state !== "working" ||
+      turn.channelId !== channelId ||
+      (threadRootId ? turn.threadRootId !== threadRootId : false)
+    )
+      return false;
+    const ids = turn.triggeringEventIds ?? [];
+    const visible = ids.filter((id) =>
+      ownsIndicator(snapshot, channelId, agent, id),
+    );
+    if (ids.length && !visible.length) return false;
+    return !visible.some((id) => presentedRequests?.has(`${agent}\n${id}`));
+  });
+  return matching.length === 1 ? matching[0]?.turnId : undefined;
+}

@@ -249,6 +249,114 @@ it("moves focus from inline Stop back to the bubble when a queued flat request p
   expect(open).toHaveBeenCalledOnce();
 });
 
+it("moves focus off inline Stop when a remote flat turn hands over to the next turn with identical labels", async () => {
+  const f = fixture();
+  const user = userEvent.setup();
+  const open = vi.fn(() => true);
+  const interrupt = vi.fn(async () => true);
+  const remote = {
+    subscribe: () => () => {},
+    snapshot: () => undefined,
+    interruptible: (_: string, __: unknown, channelLevel?: string) =>
+      channelLevel === "channel",
+    interrupt,
+  } as unknown as Agents;
+  const reqA = "1".repeat(64);
+  const reqB = "2".repeat(64);
+  const remoteTurn = (
+    turnId: string,
+    messageId: string,
+    state: "working" | "ended",
+  ) => ({
+    turn: {
+      agent,
+      channelId: "channel",
+      turnId,
+      flat: true,
+      state,
+      timestamp: 100,
+      triggeringEventIds: [messageId],
+      requests: [{ messageId, threadRootId: messageId }],
+    },
+    records: [
+      ["turn_started", { triggeringEventIds: [messageId] }],
+      [
+        "acp_write",
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "session/prompt",
+          params: {
+            sessionId: turnId,
+            prompt: [
+              {
+                type: "text",
+                text: "<context>\nScope: channel\n</context>\n\nHi",
+              },
+            ],
+          },
+        },
+      ],
+      ...(state === "ended" ? [["turn_completed", {}] as const] : []),
+    ].map(([kind, payload], seq) => ({
+      id: `${turnId}${seq}`,
+      agent,
+      channelIds: ["channel"],
+      createdAt: 1,
+      receivedAt: 100 + seq,
+      kind: kind as string,
+      plaintext: JSON.stringify({
+        kind,
+        channelId: "channel",
+        turnId,
+        seq,
+        timestamp: "2026-10-29T12:00:00Z",
+        payload,
+      }),
+    })),
+  });
+  const update = (...turns: ReturnType<typeof remoteTurn>[]) =>
+    f.update([], {
+      turns: turns.map((item) => item.turn),
+      records: turns.flatMap((item) => item.records),
+    });
+  update(
+    remoteTurn("turn-a", reqA, "working"),
+    remoteTurn("turn-b", reqB, "working"),
+  );
+  render(
+    <AgentsContext.Provider value={remote}>
+      <TypingIndicator
+        session={f.session}
+        channelId="channel"
+        latestMessageId="plain-c"
+        inFlow
+        openActivity={open}
+        canOpenActivity={() => true}
+      />
+    </AgentsContext.Provider>,
+  );
+  const stop = screen.getByRole("button", { name: /^Stop Agent\b/ });
+  act(() => stop.focus());
+  expect(stop).toHaveFocus();
+  // First remote turn ends while the second keeps the identical "working" label
+  // and remote Stop shares the same channel key. Focus must return to the bubble.
+  update(
+    remoteTurn("turn-a", reqA, "ended"),
+    remoteTurn("turn-b", reqB, "working"),
+  );
+  const bubble = screen.getByRole("button", {
+    name: "Activity: Agent working",
+  });
+  expect(bubble).toHaveFocus();
+  expect(
+    screen.getByRole("button", { name: /^Stop Agent\b/ }),
+  ).not.toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(interrupt).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledOnce();
+});
+
 it("keeps the chooser in the channel when the agent also works in a thread", () => {
   const f = fixture();
   const { session } = stoppableSession(f);

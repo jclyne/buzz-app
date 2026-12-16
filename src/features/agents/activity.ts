@@ -585,31 +585,44 @@ export function createAgentActivity(
         ? turnTriggerIds(payload?.triggeringEventIds)
         : undefined;
     const seq = triggerSeq(item.seq);
+    const root = payload?.threadRootEventId;
+    const validRoot =
+      typeof root === "string" && /^[0-9a-f]{64}$/.test(root)
+        ? root
+        : undefined;
     // Terminal evidence wins even when a delayed earlier heartbeat arrives later.
     if (
       previous?.ended ||
       (previous && previous.timestamp > timestamp && !ends.has(item.kind))
     ) {
       // Membership is not progress: a late start or steer still names the
-      // messages its turn ran for, without reviving or refreshing it. A late
-      // second start makes the turn ambiguous, as one in order would.
+      // messages its turn ran for (and fills a missing validated root) without
+      // reviving or refreshing it. A late second start makes the turn ambiguous,
+      // as one in order would.
       if (!added || !previous) return;
+      const fillRoot = (turn: Turn) =>
+        !turn.threadRootId && validRoot
+          ? { ...turn, threadRootId: validRoot }
+          : turn;
       let merged: Turn;
       if (item.kind === "turn_steered")
-        merged = withTriggers(previous, added, seq);
+        merged = fillRoot(withTriggers(previous, added, seq));
       else if (item.kind !== "turn_started") return;
       else if (previous.started)
         merged = previous.ambiguous
           ? previous
           : { ...previous, ambiguous: true };
-      else merged = { ...withTriggers(previous, added, seq), started: true };
+      else
+        merged = {
+          ...fillRoot(withTriggers(previous, added, seq)),
+          started: true,
+        };
       if (merged === previous) return;
       associate(merged);
       turns.set(key, merged);
       return;
     }
     if (!previous && timestamp <= evidenceFloor) return;
-    const root = payload?.threadRootEventId;
     const legacyRoot =
       item.kind === "acp_write" && !previous?.threadRootId
         ? activityPromptThread(payload)
@@ -631,8 +644,8 @@ export function createAgentActivity(
       (item.kind === "turn_started" && previous?.started)
         ? { ambiguous: true }
         : {}),
-      ...(typeof root === "string" && /^[0-9a-f]{64}$/.test(root)
-        ? { threadRootId: root }
+      ...(validRoot
+        ? { threadRootId: validRoot }
         : previous?.threadRootId
           ? { threadRootId: previous.threadRootId }
           : typeof legacyRoot === "string"
