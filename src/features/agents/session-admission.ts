@@ -8,6 +8,7 @@ import type { JsonValue } from "../navigation/targets";
 import { unframed } from "../agent-harness/plugin-wake";
 import { hasEventProof, type RelayEvent } from "../relay/events";
 import {
+  type SessionBranch,
   INVOCATION_INTENT_TAG,
   INVOCATION_INTENT_VERSION,
 } from "../relay/contracts";
@@ -321,7 +322,7 @@ export function createSessionAdmissions(
       agent: AgentKey,
       harness: string,
       source: AgentSessionSource & { sheetAnchor?: string | undefined },
-      branch?: string | null,
+      branch?: SessionBranch | null,
     ) {
       // A plugin can own the sheet itself, independently of host quiet branches.
       if (source.sheetAnchor) {
@@ -348,6 +349,10 @@ export function createSessionAdmissions(
       )
         return source;
       if (branch === null) return undefined;
+      if (typeof branch !== "string") {
+        if (branch.recipient !== pubkeyOf(agent)) return source;
+        branch = branch.id;
+      }
       const candidate = { channelId: source.channelId, root: branch };
       const receipt = storage.get(
         routeConversationKey(agent, harness, candidate),

@@ -1,5 +1,5 @@
 import type { ChannelMessage } from "./contracts";
-import type { EventData } from "./events";
+import { hasEventProof, type EventData } from "./events";
 import { threadReference } from "./thread-reference";
 
 const tag = "buzz:subthread-audience";
@@ -54,6 +54,24 @@ export function sessionBoundary(
     : ("thread" as const);
 }
 
+/** Only a direct request can rule out an enclosing quiet session. */
+export function directSessionRecipient(event: EventData, channelId: string) {
+  const thread = threadReference(event);
+  if (
+    !thread ||
+    thread.parentId !== thread.rootId ||
+    thread.rootId === event.id ||
+    !hasEventProof(event) ||
+    event.tags.some(([name]) => name === "relayed-from")
+  )
+    return;
+  const channels = event.tags.filter(([name]) => name === "h");
+  if (channels.length !== 1 || channels[0]?.[1] !== channelId) return;
+  const recipients = event.tags.filter(([name]) => name === "p");
+  const key = recipients[0]?.[1];
+  if (recipients.length === 1 && key && /^[a-f0-9]{64}$/.test(key)) return key;
+}
+
 // A missing parent leaves the session undecided. Only an explicit boundary
 // or reaching the root lets the composer safely target the main session.
 export function replySessionBranch(
@@ -68,8 +86,11 @@ export function replySessionBranch(
     const row = rows?.find((item) => item.id === id);
     if (!row || row.channelId !== channelId || row.threadRootId !== root)
       return null;
-    if (row.sessionBoundary)
-      return row.sessionBoundary === "agents" ? id : undefined;
+    if (row.sessionBoundary === "thread") return;
+    if (row.sessionBoundary === "agents")
+      return row.sessionRecipient
+        ? { id, recipient: row.sessionRecipient }
+        : id;
     if (row.inheritedSessionBranch !== undefined)
       return row.inheritedSessionBranch ?? undefined;
     id = row.replyParentId;

@@ -6562,6 +6562,13 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
       ["e", id, "", "reply"],
       ...(delivery ? [["buzz:subthread-audience", "agents", delivery]] : []),
     ]);
+  const other = eventDto(
+    message(author, channel, "Other agent", 6, [
+      ["e", root, "", "reply"],
+      ["p", keypair().pubkey],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]),
+  );
   const ask = reply(root, 2, "participants");
   const parent = ask.id;
   const answer = reply(parent, 3);
@@ -6570,7 +6577,7 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
   const rows = foldMessages(
     channel,
     keypair().pubkey,
-    [discussion, ask, answer, shared, nested],
+    [discussion, ask, answer, shared, nested, other],
     { includeReplies: true },
   );
   const targetFor = (id: string) =>
@@ -6582,10 +6589,12 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
     root,
     answer.id,
   );
+  let compacting = true;
   const { service, storage } = await setup({
     sessionAdmission: true,
     sessionControls: {
-      state: (_, place) => (place.root === parent ? "idle" : "compacting"),
+      state: (_, place) =>
+        place.root === parent || !compacting ? "idle" : "compacting",
       async run(_, _place, action, reset) {
         if (action === "new") await reset?.(async () => {});
       },
@@ -6601,10 +6610,20 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
   const receipt = (id: string) =>
     "buzz.agents.session-admission.v1:" +
     JSON.stringify(["route-conversation", bot, "example/echo", channel, id]);
+  const checkOther = async () => {
+    compacting = false;
+    await vi.waitFor(() =>
+      expect(service.sessionState(bot, targetFor(other.id))).toBe("idle"),
+    );
+    compacting = true;
+    expect(service.sessionState(bot, targetFor(other.id))).toBe("compacting");
+  };
+  await checkOther();
   await storage.set(
     receipt(parent),
     JSON.stringify({ root, parent, quiet: true }),
   );
+  await checkOther();
   const place = { channelId: channel, root };
   for (const target of [targetFor(parent), targetFor(answer.id), sheet]) {
     await vi.waitFor(() =>
