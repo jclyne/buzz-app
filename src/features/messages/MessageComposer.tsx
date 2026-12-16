@@ -2323,9 +2323,15 @@ function Composer({
   const quiet = !!canAskQuietly && !keepInThread && !alsoSendToChannel;
   const emptyDraft = untouchedDraft(value) && !sentFiles.length;
   useLayoutEffect(() => {
-    if (!canBroadcast || !presented || emptyDraft) setAlsoSendToChannel(false);
-    if (emptyDraft) setKeepInThread(false);
-  }, [canBroadcast, presented, emptyDraft]);
+    if (emptyDraft) {
+      setAlsoSendToChannel(false);
+      setKeepInThread(false);
+    } else if (alsoSendToChannel && (!canBroadcast || !presented)) {
+      // Clearing sharing automatically must not opt this draft into quiet delivery.
+      setAlsoSendToChannel(false);
+      setKeepInThread(true);
+    }
+  }, [alsoSendToChannel, canBroadcast, presented, emptyDraft]);
   const emojiCatalog = useSyncExternalStore(
     session.emoji.subscribe,
     session.emoji.snapshot,

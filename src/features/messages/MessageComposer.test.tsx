@@ -22781,9 +22781,10 @@ async function quietComposer() {
 }
 
 it.each([
-  { broadcast: false, hidden: false },
-  { broadcast: true, hidden: false },
-  { broadcast: true, hidden: true },
+  { broadcast: false, hidden: "never" },
+  { broadcast: true, hidden: "never" },
+  { broadcast: true, hidden: "during recovery" },
+  { broadcast: true, hidden: "after recovery" },
 ])(
   "keeps a quiet opt-out when retrying a failed upload (broadcast $broadcast, hidden $hidden)",
   async ({ broadcast, hidden }) => {
@@ -22797,11 +22798,19 @@ it.each([
     await within(h.form()).findByText("retry.txt");
     fireEvent.click(h.send());
     await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
-    if (hidden) h.present(false, false);
+    if (hidden === "during recovery") h.present(false, false);
     await act(async () => {
       h.uploadCalls[0]?.result.reject(new Error("relay down"));
     });
-    if (hidden) h.present(true);
+    if (hidden === "after recovery") {
+      await waitFor(() =>
+        expect(
+          screen.getByRole("checkbox", { name: "Also send to channel" }),
+        ).toBeChecked(),
+      );
+      h.present(false, false);
+    }
+    if (hidden !== "never") h.present(true);
     await userEvent.click(await screen.findByRole("button", { name: /Retry/ }));
     await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
     await act(async () => {
@@ -22811,7 +22820,8 @@ it.each([
     await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
     const tags = h.publish.mock.calls[0]?.[0].tags;
     expect(tags).toContainEqual(["p", first.pubkey]);
-    if (broadcast && !hidden) expect(tags).toContainEqual(["broadcast", "1"]);
+    if (broadcast && hidden === "never")
+      expect(tags).toContainEqual(["broadcast", "1"]);
     else expect(tags).not.toContainEqual(["broadcast", "1"]);
     expect(tags).not.toContainEqual([
       "buzz:subthread-audience",
