@@ -338,6 +338,9 @@ async function move(
   if (!carryBatch) {
     const confirmedMutes = readConfirmedMuted();
     if (!confirmedMutes) return { kind: "done" };
+    // Capture held IDs BEFORE awaiting `planCarryover` so a user read made
+    // while the planner awaits network I/O is never dropped as pre-carry.
+    const preCarryHeldIds = store.currentHeldIds();
     const plan = await source
       .planCarryover({
         channels: source.channels(),
@@ -347,7 +350,7 @@ async function move(
       .catch(() => ({ kind: "retry" as const }));
     if (isClosed() || plan.kind === "wait") return { kind: "done" };
     if (plan.kind === "retry") return { kind: "retry", retryAfterMs: 0 };
-    pending.preCarryHeldIds = store.currentHeldIds();
+    pending.preCarryHeldIds = preCarryHeldIds;
     carryBatch = plan.targets
       .filter((target) => isValidActivityChannelId(target.channelId))
       .map(carryUnread);

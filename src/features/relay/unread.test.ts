@@ -9730,3 +9730,297 @@ it("planCarryover closes all 7 carryover blockers: pinned floor, per-read 10 s l
     vi.useRealTimers();
   }
 });
+
+it("planCarryover preserves local-only explicit marks with empty synced maps, scans history behind viewer-authored previews on cut-off channels, resolves unseen read broadcasts when thread preview moved, and retries if reads change mid-plan", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+
+  // 1. P2 r4952253004: local-only channel mark with empty synced frontiers & overrides.
+  let localJournal: ReadJournal | undefined;
+  const chMarked = "88888888-8888-4888-8888-888888888801";
+  const chUnmarked = "88888888-8888-4888-8888-888888888802";
+  const localReads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async () => [],
+      sign: async () => {
+        throw new Error("Not signed here");
+      },
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => localJournal,
+      close() {},
+      async update(change) {
+        localJournal = readJournal(change(localJournal), viewer.pubkey);
+        return localJournal;
+      },
+    },
+    floor: () => 0,
+    now: () => 100,
+    debounceMs: 60_000,
+  });
+  const localUnread = createUnread({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] } as never,
+    reads: localReads,
+    channels: {
+      list: () => ({
+        status: "ready" as const,
+        channels: [chMarked, chUnmarked].map((id) => ({
+          id,
+          channelType: "stream" as const,
+          members: [viewer.pubkey],
+        })),
+      }),
+      subscribeList: () => () => {},
+    } as never,
+  });
+  try {
+    await localReads.ready;
+    await localUnread.capability.ensure();
+    await localUnread.capability.markUnreadLocal({
+      kind: "channel",
+      channelId: chMarked,
+    });
+    expect(Object.keys(localReads.state().frontiers)).toHaveLength(0);
+    expect(Object.keys(localReads.state().overrides)).toHaveLength(0);
+    const localPlan = await localUnread.planCarryover({
+      channels: [
+        { id: chMarked, dm: false },
+        { id: chUnmarked, dm: false },
+      ],
+      rows: activityRows([
+        { kind: "channel", id: chMarked, channelId: chMarked },
+        { kind: "channel", id: chUnmarked, channelId: chUnmarked },
+      ]),
+      muted: new Set(),
+    });
+    expect(localPlan).toEqual({
+      kind: "ready",
+      targets: [{ channelId: chMarked }],
+    });
+  } finally {
+    localUnread.dispose();
+  }
+
+  // 2. P2 r4952242405 (viewer-authored preview on cut-off channel),
+  //    P2 r4952252979 (unseen broadcast read in thread whose preview moved),
+  //    P2 r4952142683 (reads.version() changing mid-plan invalidates plan).
+  let cutJournal: ReadJournal | undefined;
+  const chOwnPreview = "88888888-8888-4888-8888-888888888803";
+  const chUnseenBroadcast = "88888888-8888-4888-8888-888888888804";
+  const ownPreview = message(viewer, chOwnPreview, "my post", 300);
+  const olderPeerPost = message(peer, chOwnPreview, "unread peer post", 150);
+  const tRoot = message(peer, chUnseenBroadcast, "thread root", 110);
+  const unseenBroadcast = message(peer, chUnseenBroadcast, "broadcast", 250, [
+    ["e", tRoot.id, "", "root"],
+    ["e", tRoot.id, "", "reply"],
+    ["broadcast", "1"],
+  ]);
+  const newerThreadReply = message(
+    peer,
+    chUnseenBroadcast,
+    "later reply",
+    260,
+    [
+      ["e", tRoot.id, "", "root"],
+      ["e", tRoot.id, "", "reply"],
+    ],
+  );
+  let seq = 1;
+  const filler = (ch: string) =>
+    Array.from(
+      { length: 300 },
+      (_, i) =>
+        ({
+          id: (seq++).toString(16).padStart(64, "0"),
+          pubkey: viewer.pubkey,
+          created_at: 200 + i,
+          kind: 9,
+          tags: [["h", ch]],
+          content: `f-${i}`,
+          sig: "0".repeat(128),
+        }) as unknown as RelayEvent,
+    );
+
+  const cutReads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async () => [],
+      sign: async () => {
+        throw new Error("Not signed here");
+      },
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => cutJournal,
+      close() {},
+      async update(change) {
+        cutJournal = readJournal(change(cutJournal), viewer.pubkey);
+        return cutJournal;
+      },
+    },
+    floor: () => 0,
+    now: () => 500,
+    debounceMs: 60_000,
+  });
+
+  let mutateDuringRead = false;
+  const cutUnread = createUnread({
+    viewer: viewer.pubkey,
+    reader: {
+      read: async (
+        filters: readonly {
+          ids?: readonly string[];
+          "#h"?: readonly string[];
+          limit?: number;
+        }[],
+      ) => {
+        const f = filters[0];
+        if (f?.["#h"] && f.limit !== 200) {
+          // Repair sample omits unseenBroadcast and olderPeerPost.
+          return [...filler(chOwnPreview), ...filler(chUnseenBroadcast)];
+        }
+        if (f?.ids?.includes(unseenBroadcast.id)) {
+          return [unseenBroadcast];
+        }
+        if (f?.["#h"]?.includes(chOwnPreview) && f.limit === 200) {
+          if (mutateDuringRead) {
+            mutateDuringRead = false;
+            await cutReads.read(chOwnPreview, 400, () => true);
+          }
+          return [olderPeerPost];
+        }
+        if (f?.["#h"]?.includes(chUnseenBroadcast) && f.limit === 200) {
+          return [];
+        }
+        return [];
+      },
+    } as never,
+    reads: cutReads,
+    channels: {
+      list: () => ({
+        status: "ready" as const,
+        channels: [chOwnPreview, chUnseenBroadcast].map((id) => ({
+          id,
+          channelType: "stream" as const,
+          members: [viewer.pubkey],
+        })),
+      }),
+      subscribeList: () => () => {},
+    } as never,
+  });
+  try {
+    await cutReads.ready;
+    await cutUnread.capability.ensure();
+    await cutReads.read(chOwnPreview, 100, () => true);
+    await cutReads.read(chUnseenBroadcast, 100, () => true);
+    await cutReads.read(`thread:${tRoot.id}`, 260, () => true);
+
+    const cutInput = {
+      channels: [
+        { id: chOwnPreview, dm: false },
+        { id: chUnseenBroadcast, dm: false },
+      ],
+      rows: activityRows([
+        {
+          kind: "channel",
+          id: chOwnPreview,
+          channelId: chOwnPreview,
+          preview: {
+            id: ownPreview.id,
+            pubkey: viewer.pubkey,
+            createdAt: ownPreview.created_at,
+          },
+        },
+        {
+          kind: "channel",
+          id: chUnseenBroadcast,
+          channelId: chUnseenBroadcast,
+          preview: {
+            id: unseenBroadcast.id,
+            pubkey: peer.pubkey,
+            createdAt: unseenBroadcast.created_at,
+          },
+        },
+        {
+          kind: "thread",
+          id: tRoot.id,
+          channelId: chUnseenBroadcast,
+          rootId: tRoot.id,
+          preview: {
+            id: newerThreadReply.id,
+            pubkey: peer.pubkey,
+            createdAt: newerThreadReply.created_at,
+          },
+        },
+      ]),
+      muted: new Set<string>(),
+    };
+
+    // First pass:
+    // - chOwnPreview carries (olderPeerPost at 150 behind viewer preview at 300)
+    // - chUnseenBroadcast does NOT carry (unseen broadcast at 250 read via
+    //   thread:260, no older posts after 100)
+    const plan = await cutUnread.planCarryover(cutInput);
+    expect(plan).toEqual({
+      kind: "ready",
+      targets: [{ channelId: chOwnPreview }],
+    });
+
+    // Second pass: if reads.version() mutates during an async history scan
+    // (user reads chOwnPreview while planCarryover is awaiting network I/O),
+    // planCarryover returns "retry" instead of a stale plan.
+    mutateDuringRead = true;
+    // Clear cache via a fresh preview ID so hasUnreadAfter runs again.
+    const cutInput2 = {
+      ...cutInput,
+      rows: activityRows([
+        {
+          kind: "channel",
+          id: chOwnPreview,
+          channelId: chOwnPreview,
+          preview: {
+            id: "d".repeat(64),
+            pubkey: viewer.pubkey,
+            createdAt: 310,
+          },
+        },
+        {
+          kind: "channel",
+          id: chUnseenBroadcast,
+          channelId: chUnseenBroadcast,
+          preview: {
+            id: unseenBroadcast.id,
+            pubkey: peer.pubkey,
+            createdAt: unseenBroadcast.created_at,
+          },
+        },
+        {
+          kind: "thread",
+          id: tRoot.id,
+          channelId: chUnseenBroadcast,
+          rootId: tRoot.id,
+          preview: {
+            id: newerThreadReply.id,
+            pubkey: peer.pubkey,
+            createdAt: newerThreadReply.created_at,
+          },
+        },
+      ]),
+    };
+    expect(await cutUnread.planCarryover(cutInput2)).toEqual({ kind: "retry" });
+    // Next pass recomputes with updated frontier (400) -> chOwnPreview no longer carried.
+    expect(await cutUnread.planCarryover(cutInput2)).toEqual({
+      kind: "ready",
+      targets: [],
+    });
+  } finally {
+    cutUnread.dispose();
+  }
+});

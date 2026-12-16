@@ -723,4 +723,57 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
     { channelId: DM },
     { channelId: CHANNEL, rootId: ROOT_B },
   ]);
+
+  // P2 r4952252989: 4 fast-clock messages + 1 honest-clock message matching
+  // the relay row's preview: preview is always included in the 4 anchors.
+  const honestLatest = message(peer, CHANNEL, "honest latest", 1796742805);
+  const skewed4 = Array.from({ length: 4 }, (_, i) =>
+    message(peer, CHANNEL, `fast-${i}`, 1796743400 + i),
+  );
+  const skewHarness = await setup(
+    [...skewed4, honestLatest],
+    [conversationRow(CHANNEL, { unread: true, preview: honestLatest.id })],
+  );
+  await skewHarness.loaded();
+  await skewHarness.unread.markTimelineRead(CHANNEL, [
+    ...skewed4.map((m) => m.id),
+    honestLatest.id,
+  ]);
+  expect(skewHarness.sent[0]).toHaveLength(4);
+  expect(
+    skewHarness.sent[0]?.map((intent) =>
+      "messageId" in intent ? intent.messageId : "",
+    ),
+  ).toContain(honestLatest.id);
+
+  // P2 r4952253017: cold Mark all as read with first Activity GET pending +
+  // concurrent markUnreadLocal(DM) made while waiting must NOT sweep DM.
+  let releaseFirstRead: (() => void) | undefined;
+  const coldRace = await setup();
+  const realReq = coldRace.relay.host.request;
+  let heldRead = false;
+  coldRace.relay.host.request = async (path, body, signal) => {
+    if (body === undefined && !heldRead) {
+      heldRead = true;
+      await new Promise<void>((resolve) => {
+        releaseFirstRead = resolve;
+      });
+    }
+    return realReq(path, body, signal);
+  };
+  const sweepP = coldRace.unread.markAllChannelsRead();
+  await vi.waitFor(() => expect(releaseFirstRead).toBeDefined());
+  // Mark DM unread while the first Activity GET is still pending.
+  await coldRace.unread.markUnreadLocal({ kind: "channel", channelId: DM });
+  releaseFirstRead?.();
+  await sweepP;
+  // First sent batch was the manual mark_unread on DM; the sweep batch must
+  // skip DM and mark only ROOT_B.
+  expect(coldRace.sent).toHaveLength(2);
+  expect(coldRace.sent[0]).toEqual([
+    { type: "mark_unread", target: { channelId: DM } },
+  ]);
+  expect(coldRace.sent[1]?.map((intent) => intent.target)).toEqual([
+    { channelId: CHANNEL, rootId: ROOT_B },
+  ]);
 });

@@ -538,3 +538,53 @@ it("drops restored mark_through on a carried scope after restart while keeping t
   expect(s2.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(true);
   c.dispose();
 });
+
+it("keeps a mark_through queued while planCarryover is suspended awaiting network I/O", async () => {
+  const { relay, store } = makeStore([
+    conversationRow(CHANNEL, { unread: true }),
+  ]);
+  await store.sync();
+  relay.write(applied(1)); // carry_unread
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  relay.write(applied(1)); // mark_through queued while planning was suspended
+  relay.read({ rows: [], totals: null, marker: "100.7" });
+
+  let resolvePlan: ((res: CarryoverPlanResult) => void) | undefined;
+  const c = createCarryover(
+    makeSource({
+      channels: [{ id: CHANNEL, dm: false }],
+      planCarryover: () =>
+        new Promise<CarryoverPlanResult>((resolve) => {
+          resolvePlan = resolve;
+        }),
+    }),
+    store,
+    () => 0,
+  );
+  const runP = c.run();
+  await vi.waitFor(() => expect(resolvePlan).toBeDefined());
+  // User reads CHANNEL while planCarryover is in flight.
+  await store.send([
+    {
+      type: "mark_through",
+      target: { channelId: CHANNEL },
+      messageId: hex("e"),
+    },
+  ]);
+  resolvePlan?.({ kind: "ready", targets: [{ channelId: CHANNEL }] });
+  await runP;
+  await store.whenFlushed();
+  expect(relay.writes().map((w) => w.body)).toEqual([
+    { intents: [{ type: "carry_unread", target: { channel_id: CHANNEL } }] },
+    {
+      intents: [
+        {
+          type: "mark_through",
+          target: { channel_id: CHANNEL },
+          message_id: hex("e"),
+        },
+      ],
+    },
+  ]);
+  c.dispose();
+});

@@ -668,9 +668,11 @@ export class ActivityStore {
    * restored at startup or saved by this window), so another window removing an
    * ID after acknowledging it prevents duplicate sends here. */
   private readonly persistedHeldIds = new Set<string>();
-  /** Scope keys (`channelId/rootId`) reported changed or removed by `since`
-   * reads since startup while restored marks remain unchecked. */
+  /** Scope keys (`channelId/rootId`) reported changed by `since` reads since
+   * startup while restored marks remain unchecked. */
   private readonly restoredSinceChanged = new Set<string>();
+  /** Scope keys explicitly removed via `page.removed` since startup. */
+  private readonly restoredRemovedScopes = new Set<string>();
   /** Latest `readSeq` (`since` or `fill`) that updated each row key, preventing
    * a slower POST's echoed rows from overwriting a newer `since` read. */
   private readonly rowReadSeq = new Map<string, number>();
@@ -1190,7 +1192,12 @@ export class ActivityStore {
         : []),
       ...bufferedAdded,
       ...(options?.addedHeld ?? []),
-      ...(options?.updatedHeld ?? []),
+      // Only append `updatedHeld` entries that were never persisted before;
+      // an already-persisted ID missing from `saved.held` was settled by
+      // another window and must never be recreated by a late retry.
+      ...(options?.updatedHeld ?? []).filter(
+        (entry) => !this.persistedHeldIds.has(entry.id),
+      ),
     ];
     for (const entry of additions) {
       if (!isPersistableHeld(entry.intent) || removed(entry.id)) continue;
@@ -1362,7 +1369,9 @@ export class ActivityStore {
         }
         if (removedEntries?.length) {
           for (const entry of removedEntries) {
-            this.rowReadSeq.delete(activityRowKey(entry));
+            // Keep `readSeq` on removed keys so a slower POST echo cannot
+            // re-insert a row that a newer `since` read already removed.
+            this.rowReadSeq.set(activityRowKey(entry), readSeq);
           }
         }
         if (this.held.some((entry) => entry.restored)) {
@@ -1374,9 +1383,10 @@ export class ActivityStore {
             );
           }
           for (const entry of removedEntries ?? []) {
-            this.restoredSinceChanged.add(
-              entry.kind === "thread" ? `*/${entry.id}` : `${entry.id}/`,
-            );
+            const removedKey =
+              entry.kind === "thread" ? `*/${entry.id}` : `${entry.id}/`;
+            this.restoredSinceChanged.add(removedKey);
+            this.restoredRemovedScopes.add(removedKey);
           }
         }
       } else {
@@ -1569,12 +1579,31 @@ export class ActivityStore {
   };
 
   /** Whether a startup-restored mark is superseded by newer relay state
-   * observed on this session's fresh read. */
-  private isRestoredStale(entry: HeldIntent): boolean {
+   * observed on this session's fresh read. `projectedUnread` tracks the
+   * cumulative expected unread state of earlier surviving restored entries on
+   * the same scope so an ordered pair (e.g. `mark_through` then `mark_unread`)
+   * is not broken by dropping the second mark as redundant. */
+  private isRestoredStale(
+    entry: HeldIntent,
+    projectedUnread: ReadonlyMap<string, boolean>,
+  ): boolean {
     const scopeKey = scopeKeyOf(entry.intent.target);
     const threadRemovedKey = entry.intent.target.rootId
       ? `*/${entry.intent.target.rootId}`
       : undefined;
+    const row = this.list.rowFor(entry.intent);
+    const wasRemoved =
+      this.restoredRemovedScopes.has(scopeKey) ||
+      (threadRemovedKey !== undefined &&
+        this.restoredRemovedScopes.has(threadRemovedKey));
+    if (entry.intent.type === "mark_read") {
+      // A per-message mention receipt is independent of later unrelated posts
+      // in the same channel; drop only when the scope was removed or read as a
+      // whole on another device.
+      if (wasRemoved || (!row && entry.at !== undefined)) return true;
+      if (row && !row.unread && entry.unread === true) return true;
+      return false;
+    }
     if (
       !entry.postWritePending &&
       (this.restoredSinceChanged.has(scopeKey) ||
@@ -1582,10 +1611,10 @@ export class ActivityStore {
           this.restoredSinceChanged.has(threadRemovedKey)))
     )
       return true;
-    const row = this.list.rowFor(entry.intent);
     if (!row) return entry.at !== undefined;
-    if (entry.intent.type === "mark_through" && !row.unread) return true;
-    if (entry.intent.type === "mark_unread" && row.unread) return true;
+    const effectiveUnread = projectedUnread.get(scopeKey) ?? row.unread;
+    if (entry.intent.type === "mark_through" && !effectiveUnread) return true;
+    if (entry.intent.type === "mark_unread" && effectiveUnread) return true;
     if (entry.at !== undefined) {
       if (row.at !== entry.at) return true;
     } else if (row.at > Math.floor(entry.queuedAt / 1000)) {
@@ -1630,6 +1659,7 @@ export class ActivityStore {
     this.flushingHeld = true;
     const epoch = this.epoch;
     const job = async () => {
+      let waitForRefresh = false;
       try {
         while (
           !this.closed &&
@@ -1662,13 +1692,25 @@ export class ActivityStore {
             if (!this.refreshed && !this.closed && epoch === this.epoch)
               await this.sync();
             if (this.closed || epoch !== this.epoch || !this.writesOpen) return;
-            if (!this.refreshed) return;
+            if (!this.refreshed) {
+              // Yield until `readAndApply()` succeeds after backoff instead of
+              // immediately re-entering `flushHeld()` from `finally`.
+              waitForRefresh = true;
+              return;
+            }
             const staleIds = new Set<string>();
+            const projectedUnread = new Map<string, boolean>();
             this.held = this.held
               .filter((entry) => {
-                if (entry.restored && this.isRestoredStale(entry)) {
+                if (!entry.restored) return true;
+                if (this.isRestoredStale(entry, projectedUnread)) {
                   staleIds.add(entry.id);
                   return false;
+                }
+                if (entry.intent.type === "mark_through") {
+                  projectedUnread.set(scopeKeyOf(entry.intent.target), false);
+                } else if (entry.intent.type === "mark_unread") {
+                  projectedUnread.set(scopeKeyOf(entry.intent.target), true);
                 }
                 return true;
               })
@@ -1676,6 +1718,7 @@ export class ActivityStore {
                 entry.restored ? { ...entry, restored: undefined } : entry,
               );
             this.restoredSinceChanged.clear();
+            this.restoredRemovedScopes.clear();
             if (staleIds.size) {
               this.persistQueue({ removeHeldIds: staleIds });
               this.healthSeq++;
@@ -1754,7 +1797,12 @@ export class ActivityStore {
               settledIds.add(entry.id);
               if (outcome === "applied") {
                 anyApplied = true;
-                if (this.list.matches(entry)) {
+                const currentRow = this.list.rowFor(entry.intent);
+                const newerRead =
+                  currentRow !== undefined &&
+                  (this.rowReadSeq.get(activityRowKey(currentRow)) ?? 0) >
+                    readSeqAtDispatch;
+                if (!newerRead && this.list.matches(entry)) {
                   const suppressedUnread =
                     entry.intent.type === "mark_unread" &&
                     laterThrough.has(scopeKeyOf(entry.intent.target));
@@ -1768,8 +1816,19 @@ export class ActivityStore {
           }
           if (anyApplied || rows.length) this.dirtySinceMarker = true;
           this.heldInFlight = [];
-          if (retry.length) {
-            this.held.unshift(...retry);
+          // Drop any retry entry whose ID was already settled and removed from
+          // shared storage by another window while our request was in flight.
+          let liveRetry = retry;
+          if (liveRetry.length && this.queueStorage()) {
+            const saved = loadQueue(this.storage.queue, this.storage.flags);
+            const storedIds = new Set(saved.held.map((entry) => entry.id));
+            liveRetry = liveRetry.filter(
+              (entry) =>
+                !this.persistedHeldIds.has(entry.id) || storedIds.has(entry.id),
+            );
+          }
+          if (liveRetry.length) {
+            this.held.unshift(...liveRetry);
             if (!this.writesOpen && this.held.length > MAX_HELD_INTENTS) {
               const drop = this.held.length - MAX_HELD_INTENTS;
               const dropped = this.held.splice(0, drop);
@@ -1777,10 +1836,10 @@ export class ActivityStore {
               for (const entry of dropped) settledIds.add(entry.id);
             }
           }
-          if (settledIds.size || retry.length) {
+          if (settledIds.size || liveRetry.length) {
             this.persistQueue({
               ...(settledIds.size ? { removeHeldIds: settledIds } : {}),
-              ...(retry.length ? { updatedHeld: retry } : {}),
+              ...(liveRetry.length ? { updatedHeld: liveRetry } : {}),
             });
           }
           if (settledApplied.length) {
@@ -1795,7 +1854,7 @@ export class ActivityStore {
           this.recordSettleDone(appliedRows);
           if (appliedRows.length || settledApplied.length) this.persist();
           this.emit();
-          if (retry.length) {
+          if (liveRetry.length) {
             const delay = retryDelay(error, ++this.heldFailures, this.random);
             this.heldRetryTimer = setTimeout(() => {
               this.heldRetryTimer = undefined;
@@ -1819,6 +1878,7 @@ export class ActivityStore {
         }
         if (
           !this.closed &&
+          !waitForRefresh &&
           this.writesOpen &&
           this.held.length &&
           !this.flushingHeld &&
@@ -2017,6 +2077,7 @@ export class ActivityStore {
     this.staleSyncAt = 0;
     this.rowReadSeq.clear();
     this.restoredSinceChanged.clear();
+    this.restoredRemovedScopes.clear();
     this.dirtySinceMarker = false;
     this.settleStarted.clear();
     this.list = new ActivityList();
@@ -2051,6 +2112,7 @@ export class ActivityStore {
     this.staleSyncAt = 0;
     this.rowReadSeq.clear();
     this.restoredSinceChanged.clear();
+    this.restoredRemovedScopes.clear();
     this.persistedHeldIds.clear();
     this.settleStarted.clear();
     clearTimeout(this.retryTimer);

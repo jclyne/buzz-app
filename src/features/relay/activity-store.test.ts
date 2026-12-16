@@ -2663,3 +2663,257 @@ test("keeps retrying held-behind-move marks past MAX_HELD_ATTEMPTS, sends >1,000
 
   vi.useRealTimers();
 });
+
+test("yields during first-refresh backoff without spinning, prevents late peer retries from recreating settled IDs, preserves ordered restored read->unread pairs and independent mark_read receipts, and protects same-preview and removed rows via rowReadSeq", async () => {
+  vi.useFakeTimers();
+  const now = 1_796_742_900_000;
+
+  // P1 r4952252929: restart with writesOpen + restored mark + first GET 429
+  // (30 s backoff) yields cleanly instead of spinning in a microtask loop,
+  // then flushes once the 30 s retry succeeds.
+  const backoffStorage = memoryStorage();
+  const rSeed = scriptedRelay();
+  rSeed.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sSeed = createTestStore({
+    host: rSeed.host,
+    storage: backoffStorage,
+    now: () => now,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sSeed.sync();
+  await sSeed.send([through(CHANNEL, hex("a"))]);
+  sSeed.dispose();
+
+  const rBackoff = scriptedRelay();
+  rBackoff.read({}, { status: 429, headers: { "retry-after": "30" } });
+  rBackoff.read({ rows: [], totals: null, marker: "100.6" });
+  rBackoff.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  rBackoff.read({ rows: [], totals: null, marker: "100.7" });
+  vi.setSystemTime(now);
+  const sBackoff = createTestStore({
+    host: rBackoff.host,
+    storage: backoffStorage,
+    now: () => Date.now(),
+    random: () => 0,
+    carried: true,
+    nipRsSettled: false,
+  });
+  await sBackoff.sync(); // 429 -> arms 30 s retry timer
+  sBackoff.setNipRsSettled(true); // triggers flushHeld while !refreshed & in backoff
+  await sBackoff.whenFlushed(); // resolves immediately (no infinite microtask loop!)
+  expect(rBackoff.writes()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await sBackoff.whenFlushed();
+  expect(rBackoff.writes()).toHaveLength(1);
+  expect(row(sBackoff, `channel:${CHANNEL}`)?.unread).toBe(false);
+
+  // P2 r4952252939: overlapping sends across Window A and Window B: A settles
+  // and removes the ID from storage, then B gets a delayed 429 -> B must NOT
+  // recreate the ID in storage or resend it.
+  const overlapStorage = memoryStorage();
+  const rOverlapSeed = scriptedRelay();
+  rOverlapSeed.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sOverlapSeed = createTestStore({
+    host: rOverlapSeed.host,
+    storage: overlapStorage,
+    now: () => now,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sOverlapSeed.sync();
+  await sOverlapSeed.send([through(CHANNEL, hex("a"))]);
+  sOverlapSeed.dispose();
+
+  const rWinA = scriptedRelay();
+  rWinA.read({ rows: [], totals: null, marker: "100.6" });
+  const gateA = holdWrites(rWinA);
+  rWinA.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  rWinA.read({ rows: [], totals: null, marker: "100.7" });
+  const winA = createTestStore({
+    host: rWinA.host,
+    storage: overlapStorage,
+    now: () => now,
+    random: () => 0,
+    carried: false,
+    nipRsSettled: true,
+  });
+  const rWinB = scriptedRelay();
+  rWinB.read({ rows: [], totals: null, marker: "100.6" });
+  const gateB = holdWrites(rWinB);
+  rWinB.write({}, { status: 429, headers: { "retry-after": "1" } });
+  const winB = createTestStore({
+    host: rWinB.host,
+    storage: overlapStorage,
+    now: () => now,
+    random: () => 0,
+    carried: false,
+    nipRsSettled: true,
+  });
+  await winA.sync();
+  await winB.sync();
+  winA.setCarried(true);
+  winB.setCarried(true);
+  await vi.waitFor(() => expect(gateA.waiting() && gateB.waiting()).toBe(true));
+  // Window A settles first and removes the ID from shared storage.
+  gateA.release();
+  await winA.whenFlushed();
+  expect(
+    (overlapStorage.queueValue as { held?: unknown[] })?.held,
+  ).toBeUndefined();
+  // Window B's overlapping request fails with 429: must NOT recreate the ID.
+  gateB.release();
+  await winB.whenFlushed();
+  expect(
+    (overlapStorage.queueValue as { held?: unknown[] })?.held,
+  ).toBeUndefined();
+  expect(winB.heldCount).toBe(0);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(rWinB.writes()).toHaveLength(1);
+
+  // P2 r4952252950: unread -> mark_through (429) -> mark_unread -> quit ->
+  // restart with empty `since` preserves BOTH marks in order so relay ends unread.
+  const pairStorage = memoryStorage();
+  const rPair1 = scriptedRelay();
+  rPair1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  rPair1.write({}, { status: 429, headers: { "retry-after": "60" } });
+  const sPair1 = createTestStore({
+    host: rPair1.host,
+    storage: pairStorage,
+    now: () => now,
+    random: () => 0,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await sPair1.sync();
+  await sPair1.send([through(CHANNEL, hex("a"))]);
+  await sPair1.send([{ type: "mark_unread", target: { channelId: CHANNEL } }]);
+  sPair1.dispose();
+
+  const rPair2 = scriptedRelay();
+  rPair2.read({ rows: [], totals: null, marker: "100.6" });
+  rPair2.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  rPair2.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
+  rPair2.read({ rows: [], totals: null, marker: "100.7" });
+  const sPair2 = createTestStore({
+    host: rPair2.host,
+    storage: pairStorage,
+    now: () => now,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await sPair2.sync();
+  await sPair2.whenFlushed();
+  expect(rPair2.writes().map((w) => w.body)).toEqual([
+    {
+      intents: [
+        {
+          type: "mark_through",
+          target: { channel_id: CHANNEL },
+          message_id: hex("a"),
+        },
+      ],
+    },
+    {
+      intents: [{ type: "mark_unread", target: { channel_id: CHANNEL } }],
+    },
+  ]);
+  expect(row(sPair2, `channel:${CHANNEL}`)?.unread).toBe(true);
+
+  // P2 r4952252960: restored `mark_read` mention receipt survives when an
+  // unrelated newer message N advances the channel row on restart.
+  const receiptStorage = memoryStorage();
+  const rRec1 = scriptedRelay();
+  rRec1.read(
+    firstPage([conversationRow(CHANNEL, { unread: true, preview: hex("a") })]),
+  );
+  const sRec1 = createTestStore({
+    host: rRec1.host,
+    storage: receiptStorage,
+    now: () => now,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sRec1.sync();
+  await sRec1.send([
+    { type: "mark_read", target: { channelId: CHANNEL }, messageId: hex("a") },
+  ]);
+  sRec1.dispose();
+
+  const rRec2 = scriptedRelay();
+  rRec2.read({
+    rows: [conversationRow(CHANNEL, { unread: true, preview: hex("b") })],
+    totals: totals({ channel: 1 }),
+    marker: "100.6",
+  });
+  rRec2.write(applied(1));
+  rRec2.read({ rows: [], totals: null, marker: "100.7" });
+  const sRec2 = createTestStore({
+    host: rRec2.host,
+    storage: receiptStorage,
+    now: () => now,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await sRec2.sync();
+  await sRec2.whenFlushed();
+  expect(rRec2.writes()).toHaveLength(1);
+  expect(rRec2.writes()[0]?.body).toEqual({
+    intents: [
+      {
+        type: "mark_read",
+        target: { channel_id: CHANNEL },
+        message_id: hex("a"),
+      },
+    ],
+  });
+
+  // P2 r4952252967: same-preview `since` marking unread (and `since` removing
+  // a row) arriving after POST dispatch is NOT clobbered by `this.list.intend`
+  // or a slow POST echo.
+  const samePreviewRelay = scriptedRelay();
+  samePreviewRelay.read(
+    firstPage([
+      conversationRow(CHANNEL, { unread: true, preview: hex("a") }),
+      conversationRow(DM, { kind: "dm", unread: true, preview: hex("b") }),
+    ]),
+  );
+  const samePreviewStore = createTestStore({
+    host: samePreviewRelay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await samePreviewStore.sync();
+  const slowGate = holdWrites(samePreviewRelay);
+  samePreviewRelay.write(
+    applied(2, [
+      conversationRow(CHANNEL, { unread: false, preview: hex("a") }),
+      conversationRow(DM, { kind: "dm", unread: false, preview: hex("b") }),
+    ]),
+  );
+  samePreviewRelay.read({
+    rows: [conversationRow(CHANNEL, { unread: true, preview: hex("a") })],
+    removed: [{ kind: "dm", id: DM }],
+    totals: totals({ channel: 1 }),
+    marker: "100.6",
+  });
+  samePreviewRelay.read({ rows: [], totals: null, marker: "100.7" });
+  const slowSend = samePreviewStore.send([
+    through(CHANNEL, hex("a")),
+    through(DM, hex("b")),
+  ]);
+  await vi.waitFor(() => expect(slowGate.waiting()).toBe(true));
+  await samePreviewStore.sync();
+  // While the write is still in flight, snapshot overlays `heldInFlight`; DM was already removed.
+  expect(row(samePreviewStore, `dm:${DM}`)).toBeUndefined();
+  slowGate.release();
+  await slowSend;
+  await samePreviewStore.whenFlushed();
+  // Once the slow POST finishes, neither `list.intend` nor the stale echo may
+  // overwrite the newer `since` unread flag or re-insert the removed DM.
+  expect(row(samePreviewStore, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(row(samePreviewStore, `dm:${DM}`)).toBeUndefined();
+
+  vi.useRealTimers();
+});
