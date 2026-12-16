@@ -135,8 +135,10 @@ it("keeps an indicator in each signed thread served by one turn", () => {
   expect(f.bubble(sibling)).toEqual([]);
   f.activity.dispose();
 });
-it("keeps a remote chat turn on its latest message without leaking thread summaries", () => {
+it("keeps a remote chat turn on its latest triggered message regardless of arrival order", () => {
   const f = fixture();
+  const third = "e".repeat(64);
+  const fourth = "f".repeat(64);
   f.message(request, "");
   f.message(sibling, "");
   f.send("turn_started");
@@ -147,8 +149,15 @@ it("keeps a remote chat turn on its latest message without leaking thread summar
   expect(
     threadWorkingAgents(f.snapshot(), [agent], "channel", request),
   ).toEqual([]);
+  // Out-of-order admission: fourth arrives before third, yet fourth stays owner.
+  f.send("turn_steered", "one", third);
+  f.send("turn_steered", "one", fourth);
+  f.message(fourth, "");
+  f.message(third, "");
+  expect(f.bubble(third)).toEqual([]);
+  expect(f.bubble(fourth)[0]?.working).toBe(true);
   f.send("turn_completed");
-  expect(f.bubble(sibling)).toEqual([]);
+  expect(f.bubble(fourth)).toEqual([]);
   f.activity.dispose();
 });
 

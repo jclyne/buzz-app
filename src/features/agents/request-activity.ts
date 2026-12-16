@@ -171,9 +171,13 @@ function indicatorKeys(snapshot: ActivitySnapshot) {
           (request) => request.threadRootId === request.messageId,
         );
       if (flat) {
-        const latest = turn.requests.at(-1);
-        if (latest)
-          claim(turn, flatLocal ? "" : turn.turnId, latest.messageId, 1);
+        const resolved = new Set(
+          turn.requests.map((request) => request.messageId),
+        );
+        const latest =
+          turn.triggeringEventIds?.filter((id) => resolved.has(id)).at(-1) ??
+          turn.requests.at(-1)?.messageId;
+        if (latest) claim(turn, flatLocal ? "" : turn.turnId, latest, 1);
       } else {
         for (const request of turn.requests)
           claim(turn, request.threadRootId, request.messageId, 1);

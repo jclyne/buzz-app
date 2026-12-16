@@ -15,8 +15,6 @@ import type { RelayData } from "../../src/features/relay/service";
 // the agent's memory.
 export const localAgentKey =
   "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-export const secondLocalAgentKey =
-  "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
 const resumable = import.meta.env.VITE_BUZZ_TEST_RESUME_AGENTS === true;
 const identityKey = "buzz-test-resumable-agent";
 let identities: AgentIdentity[] = resumable
@@ -77,21 +75,15 @@ export function localAgentsNative(): AgentsNative {
   return {
     list: async () => identities,
     create: async (relay, owner, type, name) => {
-      const pubkey = identities.some((row) => row.pubkey === localAgentKey)
-        ? secondLocalAgentKey
-        : localAgentKey;
       const identity = {
-        pubkey,
+        pubkey: localAgentKey,
         relay,
         owner,
         type,
         name,
         deleted: false,
       };
-      identities = [
-        ...identities.filter((row) => row.pubkey !== pubkey),
-        identity,
-      ];
+      identities = [identity];
       if (resumable)
         sessionStorage.setItem(identityKey, JSON.stringify(identities));
       return identity;

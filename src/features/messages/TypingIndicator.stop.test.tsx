@@ -132,13 +132,62 @@ it("keeps each agent's Stop in the chooser while several work, keeping keyboard 
   expect(screen.getByRole("button", { name: "Stop Agent" })).toBeVisible();
   f.update([], two);
   expect(screen.queryByRole("dialog")).toBeNull();
-  // A second request that cannot be stopped here also keeps the chooser.
-  const { stoppable: _stoppable, ...unstoppable } = localWork(agent, "second");
+  // A second request in a separate routed session that cannot be stopped keeps the chooser.
+  const { stoppable: _stoppable, ...unstoppable } = {
+    ...localWork(agent, "second"),
+    threadRootId: secondRoot,
+    physicalThreadRootId: root,
+  };
   f.update([], { local: [localWork(agent, "first"), unstoppable] });
   expect(
     screen.getByRole("button", { name: "Activity: Agent working" }),
   ).toHaveAttribute("aria-haspopup");
   expect(screen.queryByRole("button", { name: "Stop Agent" })).toBeNull();
+});
+
+it("keeps inline Stop on the active request while a follow-up queues in the same conversation", async () => {
+  const f = fixture();
+  const user = userEvent.setup();
+  const { interrupt, session } = stoppableSession(f);
+  const active = {
+    ...localWork(agent, "first"),
+    sourceRootId: null,
+    threadRootId: "first",
+  };
+  const queued = {
+    ...localWork(agent, "second"),
+    sourceRootId: null,
+    threadRootId: "second",
+    state: "waiting" as const,
+  };
+  f.update([], { local: [active, queued] });
+  render(
+    <TypingIndicator
+      session={session}
+      channelId="channel"
+      inFlow
+      openActivity={() => true}
+      canOpenActivity={() => true}
+    />,
+  );
+  const bubble = screen.getByRole("button", {
+    name: "Activity: Agent working",
+  });
+  expect(bubble).not.toHaveAttribute("aria-haspopup");
+  await user.click(screen.getByRole("button", { name: /^Stop Agent\b/ }));
+  expect(interrupt).toHaveBeenCalledExactlyOnceWith(agent, "channel", "first");
+  // If the indicator owner itself cannot be stopped, keep the chooser instead
+  // of binding inline Stop to another request.
+  const { stoppable: _stoppable, ...unstoppableOwner } = {
+    ...queued,
+    state: "working" as const,
+    step: { tool: "Read", target: "file.ts" },
+  };
+  f.update([], { local: [active, unstoppableOwner] });
+  expect(
+    screen.getByRole("button", { name: "Reading file.ts" }),
+  ).toHaveAttribute("aria-haspopup");
+  expect(screen.queryByRole("button", { name: /^Stop Agent\b/ })).toBeNull();
 });
 
 it("keeps the chooser in the channel when the agent also works in a thread", () => {

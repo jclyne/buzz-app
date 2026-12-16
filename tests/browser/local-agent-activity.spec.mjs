@@ -34,8 +34,6 @@ async function cancelPressOnStop(page, stop, controls, browserName) {
 
 const localAgentKey =
   "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-const secondLocalAgentKey =
-  "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
 
 // One real app-composition/geometry journey. Matrices stay in the host and
 // adapter tests; only native identity custody and the agent's external work are fake.
@@ -1080,12 +1078,8 @@ test.describe("A Solo chat turn's inline Stop", () => {
       ? "Alt+Tab"
       : "Tab";
   // Starts one working request. The follow-up, a plain message or a second
-  // request, brings the turn's cue to the end of the chat.
-  async function startTurn(
-    page,
-    app,
-    { followUpAgent, expectInline = true } = {},
-  ) {
+  // request the agent queues, brings the turn's cue to the end of the chat.
+  async function startTurn(page, app, { queued }) {
     await page.goto(app.origin);
     await openPage(page, "Messages");
     await page.getByRole("button", { name: /^Alpha\b/ }).click();
@@ -1093,14 +1087,6 @@ test.describe("A Solo chat turn's inline Stop", () => {
     await expect
       .poll(() => page.evaluate(() => !!window.localAgentFixture))
       .toBe(true);
-    if (followUpAgent === secondLocalAgentKey) {
-      await page.evaluate(async () => {
-        await window.localAgentFixture.services().agents.create({
-          type: "fixture.local-agent/tester",
-          name: "Second tester",
-        });
-      });
-    }
     const now = Math.floor(Date.now() / 1000);
     const request = app.sign({
       kind: 9,
@@ -1125,10 +1111,10 @@ test.describe("A Solo chat turn's inline Stop", () => {
       kind: 9,
       content: "Also, one more thing",
       created_at: now + 1,
-      tags: followUpAgent
+      tags: queued
         ? [
             ["h", "alpha"],
-            ["p", followUpAgent],
+            ["p", localAgentKey],
           ]
         : [["h", "alpha"]],
     });
@@ -1139,7 +1125,7 @@ test.describe("A Solo chat turn's inline Stop", () => {
       exact: true,
     });
     const stop = end.getByRole("button", { name: /^Stop Local tester\b/ });
-    if (expectInline) await expect(stop).toHaveCount(1);
+    await expect(stop).toHaveCount(1);
     return { request, followUp, bubble, stop };
   }
 
@@ -1149,7 +1135,7 @@ test.describe("A Solo chat turn's inline Stop", () => {
     browserName,
   }) => {
     const tab = tabKey(browserName);
-    const { bubble, stop } = await startTurn(page, app);
+    const { bubble, stop } = await startTurn(page, app, { queued: false });
     const controls = bubble.locator("..");
     const stopSlot = stop.locator("..");
     // At rest the bubble hugs its dots and Stop is hidden.
@@ -1205,69 +1191,38 @@ test.describe("A Solo chat turn's inline Stop", () => {
     }
   });
 
-  test("deduplicates a queued follow-up in a Solo chat and hands over once the first request ends", async ({
-    page,
-    app,
-  }) => {
-    const { request, followUp, bubble, stop } = await startTurn(page, app, {
-      followUpAgent: localAgentKey,
-      expectInline: false,
-    });
-    const next = page.locator(
-      `[data-channel-timeline] [data-message-id="${followUp.id}"]`,
-    );
-    const nextBubble = next.getByRole("button", {
-      name: /^View agent activity: Local tester\b/,
-    });
-    await expect
-      .poll(() =>
-        page.evaluate(() => window.localAgentFixture.pending().length),
-      )
-      .toBe(2);
-    // The follow-up shares the Solo chat's single indicator; Stop stays in the chooser.
-    await expect(nextBubble).toHaveCount(0);
-    await expect(stop).toHaveCount(0);
-    await expect(bubble).toHaveAttribute("aria-haspopup", "dialog");
-    await page.evaluate(
-      (id) => window.localAgentFixture.finish(id, true),
-      request.id,
-    );
-    await expect(nextBubble).toHaveCount(1);
-    await page.evaluate(
-      (id) => window.localAgentFixture.finish(id, true),
-      followUp.id,
-    );
-    await expect(nextBubble).toHaveCount(0);
-    await expect(bubble).toHaveCount(0);
-  });
-
-  // Stopping removes the end-of-chat bubble, and its focus moves to the next
-  // request's bubble. That bubble shows its Stop only when keyboard input
-  // stopped the first request.
+  // Stopping removes the end-of-chat bubble, promotes the queued follow-up to
+  // the single live bubble, and hands focus there. That bubble shows its Stop
+  // only when keyboard input stopped the first request.
   for (const input of ["pointer", "keyboard"]) {
-    test(`hands focus to the next request's bubble after a ${input} Stop`, async ({
+    test(`hands focus to the queued request's bubble after a ${input} Stop`, async ({
       page,
       app,
       browserName,
     }) => {
       const { request, followUp, bubble, stop } = await startTurn(page, app, {
-        followUpAgent: secondLocalAgentKey,
+        queued: true,
       });
       const next = page.locator(
         `[data-channel-timeline] [data-message-id="${followUp.id}"]`,
       );
-      const nextStop = next.getByRole("button", {
-        name: /^Stop Second tester/,
-      });
+      const nextStop = next.getByRole("button", { name: /^Stop Local tester/ });
       const nextBubble = next.getByRole("button", {
-        name: /^View agent activity: Second tester\b/,
+        name: /^View agent activity: Local tester\b/,
       });
-      await expect(nextStop).toHaveCount(1);
+      await expect
+        .poll(() =>
+          page.evaluate(() => window.localAgentFixture.pending().length),
+        )
+        .toBe(2);
+      // While the first request runs, the queued follow-up shares its indicator
+      // and renders no duplicate bubble, while inline Stop stays on the cue.
+      await expect(nextBubble).toHaveCount(0);
       // Its Stop sits about 3px below the bubble. Push the bubble a little
-      // further down, so the Stop is the button nearest the retiring
-      // end-of-chat bubble: the case where the handoff must skip it.
-      await nextBubble.evaluate((button) => {
-        button.style.translate = "0 8px";
+      // further down once it mounts, so the Stop is the button nearest the
+      // retiring end-of-chat bubble: the case where the handoff must skip it.
+      await page.addStyleTag({
+        content: `[data-message-id="${followUp.id}"] button[aria-label^="View agent activity:"] { translate: 0 8px; }`,
       });
       if (input === "pointer") {
         await bubble.hover({ position: { x: 8, y: 8 } });
@@ -1283,13 +1238,20 @@ test.describe("A Solo chat turn's inline Stop", () => {
       await expect
         .poll(() => page.evaluate(() => window.localAgentFixture.stopped()))
         .toEqual([request.id]);
+      await expect(nextStop).toHaveCount(1);
       // The bubble takes focus, never its Stop: after a pointer Stop that
-      // Stop is hidden, and Enter there would stop the other request unseen.
+      // Stop is hidden, and Enter there would stop the queued request unseen.
       await expect(nextBubble).toBeFocused();
       await expect(nextStop.locator("..")).toHaveCSS(
         "opacity",
         input === "pointer" ? "0" : "1",
       );
+      await page.evaluate(
+        (id) => window.localAgentFixture.finish(id, true),
+        followUp.id,
+      );
+      await expect(nextBubble).toHaveCount(0);
+      await expect(bubble).toHaveCount(0);
     });
   }
 });

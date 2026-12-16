@@ -37,10 +37,10 @@ import {
 } from "../profiles/target";
 import {
   currentActivity,
-  workingRequests,
   workingIndicators,
   type CurrentActivity,
 } from "../agents/current-activity";
+import { ownsIndicator } from "../agents/request-activity";
 import {
   localActivity,
   localWorkLabel,
@@ -736,13 +736,22 @@ export const TypingIndicator = memo(function TypingIndicator({
   // One agent with one stoppable request needs no chooser: the bubble opens
   // its Activity and offers Stop itself, as message activity does.
   const singleRequests =
-    agents.length === 1 && firstAgent ? controls.get(firstAgent) : undefined;
+    agents.length === 1 && firstAgent
+      ? controls
+          .get(firstAgent)
+          ?.filter(
+            ({ work }) =>
+              !work ||
+              !activity ||
+              ownsIndicator(activity, channelId, firstAgent, work.messageId),
+          )
+      : undefined;
   // Another request still needs the chooser, so the bubble never shows one
   // request while Stop ends another. Count threads too: a channel's Stop
   // controls reach its threads' work even where the bubble omits it.
   const otherWork =
     !!firstAgent &&
-    workingRequests(activity, firstAgent, channelId, threadRootId).filter(
+    workingIndicators(activity, firstAgent, channelId, threadRootId).filter(
       (ids) => !ids.some((id) => presentedRequests.has(`${firstAgent}\n${id}`)),
     ).length > 1;
   // The channel's own cue shows only top-level work; a Stop for a thread there
