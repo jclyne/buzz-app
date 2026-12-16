@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { messageActivity, messageWork } from "./message-activity";
 import { requestWork } from "../../features/agents/request-work";
+import { threadWorkingAgents } from "../../features/agents/thread-working";
 import type { RelaySession } from "../../features/relay/session";
 const request = "a".repeat(64),
   sibling = "b".repeat(64);
@@ -113,6 +114,56 @@ it("never uses typing as message association or resurrects an ended request", ()
       (e) => e.agent,
     ),
   ).toEqual(["agent"]);
+});
+
+it("keeps one local chat indicator and isolates the same trigger in another channel", () => {
+  const delivery = (
+    messageId: string,
+    channelId = "channel",
+    step?: { tool: string; target?: string },
+  ) => ({
+    agent: "agent",
+    scope: "test",
+    channelId,
+    messageId,
+    sourceRootId: null,
+    threadRootId: messageId,
+    state: "working" as const,
+    startedAt: 1,
+    ...(step ? { step } : {}),
+  });
+  const source = {
+    ...fixture(),
+    records: [],
+    turns: [
+      {
+        agent: "agent",
+        turnId: "remote-flat",
+        channelId: "channel",
+        timestamp: Date.now(),
+        state: "working" as const,
+        triggeringEventIds: [request, sibling],
+        requests: [
+          { messageId: request, threadRootId: request },
+          { messageId: sibling, threadRootId: sibling },
+        ],
+      },
+    ],
+    local: [
+      delivery(request),
+      delivery(sibling, "channel", { tool: "Read", target: "a.ts" }),
+      delivery(sibling, "other"),
+    ],
+  };
+  expect(messageActivity(source, "channel", request)).toEqual([]);
+  expect(messageActivity(source, "channel", sibling)).toHaveLength(1);
+  expect(messageActivity(source, "other", sibling)).toHaveLength(1);
+  expect(threadWorkingAgents(source, ["agent"], "channel", request)).toEqual(
+    [],
+  );
+  expect(threadWorkingAgents(source, ["agent"], "channel", sibling)).toEqual(
+    [],
+  );
 });
 
 it("passes stoppable through from the chosen local row and hides it once stopped", () => {

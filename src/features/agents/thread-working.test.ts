@@ -63,17 +63,14 @@ function fixture() {
       },
       generation,
     );
-  const message = (id = request, thread = root) => {
+  const message = (id = request, thread = root, channel = "channel") => {
     const event = {
       id,
       pubkey: agent,
       kind: 9,
       created_at: Date.now() / 1000,
       content: "work",
-      tags: [
-        ["h", "channel"],
-        ["e", thread, "", "reply"],
-      ],
+      tags: [["h", channel], ...(thread ? [["e", thread, "", "reply"]] : [])],
     };
     messages.set(id, event);
     activity.messagesChanged([event]);
@@ -138,6 +135,39 @@ it("keeps an indicator in each signed thread served by one turn", () => {
   expect(f.bubble(sibling)).toEqual([]);
   f.activity.dispose();
 });
+it("keeps a remote chat turn on its latest message without leaking thread summaries", () => {
+  const f = fixture();
+  f.message(request, "");
+  f.message(sibling, "");
+  f.send("turn_started");
+  expect(f.bubble()[0]?.working).toBe(true);
+  f.send("turn_steered", "one", sibling);
+  expect(f.bubble()).toEqual([]);
+  expect(f.bubble(sibling)[0]?.working).toBe(true);
+  expect(
+    threadWorkingAgents(f.snapshot(), [agent], "channel", request),
+  ).toEqual([]);
+  f.send("turn_completed");
+  expect(f.bubble(sibling)).toEqual([]);
+  f.activity.dispose();
+});
+
+it("prefers a signed request and retires a fallback rejected at message admission", () => {
+  const f = fixture();
+  f.send("turn_started", "pending", sibling, {
+    payload: { triggeringEventIds: [sibling], threadRootEventId: root },
+  });
+  expect(f.bubble(sibling)[0]?.working).toBe(true);
+  f.message();
+  f.send("turn_started");
+  expect(f.bubble()[0]?.working).toBe(true);
+  expect(f.bubble(sibling)).toEqual([]);
+  f.message(sibling, root, "other");
+  f.send("turn_completed");
+  expect(f.bubble(sibling)).toEqual([]);
+  f.activity.dispose();
+});
+
 it("associates late trigger content immediately, even after completion, without another heartbeat", () => {
   const f = fixture();
   f.send("turn_started");

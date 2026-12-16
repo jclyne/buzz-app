@@ -45,6 +45,8 @@ export type ActivityTurn = Readonly<{
   /** Retained independently of the bounded raw activity buffer. */
   outcome?: ReturnType<typeof terminalOutcome>;
   triggeringEventIds?: readonly string[];
+  /** First trigger awaiting message admission, or null once all were checked. */
+  pendingTrigger?: string | null;
   /** Multiple distinct starts reused this turn ID; request identity is ambiguous. */
   ambiguous?: boolean;
   /** Roots established from retained signed triggering messages, not typing. */
@@ -384,10 +386,14 @@ export function createAgentActivity(
       }
       const previous = projectedTurns.get(turn);
       const requests = turn.triggeringEventIds ? turn.requests : undefined;
+      const pendingTrigger = turn.triggeringEventIds
+        ? (turn.unresolvedTriggers?.[0] ?? null)
+        : undefined;
       if (
         previous &&
         previous.state === state &&
-        previous.requests === requests
+        previous.requests === requests &&
+        previous.pendingTrigger === pendingTrigger
       )
         return previous;
       const value = Object.freeze({
@@ -402,7 +408,12 @@ export function createAgentActivity(
         ...(turn.triggeringEventIds
           ? { triggeringEventIds: turn.triggeringEventIds }
           : {}),
-        ...(turn.triggeringEventIds ? { requests: turn.requests ?? [] } : {}),
+        ...(turn.triggeringEventIds
+          ? {
+              requests: turn.requests ?? [],
+              pendingTrigger: pendingTrigger ?? null,
+            }
+          : {}),
         state,
       });
       projectedTurns.set(turn, value);

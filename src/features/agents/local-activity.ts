@@ -876,6 +876,7 @@ export function breathing(row: Pick<LocalWork, "state" | "step"> | undefined) {
   return row?.state === "waiting" || (row?.state === "working" && !row.step);
 }
 
+// Keep sameRequestState in sync with the fields that can change the winner.
 export function activityRank(row: LocalWork) {
   if (row.state === "working") return row.step ? 4 : 3;
   if (row.state === "waiting") return 2;

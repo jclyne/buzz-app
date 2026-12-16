@@ -6,7 +6,7 @@ import {
   requestActivity,
   requestActivityState,
   triggeredAgents,
-  indicatorKeys,
+  ownsIndicator,
 } from "./request-activity";
 
 type Snapshot = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
@@ -115,8 +115,8 @@ export function indicatorWork(
       )
     )
       return true;
-    const keys = indicatorKeys(snapshot);
-    const matches = (id: string) => keys.has(`${work.agent}\n${id}`);
+    const matches = (id: string) =>
+      ownsIndicator(snapshot, channelId, work.agent, id);
     return typeof messageId === "string"
       ? matches(messageId)
       : messageId.some(matches);

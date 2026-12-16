@@ -6,6 +6,7 @@ import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { keypair, signed } from "../relay/testing";
 import { createTyping } from "../relay/typing";
+import { fixture } from "./typing-indicator-testing";
 import { useActivityIndicator } from "./use-activity-indicator";
 
 afterEach(() => {
@@ -80,4 +81,42 @@ it("shows typing only in its own conversation and thread until it expires", () =
   } finally {
     typing.dispose();
   }
+});
+
+it("keeps an old update idle when the current trigger is ambiguous", () => {
+  const f = fixture();
+  const update = row("old", thread);
+  const pulse = {
+    pubkey: agent.pubkey,
+    channelId: "here",
+    threadRootId: thread,
+  };
+  function Indicator() {
+    const live = useActivityIndicator(
+      f.session,
+      update,
+      true,
+      undefined,
+      "earlier",
+    );
+    return live ? <span>Working</span> : null;
+  }
+  f.update([pulse]);
+  render(<Indicator />);
+  expect(screen.getByText("Working")).toBeVisible();
+  f.update([pulse], {
+    turns: [
+      {
+        agent: agent.pubkey,
+        channelId: "here",
+        threadRootId: thread,
+        turnId: "turn",
+        timestamp: Date.now(),
+        state: "working",
+        ambiguous: true,
+        triggeringEventIds: ["new"],
+      },
+    ],
+  });
+  expect(screen.queryByText("Working")).toBeNull();
 });

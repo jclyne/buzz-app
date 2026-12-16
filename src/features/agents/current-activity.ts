@@ -4,7 +4,7 @@ import {
   localWorkMatchesThread,
   localWorkRoot,
 } from "./local-activity";
-import { indicatorKeys } from "./request-activity";
+import { ownsIndicator } from "./request-activity";
 import type { RelaySession } from "../relay/session";
 import type { TypingEntry } from "../relay/typing";
 import {
@@ -231,11 +231,12 @@ export function workingRequests(
 
 /** A turn with no known triggers still needs the conversation's cue. */
 export function workingIndicators(...args: Parameters<typeof workingRequests>) {
-  const [snapshot, agent] = args;
+  const [snapshot, agent, channelId] = args;
   if (!snapshot) return [];
-  const owners = indicatorKeys(snapshot);
   return workingRequests(...args).flatMap((ids) => {
-    const visible = ids.filter((id) => owners.has(`${agent}\n${id}`));
+    const visible = ids.filter((id) =>
+      ownsIndicator(snapshot, channelId, agent, id),
+    );
     return ids.length && !visible.length ? [] : [visible];
   });
 }

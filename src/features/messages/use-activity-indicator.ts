@@ -7,7 +7,8 @@ import {
   useChannelTypingSubscription,
 } from "../relay/use-channel-typing";
 import { useChannelActivitySnapshot } from "../agents/use-channel-agent-activity";
-import { currentActivity, workingIndicators } from "../agents/current-activity";
+import { ownsIndicator } from "../agents/request-activity";
+import { currentActivity, workingRequests } from "../agents/current-activity";
 import { useActivityTypingReplacement } from "../conversation/typing-presentation";
 
 const empty: readonly TypingEntry[] = [];
@@ -84,16 +85,23 @@ export function useActivityIndicator(
     if (!represented.has(agent) || !value.roots.some(matches)) return false;
     // Known local requests take precedence over conversation-only typing.
     // Yesterday's last activity row must not represent today's different turn.
-    if (!requestId) return true;
+    if (!requestId || !activity) return true;
     // Only work with no known request falls back to conversation scope.
-    const turns = workingIndicators(
+    const turns = workingRequests(
       activity,
       agent,
       row.channelId,
       row.threadRootId,
     ).filter((ids) => ids.length);
     return (
-      !turns.length || turns.some((ids) => ids.some((id) => requestIds.has(id)))
+      !turns.length ||
+      turns.some((ids) =>
+        ids.some(
+          (id) =>
+            requestIds.has(id) &&
+            ownsIndicator(activity, row.channelId, agent, id),
+        ),
+      )
     );
   });
   const liveAgents = liveDetails
