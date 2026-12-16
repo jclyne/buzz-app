@@ -8997,7 +8997,12 @@ it.each([true, false])(
     h.emit([...(retained ? [branch, answer] : []), other, update, unrelated]);
     const attention = (event: RelayEvent) =>
       h.session.unread.attention("room", event.id);
-    expect(attention(update).pending).toBe(true);
+    if (retained) {
+      expect(attention(branch).pending).toBe(true);
+      await vi.waitFor(() => expect(attention(branch).category).toBe("thread"));
+    } else {
+      expect(attention(update).pending).toBe(true);
+    }
     expect(attention(unrelated).pending).toBe(true);
     await vi.waitFor(() => {
       expect(attention(update)).toMatchObject({

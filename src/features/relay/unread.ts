@@ -3077,14 +3077,15 @@ export function createUnread({
     // fetched (so a reply still groups and opens, and the viewer may have
     // written it) and its replies are asked for (the viewer may have replied
     // on another branch).
-    const rootId = threadRootId === parentId ? undefined : threadRootId;
     const missing = branch && "missing" in branch ? branch.missing : undefined;
     const branchId = branch && "id" in branch ? branch.id : undefined;
+    const lookupParent = structuralRootId ?? missing ?? branchId ?? parentId;
+    const rootId = threadRootId === lookupParent ? undefined : threadRootId;
     const ids = new Set([structuralRootId ?? missing ?? parentId]);
     if (rootId && !structural(rootId)) ids.add(rootId);
     queued.set(key, {
       channelId,
-      parentId: structuralRootId ?? missing ?? branchId ?? parentId,
+      parentId: lookupParent,
       rootId,
       ids,
       // A follower only needs the ancestor first. If it reveals a quiet
