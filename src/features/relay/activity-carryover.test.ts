@@ -453,3 +453,47 @@ it("plans again when mutes change while the plan awaits I/O", async () => {
   ]);
   c.dispose();
 });
+
+it("plans again when mutes change before a failed carry batch is resent", async () => {
+  vi.useFakeTimers();
+  const { relay, store } = makeStore([
+    conversationRow(CHANNEL, { unread: true }),
+    conversationRow(DM, { kind: "dm", unread: true }),
+  ]);
+  await store.sync();
+  relay.write({}, { status: 503 }); // first carry batch fails
+  relay.write(applied(2)); // the replanned batch
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+
+  let muted = new Set<string>([DM]);
+  const plannedWith: string[][] = [];
+  const source = {
+    ...makeSource(),
+    muted: () => new Set(muted),
+    planCarryover: async ({
+      muted: planned,
+    }: {
+      muted: ReadonlySet<string>;
+    }) => {
+      plannedWith.push([...planned]);
+      const targets: ActivityTarget[] = [{ channelId: CHANNEL }];
+      if (!planned.has(DM)) targets.push({ channelId: DM });
+      return { kind: "ready" as const, targets };
+    },
+  } satisfies CarryoverSource;
+  const { carryover: c } = start(source, store);
+  store.settleMutes();
+  await c.run();
+  expect(store.isCarried).toBe(false);
+  muted = new Set();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() => expect(store.isCarried).toBe(true));
+  expect(plannedWith).toEqual([[DM], []]);
+  expect(relay.writes().at(-1)?.body).toEqual({
+    intents: [
+      { type: "carry_unread", target: { channel_id: CHANNEL } },
+      { type: "carry_unread", target: { channel_id: DM } },
+    ],
+  });
+  c.dispose();
+});

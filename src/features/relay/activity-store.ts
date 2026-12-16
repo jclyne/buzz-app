@@ -79,10 +79,6 @@ const RETRY_AFTER_MAX_MS = 60 * 60_000;
 /** Maximum intents held in memory while carryover or NIP-RS settle gates are
  * closed; past this cap, the oldest held intents are dropped. */
 export const MAX_HELD_INTENTS = 1_000;
-/** Maximum retry attempts per queued intent on persistent `unknown`/transient
- * failures before dropping it so a permanently broken intent cannot wedge the
- * write queue indefinitely. */
-export const MAX_HELD_ATTEMPTS = 8;
 /** Debounce delay for the post-write `since` read that refreshes totals after a
  * write batch settles, coalescing bursts into one `GET /me/activity?since=...`. */
 export const POST_WRITE_SYNC_DEBOUNCE_MS = 1_000;
@@ -223,10 +219,6 @@ type HeldIntent = Readonly<{
   /** Queued while writes were held behind carryover/NIP-RS settle (retried
    * without the open-write attempt cap). */
   duringHold?: true | undefined;
-  attempts?: number | undefined;
-  /** `readSeq` when a failed attempt was sent: a read started after it that
-   * changed this mark's row supersedes the retry. */
-  sentAtRead?: number | undefined;
 }>;
 
 /** The row an intent leaves until the relay answers. */
@@ -1039,8 +1031,6 @@ export class ActivityStore {
           this.writesOpen &&
           this.held.length
         ) {
-          this.dropSupersededRetries();
-          if (!this.held.length) break;
           const batch = this.held.splice(0, this.batchSize());
           this.heldInFlight = batch;
           const dispatchedAt = this.now();
@@ -1063,17 +1053,10 @@ export class ActivityStore {
           batch.forEach((entry, at) => {
             const outcome = outcomes[at];
             if (outcome === "unknown") {
-              const attempts = (entry.attempts ?? 0) + 1;
-              // Marks queued behind the carryover hold retry without limit.
-              if (
-                !terminal &&
-                (entry.duringHold || attempts < MAX_HELD_ATTEMPTS)
-              )
-                retry.push({
-                  ...entry,
-                  attempts,
-                  sentAtRead: readSeqAtDispatch,
-                });
+              // Marks queued behind the carryover hold retry until it lands.
+              // Any other mark is sent once, as on main: a retry could land
+              // over a newer change from another window or device.
+              if (!terminal && entry.duringHold) retry.push(entry);
               else this.heldDropped++;
               return;
             }
@@ -1128,21 +1111,6 @@ export class ActivityStore {
     this.writing = result.catch(() => {});
   }
 
-  /** Drops retries whose row a read started after the failed attempt changed
-   * (another device's mark, a new message): main sends such a mark once, and
-   * resending it would overwrite the newer state, so it fails toward unread. */
-  private dropSupersededRetries() {
-    this.held = this.held.filter((entry) => {
-      if (entry.sentAtRead === undefined) return true;
-      const row = this.list.rowFor(entry.intent);
-      const changed =
-        row !== undefined &&
-        (this.rowReadSeq.get(activityRowKey(row)) ?? 0) > entry.sentAtRead;
-      if (changed) this.heldDropped++;
-      return !changed;
-    });
-  }
-
   /** Up to `ACTIVITY_MAX_INTENTS` held marks, stopping before an opposite-
    * direction change (`mark_through` <-> `mark_unread`) on the same scope so
    * read position settles before a following unread flag (or vice versa). */
@@ -1172,9 +1140,9 @@ export class ActivityStore {
    * `MAX_HELD_INTENTS` only while writes are held behind carryover/NIP-RS) and
    * overlays it onto `snapshot()` without mutating the confirmed list before
    * relay confirmation. Once open, a mark goes out at once, or with the next
-   * batch while a POST is in flight; `unknown`/transient failures retry
-   * (without limit for marks held behind the move, up to `MAX_HELD_ATTEMPTS`
-   * otherwise) and terminal HTTP 400/404 responses are dropped. */
+   * batch while a POST is in flight. A mark held behind the move retries an
+   * `unknown`/transient failure until it lands; any other mark is sent once,
+   * and terminal HTTP 400/404 responses are dropped. */
   send = async (
     intents: readonly ReadIntent[],
     captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,

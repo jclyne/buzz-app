@@ -315,7 +315,11 @@ class RelayRows {
    * loaded AND one-time NIP-RS carryover has finished, so pre-migration
    * unreads never flash as read before `carry_unread` lands. */
   loaded() {
-    return this.store.isCarried && this.hasList();
+    return this.carried() && this.hasList();
+  }
+
+  carried() {
+    return this.store.isCarried;
   }
 
   row(target: ReadTarget) {
@@ -401,12 +405,14 @@ class ActivityIntents {
    * those in `channelIds` when given, otherwise the whole community. With
    * `beforeSec` (a cold load after the click), only rows that arrived before
    * the click's second: one from that second may be newer than anything shown,
-   * so it stays unread. */
+   * so it stays unread. Before carryover lands, read rows too: a pending
+   * `carry_unread` may still make them unread, and the mark queues after it. */
   all(channelIds?: ReadonlySet<string>, beforeSec?: number): ReadIntent[] {
+    const carried = this.rows.carried();
     return this.rows
       .all()
       .filter((row) => !channelIds || channelIds.has(row.channelId))
-      .filter((row) => row.unread)
+      .filter((row) => row.unread || !carried)
       .filter((row) => beforeSec === undefined || row.at < beforeSec)
       .flatMap((row) => this.throughRow(rowTarget(row)));
   }

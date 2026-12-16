@@ -132,6 +132,7 @@ async function setup(
   rows: unknown[] = ROWS,
   answer: Record<string, unknown>[] = [],
   saved?: unknown,
+  carried = true,
 ) {
   const relay = scriptedRelay();
   relay.read({
@@ -155,10 +156,10 @@ async function setup(
   const store = createTestStore({
     host: relay.host,
     storage: memoryStorage(saved),
-    carried: true,
+    carried,
     nipRsSettled: true,
   });
-  store.settleCarryover();
+  if (carried) store.settleCarryover();
   const base = nipRs();
   const byId = new Map(events.map((event) => [event.id, event]));
   const unread = createActivityUnread({
@@ -819,6 +820,27 @@ test("a Mark all as read on a list only hydrated from cache waits for a fresh re
   );
   expect(h.store.snapshot().status).toBe("ready");
   await h.unread.markAllChannelsRead();
+  await h.written(1);
+  expect(h.sent[0]).toEqual([
+    { type: "mark_through", target: { channelId: DM }, messageId: hex("d") },
+  ]);
+});
+
+test("a Mark all as read during carryover also marks rows the carry may make unread", async () => {
+  // The relay row is read, but NIP-RS still has the DM unread, so carryover
+  // will carry it; the click's mark must land after that carry.
+  const h = await setup(
+    [],
+    [conversationRow(DM, { kind: "dm", unread: false, preview: hex("d") })],
+    [],
+    undefined,
+    false,
+  );
+  await h.loaded();
+  await h.unread.markAllChannelsRead();
+  expect(h.relay.writes()).toHaveLength(0);
+  expect(h.store.heldCount).toBe(1);
+  h.store.settleCarryover(new Set([`${DM}/`]), h.store.heldCursor - 1);
   await h.written(1);
   expect(h.sent[0]).toEqual([
     { type: "mark_through", target: { channelId: DM }, messageId: hex("d") },

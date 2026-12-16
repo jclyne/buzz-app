@@ -311,6 +311,8 @@ type MoveOutcome = { kind: "done" } | { kind: "retry"; retryAfterMs: number };
 
 type PendingMove = {
   carries: readonly ReadIntent[] | undefined;
+  /** The muted set the pending `carries` were planned with. */
+  plannedMuted: ReadonlySet<string>;
   /** Scopes (`channelId/rootId`) carried as unread by this move, passed to
    * `store.settleCarryover()` so held `mark_through` intents queued before the
    * carry was computed never undo a carried unread. */
@@ -338,6 +340,11 @@ async function move(
     store.settleMutes();
   }
   if (isClosed() || !source.confirmed()) return { kind: "done" };
+  // The plan read mutes as they were when it started: a mute change since
+  // re-runs it (the change itself triggers the next attempt). Carries already
+  // applied stay applied; the new plan sends its own.
+  const mutesChanged = () => !sameSet(pending.plannedMuted, mutes.muted());
+  if (pending.carries && mutesChanged()) pending.carries = undefined;
   let carryBatch = pending.carries;
   if (!carryBatch) {
     const muted = mutes.muted();
@@ -355,9 +362,8 @@ async function move(
       .catch(() => ({ kind: "retry" as const }));
     if (isClosed() || plan.kind === "wait") return { kind: "done" };
     if (plan.kind === "retry") return { kind: "retry", retryAfterMs: 0 };
-    // The plan read mutes as they were when it started; a mute change while it
-    // awaited I/O re-runs it (the change itself triggers the next attempt).
-    if (!sameSet(muted, mutes.muted())) return { kind: "done" };
+    pending.plannedMuted = muted;
+    if (mutesChanged()) return { kind: "done" };
     pending.heldCursor = heldCursor;
     const targets = plan.targets.filter((target) =>
       isValidActivityChannelId(target.channelId),
@@ -367,6 +373,10 @@ async function move(
       pending.carriedScopes.add(`${target.channelId}/${target.rootId ?? ""}`);
   }
   const res = await settle(store, carryBatch);
+  if (mutesChanged()) {
+    pending.carries = undefined;
+    return { kind: "done" };
+  }
   if (!res.done) {
     pending.carries = res.remaining;
     return { kind: "retry", retryAfterMs: res.retryAfterMs };
@@ -393,6 +403,7 @@ export function createCarryover(
   let closed = false;
   const pending: PendingMove = {
     carries: undefined,
+    plannedMuted: new Set(),
     carriedScopes: new Set(),
     heldCursor: 0,
   };

@@ -2,7 +2,6 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FOCUS_SYNC_FLOOR_MS } from "./activity-binding";
 import {
   LIST_MAX_ROWS,
-  MAX_HELD_ATTEMPTS,
   MAX_HELD_INTENTS,
   POST_WRITE_SYNC_DEBOUNCE_MS,
 } from "./activity-store";
@@ -1212,7 +1211,7 @@ test("healthSnapshot counts each write outcome, read kind and failure, and a mar
   vi.advanceTimersByTime(250);
   gate.release();
   await sending;
-  // No scripted answer: a failed request, so the mark stays held as unknown.
+  // No scripted answer: a failed request, so the mark is dropped as unknown.
   const failing = store.send([through(DM, hex("d"))]);
   await gate.arrived();
   gate.release();
@@ -1224,8 +1223,8 @@ test("healthSnapshot counts each write outcome, read kind and failure, and a mar
     blocked: 1,
     invalid: 1,
     unknown: 1,
-    held: 1,
-    dropped: 0,
+    held: 0,
+    dropped: 1,
   });
   expect(health.reads).toMatchObject({
     fill: 2,
@@ -1260,18 +1259,15 @@ test("an HTTP 400 is terminal and does not stall the marks behind it", async () 
   });
 });
 
-test("a mark the relay keeps answering unknown is dropped after MAX_HELD_ATTEMPTS", async () => {
+test("a mark made with writes open is sent once, as on main", async () => {
   vi.useFakeTimers();
   const { relay, store } = loaded([conversationRow(DM, { kind: "dm" })]);
   await store.sync();
-  for (let i = 0; i < MAX_HELD_ATTEMPTS; i++)
-    relay.write({ outcomes: ["unknown"], rows: [] });
+  relay.write({ outcomes: ["unknown"], rows: [] });
   await store.send([through(DM, hex("b"))]);
-  for (let i = 1; i < MAX_HELD_ATTEMPTS; i++) {
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    await store.whenFlushed();
-  }
-  expect(relay.writes()).toHaveLength(MAX_HELD_ATTEMPTS);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  await store.whenFlushed();
+  expect(relay.writes()).toHaveLength(1);
   expect(store.heldCount).toBe(0);
   expect(store.healthSnapshot().writes.dropped).toBe(1);
 });
@@ -1471,7 +1467,7 @@ test("Clear cache forgets the IndexedDB list but keeps the flags, and a partitio
   expect(values.size).toBe(0);
 });
 
-test("marks held behind the move retry past MAX_HELD_ATTEMPTS", async () => {
+test("marks held behind the move retry until they land", async () => {
   vi.useFakeTimers();
   const holdRelay = scriptedRelay();
   holdRelay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
@@ -1484,19 +1480,19 @@ test("marks held behind the move retry past MAX_HELD_ATTEMPTS", async () => {
   });
   await holdStore.sync();
   await holdStore.send([through(CHANNEL, hex("a"))]);
-  for (let i = 0; i < MAX_HELD_ATTEMPTS + 2; i++) {
+  for (let i = 0; i < 10; i++) {
     holdRelay.write({}, { status: 503 });
   }
   holdRelay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
   holdRelay.read({ rows: [], totals: null, marker: "100.6" });
   holdStore.setNipRsSettled(true);
   holdStore.setCarried(true);
-  for (let i = 0; i < MAX_HELD_ATTEMPTS + 3; i++) {
+  for (let i = 0; i < 11; i++) {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
   }
   await holdStore.whenFlushed();
   expect(holdStore.healthSnapshot().writes.dropped).toBe(0);
-  expect(holdRelay.writes()).toHaveLength(MAX_HELD_ATTEMPTS + 3);
+  expect(holdRelay.writes()).toHaveLength(11);
   expect(row(holdStore, `channel:${CHANNEL}`)?.unread).toBe(false);
 });
 
