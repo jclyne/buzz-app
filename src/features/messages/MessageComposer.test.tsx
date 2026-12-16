@@ -10735,6 +10735,50 @@ it("keeps a plugin's later answers out of a scheduled message being edited", () 
   expect(h.input()).toHaveValue(scheduled);
 });
 
+it("keeps following a plugin's default after a scheduled edit restores a chip and is cancelled", () => {
+  const defaults = pluginDefault(second.pubkey);
+  const h = mount({ extensions: defaults.extensions });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("@Bea ");
+  const issue = {
+    kind: "plugin" as const,
+    id: "i",
+    label: "#123: Draft",
+    owner: "example/docs",
+  };
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"], ...messageTokenTags([issue])],
+        content: "See #123&#58; Draft now",
+      },
+    }),
+  );
+  expect(h.input()).toHaveValue("See #123: Draft now");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+  expect(h.input()).toHaveValue("@Bea ");
+  // Restoring the chip wasn't the viewer's edit, so the prefill still follows.
+  defaults.answer(first.pubkey);
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
 it.each([
   ["the default first", [first.pubkey, second.pubkey]],
   ["the default second", [second.pubkey, first.pubkey]],
