@@ -10,6 +10,7 @@ import {
   isValidActivityChannelId,
   type ActivityRow,
   type ActivityTarget,
+  type IntentOutcome,
   type ReadIntent,
 } from "./activity-api";
 import type { ActivityState, ActivityStore } from "./activity-store";
@@ -1219,4 +1220,287 @@ export function createCarryover(
     },
   };
   return carryover;
+}
+
+/** After mutes have moved, only preference changes made after the baseline are
+ * sent with `set_state`, so a mute set on another device is never undone by
+ * stale preferences. An unknown outcome stays unsettled until either a resend
+ * gets a known outcome or a post-write `since` read confirms the relay row. */
+export function followMutes(
+  store: ActivityStore,
+  muted: () => ReadonlySet<string> | undefined,
+  random: () => number = Math.random,
+) {
+  const follower = new MuteFollower(store, muted, random);
+  return Object.assign(follower.follow, {
+    hasUnsettled: () => follower.hasUnsettled(),
+    seedApplied: (applied: readonly SetState[]) =>
+      follower.seedApplied(applied),
+    dispose: () => follower.dispose(),
+  });
+}
+
+const relayListsMoved = (store: ActivityStore) =>
+  store.isMutesMoved && store.isRefreshed && store.relayStatus === "ready";
+
+class MuteFollower {
+  private running = false;
+  private again = false;
+  private failures = 0;
+  private baseline: Set<string> | undefined;
+  /** Channels whose last write outcome was `"unknown"`, mapped to the
+   * `sinceReadStarted` count when that unknown outcome arrived so neither a
+   * stale cached row nor an overlapping pre-write read can prematurely settle
+   * a reversed preference. */
+  private readonly unsettled = new Map<string, number>();
+  /** Last state confirmed written by an `"applied"` response, so a reversed
+   * preference never settles against a stale cached row before the post-write
+   * `since` read lands (e.g. when the write response omitted `rows`). */
+  private readonly written = new Map<string, SetState["state"]>();
+  /** Reused `set_state` intent objects per channel until settled or reversed,
+   * so `ActivityStore.countedUnknown` counts an unresolved mute once across
+   * backoff retries rather than once per retry attempt. */
+  private readonly pendingIntents = new Map<string, SetState>();
+  /** Channels whose pending mute was recorded in this session (not restored
+   * from a prior session), so only in-session undispatched changes are cleared
+   * if preferences revert to baseline before a write. */
+  private readonly recordedThisSession = new Set<string>();
+  private waiting: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
+
+  constructor(
+    private readonly store: ActivityStore,
+    private readonly muted: () => ReadonlySet<string> | undefined,
+    private readonly random: () => number,
+  ) {
+    const initial = muted();
+    if (initial) this.baseline = new Set(initial);
+  }
+
+  follow = () => {
+    if (this.closed) return;
+    if (this.waiting) {
+      // Persist preference changes for other channels immediately so quitting
+      // during a Retry-After backoff never loses them on restart.
+      this.recordPendingChanges();
+      return;
+    }
+    if (this.running) {
+      this.again = true;
+      this.recordPendingChanges();
+      return;
+    }
+    const changes = this.changes();
+    if (changes.length) this.start(changes);
+    else this.failures = 0;
+  };
+
+  private recordPendingChanges() {
+    const muted = this.muted();
+    if (!muted) return;
+    this.baseline ??= new Set(muted);
+    if (!this.store.isMutesMoved) return;
+    const candidates = new Set<string>([
+      ...muted,
+      ...this.baseline,
+      ...this.unsettled.keys(),
+      ...this.store.pendingMutes.keys(),
+    ]);
+    for (const channelId of candidates) {
+      const wanted = muted.has(channelId);
+      if (wanted === this.baseline.has(channelId)) {
+        // If a write for this channel is already in flight, persist the
+        // reversal immediately so quitting before its response arrives still
+        // reverses it on restart. Only clear an undispatched in-session entry.
+        if (this.pendingIntents.has(channelId)) {
+          if (isValidActivityChannelId(channelId))
+            this.store.setPendingMute(channelId, wanted ? "muted" : "default");
+        } else if (
+          this.recordedThisSession.has(channelId) &&
+          !this.unsettled.has(channelId) &&
+          this.store.pendingMutes.has(channelId)
+        ) {
+          this.recordedThisSession.delete(channelId);
+          this.store.clearPendingMute(channelId);
+        } else if (
+          !this.recordedThisSession.has(channelId) &&
+          this.store.pendingMutes.has(channelId) &&
+          isValidActivityChannelId(channelId)
+        ) {
+          // Restored entry toggled away and back to baseline before first sync:
+          // keep it persisted with the latest desired state.
+          this.store.setPendingMute(channelId, wanted ? "muted" : "default");
+        }
+        continue;
+      }
+      if (!isValidActivityChannelId(channelId)) continue;
+      if (!this.store.pendingMutes.has(channelId))
+        this.recordedThisSession.add(channelId);
+      this.store.setPendingMute(channelId, wanted ? "muted" : "default");
+    }
+  }
+
+  hasUnsettled() {
+    return this.unsettled.size > 0;
+  }
+
+  /** Seeds applied states from the initial one-time mute migration so an
+   * immediate reversal before the post-write `since` read lands cannot settle
+   * against a stale cached row. */
+  seedApplied(applied: readonly SetState[]) {
+    if (!applied.length) return;
+    this.baseline ??= new Set(this.muted() ?? []);
+    for (const { target, state } of applied) {
+      this.written.set(target.channelId, state);
+      if (state === "muted") this.baseline.add(target.channelId);
+      else this.baseline.delete(target.channelId);
+    }
+  }
+
+  dispose() {
+    this.closed = true;
+    clearTimeout(this.waiting);
+  }
+
+  private settle(
+    channelId: string,
+    state: SetState["state"],
+    written?: SetState["state"],
+    forceClearPending = false,
+  ) {
+    this.unsettled.delete(channelId);
+    this.pendingIntents.delete(channelId);
+    this.recordedThisSession.delete(channelId);
+    this.store.clearPendingMute(
+      channelId,
+      forceClearPending ? undefined : state,
+    );
+    if (written) this.written.set(channelId, written);
+    else this.written.delete(channelId);
+    if (state === "muted") this.baseline?.add(channelId);
+    else this.baseline?.delete(channelId);
+  }
+
+  private intentFor(channelId: string, state: SetState["state"]): SetState {
+    this.store.setPendingMute(channelId, state);
+    const existing = this.pendingIntents.get(channelId);
+    if (existing && existing.state === state) return existing;
+    const next: SetState = {
+      type: "set_state",
+      target: { channelId },
+      state,
+    };
+    this.pendingIntents.set(channelId, next);
+    return next;
+  }
+
+  private changes(): SetState[] {
+    const muted = this.muted();
+    if (!muted) return [];
+    this.baseline ??= new Set(muted);
+    if (!this.store.isMutesMoved) return [];
+    if (!relayListsMoved(this.store)) {
+      this.recordPendingChanges();
+      return [];
+    }
+    const rows = this.store.snapshot().rows;
+    const candidates = new Set<string>([
+      ...muted,
+      ...this.baseline,
+      ...this.unsettled.keys(),
+      ...this.store.pendingMutes.keys(),
+    ]);
+    const intents: SetState[] = [];
+    for (const channelId of candidates) {
+      const wanted = muted.has(channelId);
+      const unsettledAt = this.unsettled.get(channelId);
+      const persistedPending = this.store.pendingMutes.has(channelId);
+      const changed =
+        wanted !== this.baseline.has(channelId) ||
+        unsettledAt !== undefined ||
+        persistedPending;
+      if (!changed) continue;
+      const state: SetState["state"] = wanted ? "muted" : "default";
+      if (!isValidActivityChannelId(channelId)) {
+        this.settle(channelId, state, undefined, true);
+        continue;
+      }
+      const postWriteConfirmed =
+        unsettledAt === undefined ||
+        this.store.sinceReadCompleted > unsettledAt;
+      const lastWritten = this.written.get(channelId);
+      const row = conversationRow(rows, channelId);
+      if (
+        lastWritten === state &&
+        postWriteConfirmed &&
+        (!row || row.muted === wanted)
+      ) {
+        this.settle(channelId, state, state, true);
+        continue;
+      }
+      // Unlisted channels (newly joined, row still loading, or evicted past
+      // the row cap) cannot settle against a cached row: send `set_state`.
+      if (!row) {
+        intents.push(this.intentFor(channelId, state));
+        continue;
+      }
+      if (
+        wanted !== row.muted ||
+        !postWriteConfirmed ||
+        (lastWritten !== undefined && lastWritten !== state)
+      ) {
+        intents.push(this.intentFor(channelId, state));
+        continue;
+      }
+      this.settle(channelId, state, undefined, true);
+    }
+    return intents;
+  }
+
+  private start(changes: readonly SetState[]) {
+    this.running = true;
+    void this.send(changes).finally(() => {
+      this.running = false;
+      if (!this.again) return;
+      this.again = false;
+      this.follow();
+    });
+  }
+
+  private async send(changes: readonly SetState[]) {
+    const result = await this.store.carry(changes).catch(() => ({
+      outcomes: [] as readonly IntentOutcome[],
+      retryAfterMs: 0,
+      failed: true,
+      sinceReadStarted: this.store.sinceReadStarted,
+    }));
+    if (this.closed) return;
+    let lost = false;
+    const readSeq = result.sinceReadStarted;
+    changes.forEach(({ target, state }, index) => {
+      const outcome = result.outcomes[index];
+      if (outcome && outcome !== "unknown")
+        this.settle(
+          target.channelId,
+          state,
+          outcome === "applied" ? state : undefined,
+        );
+      else {
+        lost = true;
+        this.written.delete(target.channelId);
+        this.unsettled.set(target.channelId, readSeq);
+      }
+    });
+    if (!lost) {
+      this.failures = 0;
+      return;
+    }
+    this.waiting = setTimeout(
+      () => {
+        this.waiting = undefined;
+        this.follow();
+      },
+      Math.max(result.retryAfterMs, carryBackoff(this.failures++, this.random)),
+    );
+  }
 }

@@ -6,7 +6,11 @@
  * as soon as it can.
  */
 
-import { createCarryover, type CarryoverSource } from "./activity-carryover";
+import {
+  createCarryover,
+  followMutes,
+  type CarryoverSource,
+} from "./activity-carryover";
 import type { ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
@@ -21,6 +25,10 @@ const SEEN_LIMIT = 4096;
 export type RelayActivityBinding = Readonly<{
   store: ActivityStore;
   source: CarryoverSource;
+  /** Confirmed mute preferences for post-migration `MuteFollower`: continues
+   * reporting confirmed changes even if a later preferences refresh fails
+   * (whereas `source.muted` waits for `status === "ready"` for initial move). */
+  followerMuted?: () => ReadonlySet<string> | undefined;
   subscribeRoster(listener: () => void): () => void;
   subscribeMuted(listener: () => void): () => void;
   random?: () => number;
@@ -59,24 +67,70 @@ function joinWatcher(source: CarryoverSource, joined: () => void) {
 export function bindRelayActivity({
   store,
   source,
+  followerMuted,
   subscribeRoster,
   subscribeMuted,
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
 }: RelayActivityBinding) {
-  const carryover = createCarryover(source, store, random);
+  const mutes = followMutes(store, followerMuted ?? source.muted, random);
+  const carryover = createCarryover(
+    source,
+    store,
+    random,
+    (applied) => mutes.seedApplied(applied),
+    followerMuted,
+  );
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let mutesReady = false;
+  let lastSinceSeq = store.sinceReadCompleted;
+  let carryScheduled = false;
+  let closed = false;
   const sync = () => void store.sync();
-  const carry = () => void carryover.run();
+  /** Trigger `mutes()` only on the transition into ready-after-move or when an
+   * unsettled mute outcome gets a new post-write `since` read, avoiding a full
+   * row scan on every unrelated live message or read emit. */
+  const checkMutesReady = () => {
+    const ready =
+      store.isMutesMoved && store.isRefreshed && store.relayStatus === "ready";
+    const transitioned = ready && !mutesReady;
+    mutesReady = ready;
+    const sinceSeq = store.sinceReadCompleted;
+    const sinceAdvanced = sinceSeq > lastSinceSeq;
+    lastSinceSeq = sinceSeq;
+    if (transitioned || (sinceAdvanced && mutes.hasUnsettled())) mutes();
+  };
+  /** Coalesce bursty store, sync, roster, mute, and evidence signals into one
+   * carryover readiness check per microtask. */
+  const carry = () => {
+    if (closed || carryScheduled || store.isCarried) return;
+    carryScheduled = true;
+    queueMicrotask(() => {
+      carryScheduled = false;
+      if (closed || store.isCarried) return;
+      void carryover.run().then(checkMutesReady);
+    });
+  };
   const joined = joinWatcher(source, sync);
   const stops = [
-    store.subscribe(carry),
-    source.base.subscribeSync(carry),
+    store.subscribe(() => {
+      if (!store.isCarried) carry();
+      else checkMutesReady();
+    }),
+    source.base.subscribeSync(() => {
+      if (!store.isCarried) carry();
+    }),
     subscribeRoster(() => {
       joined();
-      carry();
+      if (!store.isCarried) carry();
     }),
-    subscribeMuted(carry),
+    subscribeMuted(() => {
+      mutes();
+      if (!store.isCarried) {
+        carryover.trackMutePreferences();
+        carry();
+      }
+    }),
     source.subscribeEvidence(() => {
       if (!store.isCarried) carry();
     }),
@@ -91,10 +145,12 @@ export function bindRelayActivity({
       reconnectTimer = setTimeout(sync, random() * RECONNECT_JITTER_MS);
     },
     dispose() {
+      closed = true;
       clearTimeout(reconnectTimer);
       target?.removeEventListener("focus", sync);
       for (const stop of stops) stop();
       carryover.dispose();
+      mutes.dispose();
       store.dispose();
     },
   };

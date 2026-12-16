@@ -5097,10 +5097,20 @@ export function createRelaySession(
       ? new Set(preferences.data?.muted ?? [])
       : undefined;
   };
+  const followerMutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    if (preferences.status === "unsupported") return new Set<string>();
+    // After an initial confirmed read, `setMute()` can still succeed while
+    // `status` stays `"error"` from a failed refresh (`!cached && data`).
+    return !preferences.cached && preferences.data
+      ? new Set(preferences.data.muted)
+      : undefined;
+  };
   relayBinding =
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
+      followerMuted: followerMutedPreference,
       source: {
         viewer: transport?.viewer ?? "",
         base: unread.capability,
