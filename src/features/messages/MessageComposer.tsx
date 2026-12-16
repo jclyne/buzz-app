@@ -319,6 +319,7 @@ const acceptedDrafts = new WeakMap<
   Map<string, AcceptedDraft>
 >();
 type RecoveredSend = {
+  keepInThread: boolean;
   draft: MentionDraft;
   picks?: DraftPicks;
   preparationError?: unknown;
@@ -2390,12 +2391,17 @@ function Composer({
   // remain the chat's current choices, including edits made during an upload.
   const reconcileDraft = useEffectEvent(
     (
-      restored?: MentionDraft,
-      recoveredPicks?: DraftPicks,
+      recovery?: RecoveredSend,
       deletedRevision?: string,
       // The draft was hidden until now, behind a message edit.
       hidden = false,
     ) => {
+      const restored = recovery?.draft;
+      function restoreChoices() {
+        if (!recovery) return;
+        setKeepInThread(recovery.keepInThread);
+        if (!stickyPicks) setPicks(recovery.picks ?? {});
+      }
       traceDraft(scope, draftKey, "reconcile", diagnosticEditor);
       if (
         submission ||
@@ -2418,8 +2424,8 @@ function Composer({
         if (current !== undefined) {
           setAccepted(undefined);
           loadSaved(current);
-          if (!stickyPicks && restored && current === JSON.stringify(restored))
-            setPicks(recoveredPicks ?? {});
+          if (restored && current === JSON.stringify(restored))
+            restoreChoices();
         }
         return;
       }
@@ -2434,8 +2440,7 @@ function Composer({
       if (current === revision.current) {
         // The storage listener usually loads the recovered revision before
         // its notification arrives.
-        if (!stickyPicks && recovering && !dirty.current)
-          setPicks(recoveredPicks ?? {});
+        if (recovering && !dirty.current) restoreChoices();
         return;
       }
       const empty =
@@ -2475,7 +2480,7 @@ function Composer({
         }
         return;
       } else loadSaved(current);
-      if (!stickyPicks && recovering) setPicks(recoveredPicks ?? {});
+      if (recovering) restoreChoices();
     },
   );
   const editingDraft = !!editing.target || !!replacing;
@@ -2494,7 +2499,6 @@ function Composer({
       (_key, removed) =>
         reconcileDraft(
           undefined,
-          undefined,
           removed?.find(({ key }) => key === draftKey)?.revision,
         ),
       draftKey,
@@ -2503,8 +2507,7 @@ function Composer({
     // The draft restored on leaving an edit was hidden throughout it, so a
     // fully saved one follows wherever focus lands afterwards.
     reconcileDraft(
-      deferredRecovery.current?.draft,
-      deferredRecovery.current?.picks,
+      deferredRecovery.current,
       undefined,
       wasEditing.current && !editingDraft,
     );
@@ -2519,7 +2522,7 @@ function Composer({
   const receiveRecovery = useEffectEvent((recovered: RecoveredSend) => {
     const hidden = editing.target || replacingRef.current;
     if (hidden) deferredRecovery.current = recovered;
-    reconcileDraft(recovered.draft, recovered.picks);
+    reconcileDraft(recovered);
     if (!hidden) {
       takeMissedRecovery(session, recoveryKey);
       setError(errorForRecovery(recovered.preparationError));
@@ -4760,6 +4763,7 @@ function Composer({
             notifyRecovered(session, recoveryKey, {
               draft: captured,
               picks: capturedPicks,
+              keepInThread,
               preparationError,
             });
             return true;

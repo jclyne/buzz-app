@@ -22780,6 +22780,32 @@ async function quietComposer() {
   return { h, control };
 }
 
+it("keeps a quiet opt-out when retrying a failed upload", async () => {
+  const { h, control } = await quietComposer();
+  fireEvent.click(control);
+  attachByPaste(h.input(), attachmentFile("retry.txt"));
+  await within(h.form()).findByText("retry.txt");
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.reject(new Error("relay down"));
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /Retry/ }));
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+  await act(async () => {
+    h.uploadCalls[1]?.result.resolve(uploadDescriptor("retry.txt"));
+  });
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const tags = h.publish.mock.calls[0]?.[0].tags;
+  expect(tags).toContainEqual(["p", first.pubkey]);
+  expect(tags).not.toContainEqual([
+    "buzz:subthread-audience",
+    "agents",
+    "participants",
+  ]);
+});
+
 it("defaults a single supported agent mention to a quiet subthread", async () => {
   const { h } = await quietComposer();
   fireEvent.click(h.send());
