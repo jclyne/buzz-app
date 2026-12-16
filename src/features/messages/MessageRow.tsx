@@ -1418,7 +1418,17 @@ function MessageRowContent({
   );
   const managementItems = (group: "more" | "edit") =>
     session && overflowItems === undefined ? (
-      <MessageManagementItems row={row} session={session} group={group} />
+      <MessageManagementItems
+        row={row}
+        session={session}
+        group={group}
+        canShowTitle={
+          layout === "timeline" &&
+          !!onOpenThread &&
+          !messageRenderer &&
+          (startsThreads || row.replyCount > 0)
+        }
+      />
     ) : undefined;
   const messageActions = (target?: ReactElement, withToolbar?: boolean) => (
     <MessageActionBar

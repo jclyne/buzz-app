@@ -413,6 +413,14 @@ async function edit() {
   expect(screen.queryByRole("dialog", { name: "Edit message" })).toBeNull();
 }
 
+it("omits Minimize when the surface cannot show a title but still offers editing", async () => {
+  await fixture();
+  await screen.findByRole("menuitem", { name: "Edit message" });
+  expect(
+    screen.queryByRole("menuitem", { name: "Minimize for everyone" }),
+  ).toBeNull();
+});
+
 it("edits in the composer, retains a rejected change and retries the same operation", async () => {
   const h = await fixture();
   await edit();

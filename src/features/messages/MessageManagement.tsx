@@ -575,6 +575,7 @@ export function MessageManagementItems({
   row: ChannelMessage;
   session: RelaySession;
   group: "more" | "edit";
+  canShowTitle?: boolean;
 }) {
   if (unsent(props.row))
     return group === "edit" ? <UnsentMessageItems {...props} /> : null;
@@ -732,9 +733,11 @@ function PinMessageItem({
 }
 
 function EditMessageItems({
+  canShowTitle,
   row,
   session,
 }: {
+  canShowTitle?: boolean;
   row: ChannelMessage;
   session: RelaySession;
 }) {
@@ -779,7 +782,7 @@ function EditMessageItems({
     (row.signerId ?? row.authorId) === session.viewer &&
     !row.threadRootId &&
     !row.messageData &&
-    (row.threadTitle || canClaimThreadTitle(row));
+    (row.threadTitle || (canShowTitle && canClaimThreadTitle(row)));
   const canDelete =
     ((writable && own) || !!authorization) && session.outbox?.supports(5);
   const act = (action: () => void) =>
