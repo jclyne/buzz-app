@@ -7,6 +7,7 @@ import { registerNavigationShortcuts } from "../../app/shortcuts";
 import {
   MESSAGE_TOKENS_TAG,
   MESSAGE_TOKENS_TEXT_TAG,
+  messageTokenTags,
   signedMessageTokenTags,
   tokensTextDigest,
 } from "./message-tokens";
@@ -22704,6 +22705,60 @@ it("never offers a scheduled edit to a send gate, which couldn't keep its send t
   await waitFor(() => expect(edit).toHaveBeenCalledOnce());
   expect(hold).not.toHaveBeenCalled();
   expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("sends no typing while a scheduled edit's chips come back, only for a real keystroke", async () => {
+  const typing = vi.fn(async () => {});
+  const schedules = { schedules: [] };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: { tools: none, inline: none },
+    session: {
+      ...h.session,
+      typing: { ...h.session.typing, send: typing },
+      scheduledSends: {
+        edit: vi.fn(async () => {}),
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true },
+      },
+    } as unknown as RelaySession,
+  });
+  // Its label's colon is escaped mid-line, so restoring it rewrites the text.
+  const issue = {
+    kind: "plugin" as const,
+    id: "i",
+    label: "#123: Draft",
+    owner: "example/docs",
+  };
+  const content = "See #123&#58; Draft now";
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"], ...messageTokenTags([issue])],
+        content,
+      },
+    }),
+  );
+  await waitFor(() => expect(h.input()).toHaveValue("See #123: Draft now"));
+  expect(typing).not.toHaveBeenCalled();
+  h.fill("See #123: Draft now!");
+  expect(typing).toHaveBeenCalledTimes(1);
 });
 
 function mountAccessory(component: ComponentType<ComposerAccessoryProps>) {
