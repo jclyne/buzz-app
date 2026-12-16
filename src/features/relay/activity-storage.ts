@@ -78,6 +78,22 @@ function safeRemove(key: string) {
   }
 }
 
+type ListDatabase = ReturnType<typeof openActivityDatabase>;
+
+const putList = async (db: ListDatabase, scope: string, value: unknown) => {
+  const record: SavedListRecord = { scope, bytes: byteSize(value), value };
+  await db.transact<void>("readwrite", ACTIVITY_STORE, (tx, done) => {
+    tx.objectStore(ACTIVITY_STORE).put(record);
+    done(undefined);
+  });
+};
+
+const deleteList = (db: ListDatabase, scope: string) =>
+  db.transact<void>("readwrite", ACTIVITY_STORE, (tx, done) => {
+    tx.objectStore(ACTIVITY_STORE).delete(scope);
+    done(undefined);
+  });
+
 /** Browser storage under one partition: the activity list lives in IndexedDB
  * when available (migrating and clearing any legacy `buzz-activity-v2:*`
  * `localStorage` entry) so a 5,000-row list never starves `localStorage`
@@ -85,95 +101,50 @@ function safeRemove(key: string) {
 export function browserActivityStorage(scope: string): ActivityStorage {
   const listKey = activityStorageKey(scope);
   const flagsKey = activityFlagsKey(scope);
-  let db: ReturnType<typeof openActivityDatabase> | undefined;
+  let db: ListDatabase | undefined;
   const database = () => {
     db ??= openActivityDatabase();
     return db;
   };
+  const loadList = async () => {
+    const found = await database().transact<SavedListRecord | undefined>(
+      "readonly",
+      ACTIVITY_STORE,
+      (tx, done, then) => then(tx.objectStore(ACTIVITY_STORE).get(scope), done),
+    );
+    if (found !== undefined) {
+      safeRemove(listKey);
+      return found.value;
+    }
+    const legacy = safeLoad(listKey);
+    if (legacy == null) return null;
+    // Persist the legacy list into IndexedDB BEFORE removing localStorage so
+    // a no-change upgrade launch or concurrent window never loads empty. A
+    // failed write keeps the legacy key.
+    try {
+      await putList(database(), scope, legacy);
+      safeRemove(listKey);
+    } catch {}
+    return legacy;
+  };
   return {
     load() {
       if (!hasIndexedDb()) return safeLoad(listKey);
-      return database()
-        .transact<{ found: boolean; value: unknown }>(
-          "readonly",
-          ACTIVITY_STORE,
-          (tx, done, then) => {
-            const store = tx.objectStore(ACTIVITY_STORE);
-            then(store.get(scope), (record: SavedListRecord | undefined) => {
-              if (record !== undefined) {
-                safeRemove(listKey);
-                done({ found: true, value: record.value });
-                return;
-              }
-              done({ found: false, value: null });
-            });
-          },
-        )
-        .then(async ({ found, value }) => {
-          if (found) return value;
-          const legacy = safeLoad(listKey);
-          if (legacy == null) return null;
-          // Persist legacy list into IndexedDB BEFORE removing localStorage so
-          // a no-change upgrade launch or concurrent window never loads empty.
-          let bytes = 0;
-          try {
-            bytes = byteSize(legacy);
-          } catch {
-            return legacy;
-          }
-          try {
-            await database().transact<void>(
-              "readwrite",
-              ACTIVITY_STORE,
-              (tx, done) => {
-                tx.objectStore(ACTIVITY_STORE).put({
-                  scope,
-                  bytes,
-                  value: legacy,
-                } satisfies SavedListRecord);
-                done(undefined);
-              },
-            );
-            safeRemove(listKey);
-          } catch {
-            // Keep legacy key intact if IndexedDB migration write fails.
-          }
-          return legacy;
-        })
-        .catch(() => safeLoad(listKey));
+      return loadList().catch(() => safeLoad(listKey));
     },
     save(value) {
       if (!hasIndexedDb()) return safeSave(listKey, value);
-      let bytes = 0;
-      try {
-        bytes = byteSize(value);
-      } catch {
-        return false;
-      }
-      return database()
-        .transact<boolean>("readwrite", ACTIVITY_STORE, (tx, done) => {
-          tx.objectStore(ACTIVITY_STORE).put({
-            scope,
-            bytes,
-            value,
-          } satisfies SavedListRecord);
-          done(true);
-        })
-        .then((ok) => {
-          if (ok) safeRemove(listKey);
-          return ok;
+      return putList(database(), scope, value)
+        .then(() => {
+          safeRemove(listKey);
+          return true;
         })
         .catch(() => false);
     },
     clear() {
       safeRemove(listKey);
       if (!hasIndexedDb()) return;
-      return database()
-        .transact<void>("readwrite", ACTIVITY_STORE, (tx, done) => {
-          tx.objectStore(ACTIVITY_STORE).delete(scope);
-          done(undefined);
-        })
-        .catch(() => {});
+      return deleteList(database(), scope).catch(() => {});
     },
     close() {
       db?.close();
@@ -222,10 +193,7 @@ export async function forgetActivityList(scope: string): Promise<void> {
   if (!hasIndexedDb()) return;
   const db = openActivityDatabase();
   try {
-    await db.transact<void>("readwrite", ACTIVITY_STORE, (tx, done) => {
-      tx.objectStore(ACTIVITY_STORE).delete(scope);
-      done(undefined);
-    });
+    await deleteList(db, scope);
   } finally {
     db.close();
   }

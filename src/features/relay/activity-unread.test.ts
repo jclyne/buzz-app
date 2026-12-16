@@ -139,10 +139,14 @@ async function setup(
   for (let i = 0; i < 8; i++)
     relay.read({ rows: [], totals: null, marker: `1.${i + 1}` });
   const request = relay.host.request;
+  const waiting: { count: number; go: () => void }[] = [];
   relay.host.request = (path, body, signal) => {
     const intents = (body as { intents?: unknown[] } | undefined)?.intents;
     if (intents) relay.write(applied(intents.length, answer));
-    return request(path, body, signal);
+    const response = request(path, body, signal);
+    for (const wait of waiting)
+      if (relay.writes().length >= wait.count) wait.go();
+    return response;
   };
   const store = createTestStore({
     host: relay.host,
@@ -181,6 +185,11 @@ async function setup(
       );
     },
     loaded: () => store.sync(),
+    /** Resolves once the relay has received `count` writes. */
+    written: (count: number) =>
+      relay.writes().length >= count
+        ? Promise.resolve()
+        : new Promise<void>((go) => waiting.push({ count, go })),
   };
 }
 
@@ -205,11 +214,8 @@ test("reading an older message while scrolled up leaves the row's newer message 
       },
     ],
   ]);
-  await vi.waitFor(() =>
-    expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(
-      true,
-    ),
-  );
+  await h.store.whenFlushed();
+  expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(true);
 });
 
 test("before the list loads, NIP-RS answers unchanged", async () => {
@@ -693,7 +699,7 @@ test("markTimelineRead sends every distinct known anchor so future-dated created
   ]);
 });
 
-test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the clock-skew window, and markAllChannelsRead waits for initial load instead of sending zero intents", async () => {
+test("markTimelineRead bounds a 152-message batch to the 4 newest anchors", async () => {
   const many = Array.from({ length: 152 }, (_, i) =>
     message(peer, CHANNEL, `m-${i}`, 1796742800 + i),
   );
@@ -703,8 +709,6 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
     CHANNEL,
     many.map((m) => m.id),
   );
-  expect(h.sent).toHaveLength(1);
-  expect(h.sent[0]).toHaveLength(4);
   expect(
     h.sent[0]?.map((intent) => ("messageId" in intent ? intent.messageId : "")),
   ).toEqual(
@@ -713,90 +717,87 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
       .reverse()
       .map((m) => m.id),
   );
+});
 
-  // Clicking Mark all as read before the store has hydrated/filled returns
-  // immediately (never locking the confirmation dialog) and sends the relay
-  // batch detached once the initial load finishes.
-  const cold = await setup();
-  expect(cold.store.relayStatus).toBe("empty");
-  await cold.unread.markAllChannelsRead();
-  await vi.waitFor(() => expect(cold.sent).toHaveLength(1));
-  expect(cold.sent[0]?.map((intent) => intent.target)).toEqual([
+test("markTimelineRead always sends the relay row's preview, even behind 4 fast-clock messages", async () => {
+  const honestLatest = message(peer, CHANNEL, "honest latest", 1796742805);
+  const skewed = Array.from({ length: 4 }, (_, i) =>
+    message(peer, CHANNEL, `fast-${i}`, 1796743400 + i),
+  );
+  const h = await setup(
+    [...skewed, honestLatest],
+    [conversationRow(CHANNEL, { unread: true, preview: honestLatest.id })],
+  );
+  await h.loaded();
+  await h.unread.markTimelineRead(CHANNEL, [
+    ...skewed.map((m) => m.id),
+    honestLatest.id,
+  ]);
+  expect(h.sent[0]).toHaveLength(4);
+  expect(
+    h.sent[0]?.map((intent) => ("messageId" in intent ? intent.messageId : "")),
+  ).toContain(honestLatest.id);
+});
+
+test("Mark all as read on a cold list returns at once, then sends the relay marks once the list loads", async () => {
+  const h = await setup();
+  expect(h.store.relayStatus).toBe("empty");
+  await h.unread.markAllChannelsRead();
+  await h.written(1);
+  expect(h.sent[0]?.map((intent) => intent.target)).toEqual([
     { channelId: DM },
     { channelId: CHANNEL, rootId: ROOT_B },
   ]);
+});
 
-  // P2 r4952252989: 4 fast-clock messages + 1 honest-clock message matching
-  // the relay row's preview: preview is always included in the 4 anchors.
-  const honestLatest = message(peer, CHANNEL, "honest latest", 1796742805);
-  const skewed4 = Array.from({ length: 4 }, (_, i) =>
-    message(peer, CHANNEL, `fast-${i}`, 1796743400 + i),
-  );
-  const skewHarness = await setup(
-    [...skewed4, honestLatest],
-    [conversationRow(CHANNEL, { unread: true, preview: honestLatest.id })],
-  );
-  await skewHarness.loaded();
-  await skewHarness.unread.markTimelineRead(CHANNEL, [
-    ...skewed4.map((m) => m.id),
-    honestLatest.id,
-  ]);
-  expect(skewHarness.sent[0]).toHaveLength(4);
-  expect(
-    skewHarness.sent[0]?.map((intent) =>
-      "messageId" in intent ? intent.messageId : "",
-    ),
-  ).toContain(honestLatest.id);
-
-  // P2 r4952253017 + brow blocker 4: cold Mark all as read with first Activity
-  // GET pending returns immediately (does not block dialog), and a concurrent
-  // markUnreadLocal(DM) made while the detached GET is pending is NOT swept.
-  let releaseFirstRead: (() => void) | undefined;
-  const coldRace = await setup();
-  const realReq = coldRace.relay.host.request;
-  let heldRead = false;
-  coldRace.relay.host.request = async (path, body, signal) => {
-    if (body === undefined && !heldRead) {
-      heldRead = true;
-      await new Promise<void>((resolve) => {
-        releaseFirstRead = resolve;
-      });
+test("a row marked unread while the cold list loads is not swept by Mark all as read", async () => {
+  const h = await setup();
+  const request = h.relay.host.request;
+  let firstReadStarted = () => {};
+  const started = new Promise<void>((go) => {
+    firstReadStarted = go;
+  });
+  let releaseFirstRead = () => {};
+  const gate = new Promise<void>((go) => {
+    releaseFirstRead = go;
+  });
+  let held = false;
+  h.relay.host.request = async (path, body, signal) => {
+    if (body === undefined && !held) {
+      held = true;
+      firstReadStarted();
+      await gate;
     }
-    return realReq(path, body, signal);
+    return request(path, body, signal);
   };
-  // Returns immediately even though the first Activity GET has not resolved yet!
-  await coldRace.unread.markAllChannelsRead();
-  await vi.waitFor(() => expect(releaseFirstRead).toBeDefined());
-  // Mark DM unread while the detached first Activity GET is still pending.
-  await coldRace.unread.markUnreadLocal({ kind: "channel", channelId: DM });
-  releaseFirstRead?.();
-  await vi.waitFor(() => expect(coldRace.sent).toHaveLength(2));
-  // First sent batch was the manual mark_unread on DM; the detached sweep batch
-  // skips DM and marks only ROOT_B.
-  expect(coldRace.sent[0]).toEqual([
+  await h.unread.markAllChannelsRead();
+  await started;
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: DM });
+  releaseFirstRead();
+  await h.written(2);
+  expect(h.sent[0]).toEqual([
     { type: "mark_unread", target: { channelId: DM } },
   ]);
-  expect(coldRace.sent[1]?.map((intent) => intent.target)).toEqual([
+  expect(h.sent[1]?.map((intent) => intent.target)).toEqual([
     { channelId: CHANNEL, rootId: ROOT_B },
   ]);
+});
 
-  // P2 r4952668720: cold Mark all as read leaves a DM that arrived AFTER the
-  // click (`row.at > clickedAtSec`) unread on the relay.
-  const futureAt = Math.floor(Date.now() / 1000) + 60;
+test("a cold Mark all as read leaves a row that arrived after the click unread", async () => {
   const freshDmRow = {
     ...conversationRow(DM, { kind: "dm", unread: true, preview: hex("d") }),
-    at: futureAt,
+    at: Math.floor(Date.now() / 1000) + 60,
   };
-  const arrivalRace = await setup(
+  const h = await setup(
     [],
     [
       freshDmRow,
       threadRow(ROOT_B, CHANNEL, { unread: true, preview: hex("b") }),
     ],
   );
-  await arrivalRace.unread.markAllChannelsRead();
-  await vi.waitFor(() => expect(arrivalRace.sent).toHaveLength(1));
-  expect(arrivalRace.sent[0]?.map((intent) => intent.target)).toEqual([
+  await h.unread.markAllChannelsRead();
+  await h.written(1);
+  expect(h.sent[0]?.map((intent) => intent.target)).toEqual([
     { channelId: CHANNEL, rootId: ROOT_B },
   ]);
 });

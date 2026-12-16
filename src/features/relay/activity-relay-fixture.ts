@@ -155,16 +155,26 @@ export const firstPage = (
   ...extra,
 });
 
-/** Holds every write until `release`; `waiting` says one is held. */
+/** Holds every write until `release`; `waiting` says one is held, and
+ * `arrived` resolves once one is. */
 export function holdWrites(relay: ReturnType<typeof scriptedRelay>) {
   const request = relay.host.request;
   const held: (() => void)[] = [];
+  const arrivals: (() => void)[] = [];
   relay.host.request = async (path, body, signal) => {
-    if (body !== undefined) await new Promise<void>((go) => held.push(go));
+    if (body !== undefined)
+      await new Promise<void>((go) => {
+        held.push(go);
+        for (const arrived of arrivals.splice(0)) arrived();
+      });
     return request(path, body, signal);
   };
   return {
     waiting: () => held.length > 0,
+    arrived: () =>
+      held.length > 0
+        ? Promise.resolve()
+        : new Promise<void>((arrived) => arrivals.push(arrived)),
     release: () => {
       for (const go of held.splice(0)) go();
     },

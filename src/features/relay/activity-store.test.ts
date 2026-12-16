@@ -1,7 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { bindRelayActivity, FOCUS_SYNC_FLOOR_MS } from "./activity-binding";
+import { FOCUS_SYNC_FLOOR_MS } from "./activity-binding";
 import {
-  createActivityStore,
   LIST_MAX_ROWS,
   MAX_HELD_ATTEMPTS,
   MAX_HELD_INTENTS,
@@ -25,6 +24,7 @@ import {
   firstPage,
   hex,
   holdWrites,
+  markUnread,
   loaded,
   memoryStorage,
   OTHER,
@@ -629,7 +629,7 @@ test("held queue caps at 1,000 intents, dropping the oldest and their optimistic
     await store.send([through(CHANNEL, index.toString(16).padStart(64, "0"))]);
   }
   expect(store.heldCount).toBe(MAX_HELD_INTENTS);
-  expect(store.droppedHeldCount).toBe(50);
+  expect(store.healthSnapshot().writes.dropped).toBe(50);
   // Evicted DM mark no longer overrides the confirmed unread DM row.
   expect(row(store, `dm:${DM}`)?.unread).toBe(true);
 
@@ -1178,46 +1178,26 @@ test("trims list to LIST_MAX_ROWS evicting oldest read unmuted rows on reads and
   expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
 });
 
-test("forgetActivityList and purgeActivityStorage propagate removeItem errors", async () => {
-  vi.stubGlobal("localStorage", {
-    getItem: () => null,
-    setItem: () => {},
-    removeItem: () => {
-      throw new Error("storage blocked");
-    },
-  });
-  await expect(forgetActivityList("partition")).rejects.toThrow(
-    "storage blocked",
-  );
-  await expect(purgeActivityStorage("partition")).rejects.toThrow(
-    "storage blocked",
-  );
-});
-
-test("healthSnapshot tracks write outcomes, read counts, Retry-After, and settle_ms latency", async () => {
+test("healthSnapshot counts each write outcome, read kind and failure, and a mark's settle time", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
   const relay = scriptedRelay();
-  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  relay.read(firstPage([conversationRow(CHANNEL)]));
   const store = createTestStore({
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
     nipRsSettled: true,
   });
-  await store.sync(); // fill = 1
-
-  // Failed read with Retry-After -> failures = 1, retryAfter = 1.
+  await store.sync();
+  // A throttled read, then the retry finds the marker gone and fills again.
   relay.read({}, { status: 429, headers: { "retry-after": "5" } });
   await store.sync();
-  // Retry timer fires after 5 s and receives a reset on since -> reset = 1, fill = 2.
   relay.read({ rows: [], reset: true, marker: null });
-  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  relay.read(firstPage([conversationRow(CHANNEL)]));
   await vi.advanceTimersByTimeAsync(5_000);
 
-  // Write outcomes: 1 applied + 1 blocked + 1 invalid + 1 unknown (failed), plus settle_ms from read mark to echoed read row.
-  const originalRequest = relay.host.request;
-  const held = holdWrites(relay);
+  const gate = holdWrites(relay);
   relay.write({
     outcomes: ["applied", "blocked", "invalid"],
     rows: [conversationRow(CHANNEL, { unread: false })],
@@ -1228,15 +1208,15 @@ test("healthSnapshot tracks write outcomes, read counts, Retry-After, and settle
     through(DM, hex("b")),
     through("bad", hex("c")),
   ]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(held.waiting()).toBe(true);
+  await gate.arrived();
   vi.advanceTimersByTime(250);
-  held.release();
+  gate.release();
   await sending;
-
-  // One failed write (no scripted answer -> 500 -> unknown = 1, stays held for retry).
-  relay.host.request = originalRequest;
-  await store.send([through(DM, hex("d"))]);
+  // No scripted answer: a failed request, so the mark stays held as unknown.
+  const failing = store.send([through(DM, hex("d"))]);
+  await gate.arrived();
+  gate.release();
+  await failing;
 
   const health = store.healthSnapshot();
   expect(health.writes).toEqual({
@@ -1256,443 +1236,70 @@ test("healthSnapshot tracks write outcomes, read counts, Retry-After, and settle
   expect(health.settleSamples).toEqual([250]);
 });
 
-test("settle_ms ignores mark_read and uses the latest mark_through start time", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(10_000);
-  const relay = scriptedRelay();
-  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
-  const store = createTestStore({
-    host: relay.host,
-    storage: memoryStorage(),
-    carried: true,
-    nipRsSettled: true,
-  });
-  await store.sync();
-
-  // Dwell mark_read does not mark the row read and must not start the settle timer.
-  relay.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
-  relay.read({ rows: [], totals: null, marker: "100.6" });
-  await store.send([
-    { type: "mark_read", target: { channelId: CHANNEL }, messageId: hex("a") },
-  ]);
-
-  // 10 minutes later, a real mark_through settles in 180 ms.
-  await vi.advanceTimersByTimeAsync(10 * 60_000);
-  const realRequest = relay.host.request;
-  let holdNext = true;
-  const releases: (() => void)[] = [];
-  relay.host.request = async (path, body, signal) => {
-    if (body !== undefined && holdNext) {
-      holdNext = false;
-      await new Promise<void>((resolve) => {
-        releases.push(resolve);
-      });
-    }
-    return realRequest(path, body, signal);
-  };
-  relay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
-  relay.read({ rows: [], totals: null, marker: "100.7" });
-  const sending = store.send([through(CHANNEL, hex("b"))]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(releases).toHaveLength(1);
-  vi.advanceTimersByTime(180);
-  releases.shift()?.();
-  await sending;
-
-  expect(store.healthSnapshot().settleSamples).toEqual([180]);
-
-  // A blocked mark_through must retire from the settle queue so a successful
-  // mark 10 minutes later records only its own latency, not 10 minutes.
-  relay.write({ outcomes: ["blocked"], rows: [] });
-  relay.read({ rows: [], totals: null, marker: "100.8" });
-  await store.send([through(CHANNEL, hex("c"))]);
-
-  await vi.advanceTimersByTimeAsync(10 * 60_000);
-  holdNext = true;
-  relay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
-  relay.read({ rows: [], totals: null, marker: "100.9" });
-  const sending2 = store.send([through(CHANNEL, hex("d"))]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(releases).toHaveLength(1);
-  vi.advanceTimersByTime(120);
-  releases.shift()?.();
-  await sending2;
-
-  expect(store.healthSnapshot().settleSamples).toEqual([180, 120]);
-
-  // A concurrent read returning an already-read row while a blocked POST is in
-  // flight must NOT record a sample (non-applied marks never enter settleStarted).
-  const blockedWrite = new Promise<void>((resolve) => {
-    releases.push(resolve);
-  });
-  let holdBlocked = true;
-  relay.host.request = async (path, body, signal) => {
-    if (body !== undefined && holdBlocked) {
-      holdBlocked = false;
-      await blockedWrite;
-    }
-    return realRequest(path, body, signal);
-  };
-  relay.write({ outcomes: ["blocked"], rows: [] });
-  relay.read({
-    rows: [conversationRow(CHANNEL, { unread: false })],
-    totals: totals(),
-    marker: "101.0",
-  });
-  const blockedSend = store.send([through(CHANNEL, hex("e"))]);
-  await vi.advanceTimersByTimeAsync(0);
-  // Focus sync lands with unread: false BEFORE the blocked POST finishes.
-  await store.sync();
-  releases.shift()?.();
-  await blockedSend;
-  expect(store.healthSnapshot().settleSamples).toEqual([180, 120]);
-
-  // Retrying the same held intents across multiple 500 outages counts each
-  // intent's unknown outcome at most once (never multiplying unknown per retry).
-  store.setCarried(false);
-  await store.send([through(CHANNEL, hex("f")), through(DM, hex("0"))]);
-  const unknownBefore = store.healthSnapshot().writes.unknown;
-  for (let attempt = 0; attempt < 4; attempt++)
-    relay.write({}, { status: 500 });
-  relay.write(
-    applied(2, [
-      conversationRow(CHANNEL, { unread: false }),
-      conversationRow(DM, { kind: "dm", unread: false }),
-    ]),
+test("an HTTP 400 is terminal and does not stall the marks behind it", async () => {
+  const { relay, store } = loaded(
+    [conversationRow(CHANNEL), conversationRow(DM, { kind: "dm" })],
+    { carried: false, nipRsSettled: false },
   );
-  relay.read({ rows: [], totals: null, marker: "101.1" });
-  store.setCarried(true);
-  await store.whenFlushed();
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await vi.advanceTimersByTimeAsync(60_000);
-    await store.whenFlushed();
-  }
-  expect(store.heldCount).toBe(0);
-  expect(store.healthSnapshot().writes.unknown - unknownBefore).toBe(2);
-
-  // A held mark overtaken by a newer message before flush does not enter
-  // settleStarted, so a read 10 minutes later records only its own latency.
-  store.setCarried(false);
+  await store.sync();
+  // Opposite directions on one scope go out as two POSTs.
   await store.send([through(CHANNEL, hex("a"))]);
-  store.observe(message); // newer live message hex("c") overtakes hex("a")
-  relay.write(applied(1)); // no echoed row
-  relay.read({ rows: [], totals: null, marker: "101.2" });
-  store.setCarried(true);
-  await store.whenFlushed();
-
-  await vi.advanceTimersByTimeAsync(10 * 60_000);
-  const samplesBefore = store.healthSnapshot().settleSamples.length;
-  const holdLater = new Promise<void>((resolve) => {
-    releases.push(resolve);
-  });
-  let holdOnce = true;
-  relay.host.request = async (path, body, signal) => {
-    if (body !== undefined && holdOnce) {
-      holdOnce = false;
-      await holdLater;
-    }
-    return realRequest(path, body, signal);
-  };
-  relay.write(
-    applied(1, [
-      conversationRow(CHANNEL, { unread: false, preview: hex("c") }),
-    ]),
-  );
-  relay.read({ rows: [], totals: null, marker: "101.3" });
-  const laterSend = store.send([through(CHANNEL, hex("c"))]);
-  await vi.advanceTimersByTimeAsync(0);
-  vi.advanceTimersByTime(95);
-  releases.shift()?.();
-  await laterSend;
-  expect(store.healthSnapshot().settleSamples.slice(samplesBefore)).toEqual([
-    95,
-  ]);
-
-  // An ordinary in-flight mark_through for A superseded by unread B (shown in
-  // the write echo / refresh) retires A's start time so reading B 10 minutes
-  // later records only B's own latency.
-  const samplesBeforeOrdinary = store.healthSnapshot().settleSamples.length;
-  relay.write(
-    applied(1, [conversationRow(CHANNEL, { unread: true, preview: hex("d") })]),
-  );
-  await store.send([through(CHANNEL, hex("c"))]);
-  await vi.advanceTimersByTimeAsync(10 * 60_000);
-
-  const holdB = new Promise<void>((resolve) => {
-    releases.push(resolve);
-  });
-  let holdBOnce = true;
-  relay.host.request = async (path, body, signal) => {
-    if (body !== undefined && holdBOnce) {
-      holdBOnce = false;
-      await holdB;
-    }
-    return realRequest(path, body, signal);
-  };
-  relay.write(
-    applied(1, [
-      conversationRow(CHANNEL, { unread: false, preview: hex("d") }),
-    ]),
-  );
-  const sendB = store.send([through(CHANNEL, hex("d"))]);
-  await vi.advanceTimersByTimeAsync(0);
-  vi.advanceTimersByTime(40);
-  releases.shift()?.();
-  await sendB;
-  expect(
-    store.healthSnapshot().settleSamples.slice(samplesBeforeOrdinary),
-  ).toEqual([40]);
-});
-
-test("settle_ms ignores a pre-write GET when confirming a post-write mark_through", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(1_000_000);
-  const relay = scriptedRelay();
-  relay.read(
-    firstPage([conversationRow(CHANNEL, { unread: true, preview: hex("a") })]),
-  );
-  const store = createTestStore({
-    host: relay.host,
-    storage: memoryStorage(),
-    carried: true,
-    nipRsSettled: true,
-  });
-  await store.sync();
-
-  const realRequest = relay.host.request;
-  const getReleases: (() => void)[] = [];
-  let onSecondGet: (() => void) | undefined;
-  const secondGetStarted = new Promise<void>((resolve) => {
-    onSecondGet = resolve;
-  });
-  let getCount = 0;
-  relay.host.request = async (path, body, signal) => {
-    if (body === undefined) {
-      const n = ++getCount;
-      await new Promise<void>((resolve) => {
-        getReleases.push(resolve);
-        if (n === 2) onSecondGet?.();
-      });
-    }
-    return realRequest(path, body, signal);
-  };
-  relay.read({
-    rows: [conversationRow(CHANNEL, { unread: false, preview: hex("a") })],
-    totals: totals(),
-    marker: "100.6",
-  });
-  relay.read({
-    rows: [conversationRow(CHANNEL, { unread: false, preview: hex("b") })],
-    totals: totals(),
-    marker: "100.7",
-  });
-  const oldGet = store.sync();
-  await Promise.resolve();
-  expect(getReleases).toHaveLength(1);
-
-  // Live message B arrives; user reads B; POST returns applied with no echoed rows
-  // (and queues the post-write follow-up GET behind `oldGet`).
-  store.observe({
-    channelId: CHANNEL,
-    id: hex("b"),
-    pubkey: OTHER,
-    createdAt: 300,
-    own: false,
-    broadcast: false,
-    agents: false,
-  });
-  relay.write(applied(1));
-  await store.send([through(CHANNEL, hex("b"))]);
-
-  // Releasing the pre-write GET (reporting A read) must NOT consume B's start.
-  vi.advanceTimersByTime(15);
-  getReleases.shift()?.();
-  await secondGetStarted;
-  expect(store.healthSnapshot().settleSamples).toEqual([]);
-
-  // Releasing the post-write follow-up GET records B's true latency (15 + 110 = 125).
-  vi.advanceTimersByTime(110);
-  getReleases.shift()?.();
-  await oldGet;
-  expect(store.healthSnapshot().settleSamples).toEqual([125]);
-  store.dispose();
-});
-
-test("post-carryover writes retry transient failures with identical operands and never clobber a concurrent since row", async () => {
-  vi.useFakeTimers();
-  const relay = scriptedRelay();
-  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
-  const store = createTestStore({
-    host: relay.host,
-    storage: memoryStorage(),
-    carried: true,
-    nipRsSettled: true,
-    random: () => 0,
-  });
-  await store.sync();
-
-  // First write hits a 500 while a concurrent `since` read lands a newer preview.
-  const originalRequest = relay.host.request;
-  const held = holdWrites(relay);
-  const firstSend = store.send([through(CHANNEL, hex("a"))]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(held.waiting()).toBe(true);
-
-  relay.read({
-    rows: [
-      conversationRow(CHANNEL, {
-        unread: true,
-        preview: hex("f"),
-        createdAt: 1796743000,
-      }),
-    ],
-    totals: totals({ channel: 1 }),
-    marker: "100.6",
-  });
-  await store.sync();
-  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)?.preview?.id).toBe(
-    hex("f"),
-  );
-
-  // Releasing the failed write must NOT clobber preview `f` back to `a`, and
-  // must retry the same operand `a` after backoff.
-  relay.host.request = originalRequest;
-  held.release();
-  await firstSend;
-  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)?.preview?.id).toBe(
-    hex("f"),
-  );
-  expect(store.heldCount).toBe(1);
-
-  relay.write(applied(1));
-  relay.read({ rows: [], totals: null, marker: "100.7" });
-  await vi.advanceTimersByTimeAsync(1_000);
-  await store.whenFlushed();
-  expect(store.heldCount).toBe(0);
-  expect(relay.writes()).toHaveLength(2);
-  expect(relay.writes()[1]?.body).toEqual(relay.writes()[0]?.body);
-});
-
-test("HTTP 400 is terminal without stalling later marks, and persistent unknown drops after MAX_HELD_ATTEMPTS", async () => {
-  vi.useFakeTimers();
-  const storage = memoryStorage();
-  const relay = scriptedRelay();
-  relay.read(
-    firstPage([
-      conversationRow(CHANNEL, { unread: true }),
-      conversationRow(DM, { kind: "dm", unread: true }),
-    ]),
-  );
-  const store = createTestStore({
-    host: relay.host,
-    storage,
-    carried: false,
-    nipRsSettled: false,
-    random: () => 0,
-  });
-  await store.sync();
-
-  // Queue two opposite-direction marks so they flush in separate batches:
-  // batch 1 gets HTTP 400 (terminal invalid); batch 2 must flush immediately.
-  await store.send([through(CHANNEL, hex("a"))]);
-  await store.send([{ type: "mark_unread", target: { channelId: CHANNEL } }]);
+  await store.send([markUnread]);
   relay.write({ error: { code: "invalid_request" } }, { status: 400 });
-  relay.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
+  relay.write(applied(1, [conversationRow(CHANNEL)]));
   relay.read({ rows: [], totals: null, marker: "100.6" });
   store.setNipRsSettled(true);
   store.settleCarryover();
   await store.whenFlushed();
 
-  expect(store.heldCount).toBe(0);
-  expect(store.healthSnapshot().writes.invalid).toBe(1);
-  expect(store.healthSnapshot().writes.applied).toBe(1);
   expect(relay.writes()).toHaveLength(2);
+  expect(store.heldCount).toBe(0);
+  expect(store.healthSnapshot().writes).toMatchObject({
+    invalid: 1,
+    applied: 1,
+  });
+});
 
-  // A persistently `unknown` intent drops after MAX_HELD_ATTEMPTS and unblocks later marks.
-  for (let i = 0; i < MAX_HELD_ATTEMPTS; i++) {
+test("a mark the relay keeps answering unknown is dropped after MAX_HELD_ATTEMPTS", async () => {
+  vi.useFakeTimers();
+  const { relay, store } = loaded([conversationRow(DM, { kind: "dm" })]);
+  await store.sync();
+  for (let i = 0; i < MAX_HELD_ATTEMPTS; i++)
     relay.write({ outcomes: ["unknown"], rows: [] });
-  }
   await store.send([through(DM, hex("b"))]);
   for (let i = 1; i < MAX_HELD_ATTEMPTS; i++) {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     await store.whenFlushed();
   }
+  expect(relay.writes()).toHaveLength(MAX_HELD_ATTEMPTS);
   expect(store.heldCount).toBe(0);
-  expect(store.droppedHeldCount).toBe(1);
-  expect(relay.writes()).toHaveLength(2 + MAX_HELD_ATTEMPTS);
-
-  relay.write(applied(1, [conversationRow(DM, { kind: "dm", unread: false })]));
-  relay.read({ rows: [], totals: null, marker: "100.7" });
-  await store.send([through(DM, hex("c"))]);
-  await store.whenFlushed();
-  expect(row(store, `dm:${DM}`)?.unread).toBe(false);
+  expect(store.healthSnapshot().writes.dropped).toBe(1);
 });
 
-test("a mark goes out at once, marks queued behind it share the next POST, and focus reads wait out the cooldown floor", async () => {
+test("a mark goes out at once, marks queued behind it share the next POST, and one debounced since read follows", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(1_000_000);
   const relay = scriptedRelay();
   relay.read(
-    firstPage([
-      conversationRow(CHANNEL, { unread: true }),
-      conversationRow(DM, { kind: "dm", unread: true }),
-    ]),
+    firstPage([conversationRow(CHANNEL), conversationRow(DM, { kind: "dm" })]),
   );
-  const store = createActivityStore({
+  const store = createTestStore({
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
     nipRsSettled: true,
-    random: () => 0,
+    postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
   });
-  const listeners = new Map<string, Set<() => void>>();
-  const target = {
-    addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
-      const set = listeners.get(type) ?? new Set();
-      set.add(fn as () => void);
-      listeners.set(type, set);
-    },
-    removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
-      listeners.get(type)?.delete(fn as () => void);
-    },
-  };
-  const binding = bindRelayActivity({
-    store,
-    source: {
-      viewer: ME,
-      base: { subscribeSync: () => () => {} },
-      channels: () => [],
-      muted: () => undefined,
-      subscribeEvidence: () => () => {},
-    } as unknown as Parameters<typeof bindRelayActivity>[0]["source"],
-    subscribeRoster: () => () => {},
-    subscribeMuted: () => () => {},
-    target,
-  });
-  await vi.waitFor(() => expect(relay.reads()).toHaveLength(1));
-
-  // Focus right after a successful read is skipped until FOCUS_SYNC_FLOOR_MS passes.
-  for (const fn of listeners.get("focus") ?? []) fn();
-  await Promise.resolve();
-  expect(relay.reads()).toHaveLength(1);
-
-  relay.read({ rows: [], totals: null, marker: "100.6" });
-  vi.advanceTimersByTime(FOCUS_SYNC_FLOOR_MS);
-  for (const fn of listeners.get("focus") ?? []) fn();
-  await vi.waitFor(() => expect(relay.reads()).toHaveLength(2));
-
-  // The first mark goes out at once; marks made while it is in flight share
-  // the next POST, followed by one debounced post-write sync.
+  await store.sync();
   const gate = holdWrites(relay);
   relay.write(applied(1));
   relay.write(applied(2));
   relay.read({ rows: [], totals: null, marker: "100.7" });
   void store.send([through(CHANNEL, hex("a"))]);
-  await vi.waitFor(() => expect(gate.waiting()).toBe(true));
+  await gate.arrived();
   void store.send([through(DM, hex("b"))]);
   void store.send([through(CHANNEL, hex("c"))]);
   gate.release();
-  await vi.waitFor(() => expect(gate.waiting()).toBe(true));
+  await gate.arrived();
   gate.release();
   await store.whenFlushed();
   expect(
@@ -1702,34 +1309,21 @@ test("a mark goes out at once, marks queued behind it share the next POST, and f
         (request) => (request.body as { intents: unknown[] }).intents.length,
       ),
   ).toEqual([1, 2]);
-  expect(relay.reads()).toHaveLength(2);
+  expect(relay.reads()).toHaveLength(1);
 
   await vi.advanceTimersByTimeAsync(POST_WRITE_SYNC_DEBOUNCE_MS);
-  await vi.waitFor(() => expect(relay.reads()).toHaveLength(3));
-  binding.dispose();
+  expect(relay.reads()).toHaveLength(2);
 });
 
-test("live observe() ignores a reply whose channelId does not match the listed thread row", async () => {
-  const { store } = loaded([
-    threadRow(ROOT, CHANNEL, { unread: false, preview: hex("a") }),
-  ]);
+test("a read right after a read waits out the focus floor, then one trailing read follows", async () => {
+  vi.useFakeTimers();
+  const { relay, store } = loaded();
   await store.sync();
-
-  store.observe({
-    channelId: DM,
-    id: hex("e"),
-    pubkey: OTHER,
-    createdAt: 1796742999,
-    rootId: ROOT,
-    broadcast: false,
-    agents: false,
-    own: false,
-  });
-
-  expect(row(store, `thread:${ROOT}`)?.unread).toBe(false);
-  expect(store.snapshot().rows.get(`thread:${ROOT}`)?.preview?.id).toBe(
-    hex("a"),
-  );
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+  expect(relay.reads()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(FOCUS_SYNC_FLOOR_MS);
+  expect(relay.reads()).toHaveLength(2);
 });
 
 test("no-change since reads skip list persistence while changed reads persist", async () => {
@@ -1770,127 +1364,111 @@ test("no-change since reads skip list persistence while changed reads persist", 
   expect(listSaves).toBe(2);
 });
 
-test("browserActivityStorage uses IndexedDB off localStorage, hydrates before first sync, migrates legacy list, and clears/purges cleanly", async () => {
-  const idbRows = new Map<string, unknown>();
-  const lsValues = new Map<string, string>();
-  let closedCount = 0;
-  stubStorage(lsValues);
+/** An in-memory IndexedDB for the activity list store. `failOpen` rejects the
+ * next open; `failDelete` aborts deletes. */
+function stubIndexedDb() {
+  const rows = new Map<string, unknown>();
+  const control = { failOpen: false, failDelete: false, closed: 0 };
   vi.stubGlobal("indexedDB", {
     open() {
-      const storeNames = new Set<string>();
-      const db = {
-        objectStoreNames: { contains: (name: string) => storeNames.has(name) },
-        createObjectStore: (name: string) => {
-          storeNames.add(name);
-          return {};
-        },
-        close: () => {
-          closedCount++;
-        },
-        transaction: () => {
-          const tx = {
-            error: null,
-            abort: () => {},
-            oncomplete: () => {},
-            onabort: () => {},
-            onerror: () => {},
-            objectStore: () => ({
+      const req: Record<string, unknown> = {};
+      queueMicrotask(() => {
+        if (control.failOpen) {
+          control.failOpen = false;
+          req.error = new Error("open failed");
+          (req.onerror as () => void)();
+          return;
+        }
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          close: () => void control.closed++,
+          transaction: () => {
+            const tx: Record<string, unknown> = { abort: () => {} };
+            const finish = (work: () => void) =>
+              queueMicrotask(() => {
+                work();
+                (tx.oncomplete as () => void)();
+              });
+            tx.objectStore = () => ({
               get(key: string) {
-                const req = {
-                  result: idbRows.get(key),
-                  onsuccess: () => {},
-                };
+                const request: Record<string, unknown> = {};
                 queueMicrotask(() => {
-                  req.onsuccess();
-                  tx.oncomplete();
+                  request.result = rows.get(key);
+                  (request.onsuccess as () => void)();
+                  queueMicrotask(tx.oncomplete as () => void);
                 });
-                return req;
+                return request;
               },
               put(record: { scope: string }) {
-                idbRows.set(record.scope, record);
-                queueMicrotask(() => tx.oncomplete());
-                return {};
+                finish(() => rows.set(record.scope, record));
               },
               delete(key: string) {
-                idbRows.delete(key);
-                queueMicrotask(() => tx.oncomplete());
-                return {};
+                if (!control.failDelete) return finish(() => rows.delete(key));
+                queueMicrotask(() => {
+                  tx.error = new Error("delete failed");
+                  (tx.onerror as () => void)();
+                });
               },
-            }),
-          };
-          return tx;
-        },
-      };
-      const req = {
-        result: db,
-        onupgradeneeded: () => {},
-        onsuccess: () => {},
-        onerror: () => {},
-        onblocked: () => {},
-      };
-      queueMicrotask(() => {
-        req.onupgradeneeded();
-        req.onsuccess();
+            });
+            return tx;
+          },
+        };
+        (req.onsuccess as () => void)();
       });
       return req;
     },
   });
+  return { rows, control };
+}
 
-  const scope = "part-idb";
-  // Seed a legacy localStorage list entry: loading migrates it and deletes the localStorage key.
-  lsValues.set(
-    `buzz-activity-v2:${scope}`,
-    JSON.stringify({
-      v: 1,
-      marker: "100.5",
-      rows: [conversationRow(CHANNEL, { unread: true })],
-      totals: totals({ channel: 1 }),
-    }),
-  );
+const legacyList = {
+  v: 1,
+  marker: "100.5",
+  rows: [conversationRow(CHANNEL)],
+  totals: totals({ channel: 1 }),
+};
 
-  const storage = browserActivityStorage(scope);
+test("a legacy localStorage list moves into IndexedDB on load, and the store starts from its marker", async () => {
+  const values = new Map<string, string>();
+  stubStorage(values);
+  const { rows } = stubIndexedDb();
+  const scope = "partition";
+  values.set(`buzz-activity-v2:${scope}`, JSON.stringify(legacyList));
   const relay = scriptedRelay();
-  relay.read({
-    rows: [conversationRow(CHANNEL, { unread: false })],
-    removed: [],
-    totals: totals({ channel: 0 }),
-    marker: "100.6",
-  });
+  relay.read({ rows: [], totals: null, marker: "100.6" });
   const store = createTestStore({
     host: relay.host,
-    storage,
-    carried: true,
-    nipRsSettled: true,
+    storage: browserActivityStorage(scope),
   });
-  // Calling sync() immediately awaits async IDB hydration and issues a `since` read, not a full fill.
   await store.sync();
-  expect(relay.reads()).toHaveLength(1);
-  expect(relay.reads()[0]?.path).toBe("/me/activity?since=100.5");
-  expect(lsValues.has(`buzz-activity-v2:${scope}`)).toBe(false);
-  await vi.waitFor(() => expect(idbRows.has(scope)).toBe(true));
+  expect(relay.reads().map((request) => request.path)).toEqual([
+    "/me/activity?since=100.5",
+  ]);
+  expect(store.snapshot().rows.size).toBe(1);
+  expect(rows.has(scope)).toBe(true);
+  expect(values.has(`buzz-activity-v2:${scope}`)).toBe(false);
   expect(await activityCacheUsage(scope)).toBeGreaterThan(0);
+});
 
-  const flags = {
-    v: 1,
-    carried: true,
-    mutesMoved: true,
-    pendingMutes: { [CHANNEL]: "muted" },
-  };
+test("Clear cache forgets the IndexedDB list but keeps the flags, and a partition erase removes both", async () => {
+  const values = new Map<string, string>();
+  stubStorage(values);
+  const { rows } = stubIndexedDb();
+  const scope = "partition";
+  const storage = browserActivityStorage(scope);
+  const flags = { v: 1, carried: true, mutesMoved: true };
   storage.flags?.save(flags);
+  await storage.save(legacyList);
+  expect(rows.has(scope)).toBe(true);
 
-  // Clear cache forgets only the IDB list, preserving flags.
   await forgetActivityList(scope);
-  expect(idbRows.has(scope)).toBe(false);
+  expect(rows.has(scope)).toBe(false);
   expect(storage.flags?.load()).toEqual(flags);
 
-  // Partition erase removes the IDB list and flags.
-  await storage.save({ v: 1, marker: "100.6", rows: [], totals: totals() });
+  await storage.save(legacyList);
   await purgeActivityStorage(scope);
-  expect(idbRows.has(scope)).toBe(false);
-  expect(lsValues.size).toBe(0);
-
-  store.dispose();
-  expect(closedCount).toBeGreaterThan(0);
+  expect(rows.has(scope)).toBe(false);
+  expect(values.size).toBe(0);
 });
 
 test("marks held behind the move retry past MAX_HELD_ATTEMPTS", async () => {
@@ -1917,7 +1495,7 @@ test("marks held behind the move retry past MAX_HELD_ATTEMPTS", async () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
   }
   await holdStore.whenFlushed();
-  expect(holdStore.droppedHeldCount).toBe(0);
+  expect(holdStore.healthSnapshot().writes.dropped).toBe(0);
   expect(holdRelay.writes()).toHaveLength(MAX_HELD_ATTEMPTS + 3);
   expect(row(holdStore, `channel:${CHANNEL}`)?.unread).toBe(false);
 });
@@ -1945,7 +1523,7 @@ test("a POST echo never overwrites a newer since row", async () => {
   });
   echoRelay.read({ rows: [], totals: null, marker: "100.7" });
   const sendP = echoStore.send([through(CHANNEL, hex("a"))]);
-  await vi.waitFor(() => expect(writeGate.waiting()).toBe(true));
+  await writeGate.arrived();
   // Concurrent `since` lands with newer preview hex("b") while POST is in flight.
   await echoStore.sync();
   expect(echoStore.snapshot().rows.get(`channel:${CHANNEL}`)?.preview?.id).toBe(

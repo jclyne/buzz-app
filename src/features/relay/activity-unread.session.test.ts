@@ -671,6 +671,15 @@ it("a session runs one-time NIP-RS carryover, opens the hold, persists carried, 
     relay.read({ rows: [], totals: null, marker: `100.${6 + i}` });
   relay.write(applied(1)); // carry_unread
   relay.write(applied(1)); // post-carryover mark_through
+  const secondWrite = new Promise<void>((go) => {
+    const request = relay.host.request;
+    let writes = 0;
+    relay.host.request = (path, body, signal) => {
+      const response = request(path, body, signal);
+      if (body !== undefined && ++writes === 2) go();
+      return response;
+    };
+  });
 
   const unreadMsg = message(peer, CHANNEL, "unread before switch", 20);
   const rosterEvents = [
@@ -745,7 +754,8 @@ it("a session runs one-time NIP-RS carryover, opens the hold, persists carried, 
 
   // With carryover settled and the hold open, a local read now POSTs mark_through.
   await owner.session.unread.markChannelRead(CHANNEL);
-  await vi.waitFor(() => expect(relay.writes()).toHaveLength(2));
+  await secondWrite;
+  expect(relay.writes()).toHaveLength(2);
   expect(relay.writes()[1]?.body).toMatchObject({
     intents: [{ type: "mark_through", target: { channel_id: CHANNEL } }],
   });
