@@ -18,6 +18,10 @@ import type { RelayEvent } from "./events";
 /** The longest a reconnect waits before its `since` read, so clients that
  * reconnect together after a relay restart spread their reads. */
 export const RECONNECT_JITTER_MS = 10_000;
+/** Minimum gap after a successful read before a window `focus` event triggers
+ * another `since` read, preventing rapid alt-tab bursts from spending shared
+ * API quota. */
+export const FOCUS_SYNC_FLOOR_MS = 10_000;
 /** Live event ids remembered, so a repeated copy never makes a row unread
  * again after it was read. */
 const SEEN_LIMIT = 4096;
@@ -135,7 +139,8 @@ export function bindRelayActivity({
       if (!store.isCarried) carry();
     }),
   ];
-  target?.addEventListener("focus", sync);
+  const onFocus = () => void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+  target?.addEventListener("focus", onFocus);
   sync();
   return {
     /** New live events only, never replay or history. */
@@ -147,7 +152,7 @@ export function bindRelayActivity({
     dispose() {
       closed = true;
       clearTimeout(reconnectTimer);
-      target?.removeEventListener("focus", sync);
+      target?.removeEventListener("focus", onFocus);
       for (const stop of stops) stop();
       carryover.dispose();
       mutes.dispose();

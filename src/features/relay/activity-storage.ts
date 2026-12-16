@@ -13,13 +13,17 @@ export interface ActivityStorage {
   load(): unknown;
   /** False when the list could not be saved. */
   save(value: unknown): boolean;
-  /** Forgets the list only, never `flags`. */
+  /** Forgets the list only, never `flags` or `queue`. */
   clear(): void;
   flags?: ActivityFlagStorage | undefined;
+  /** Pending read-state writes (`held` read marks and `pendingMutes`), kept
+   * apart from durable one-time carryover `flags`. */
+  queue?: ActivityFlagStorage | undefined;
 }
 
 const activityStorageKey = (scope: string) => `buzz-activity-v2:${scope}`;
 const activityFlagsKey = (scope: string) => `buzz-activity-flags-v1:${scope}`;
+const activityQueueKey = (scope: string) => `buzz-activity-queue-v1:${scope}`;
 
 function safeLoad(key: string): unknown {
   try {
@@ -46,6 +50,7 @@ function safeSave(key: string, value: unknown): boolean {
 export function browserActivityStorage(scope: string): ActivityStorage {
   const listKey = activityStorageKey(scope);
   const flagsKey = activityFlagsKey(scope);
+  const queueKey = activityQueueKey(scope);
   return {
     load: () => safeLoad(listKey),
     save: (value) => safeSave(listKey, value),
@@ -60,20 +65,26 @@ export function browserActivityStorage(scope: string): ActivityStorage {
       load: () => safeLoad(flagsKey),
       save: (value) => safeSave(flagsKey, value),
     },
+    queue: {
+      load: () => safeLoad(queueKey),
+      save: (value) => safeSave(queueKey, value),
+    },
   };
 }
 
 /** Clear cache: forget the saved list so the next read starts from page one,
- * keeping carryover flags intact so one-time carryover never reruns. */
+ * keeping carryover flags and queued writes intact so one-time carryover never
+ * reruns. */
 export function forgetActivityList(scope: string) {
   if (typeof localStorage === "undefined") return;
   localStorage.removeItem(activityStorageKey(scope));
 }
 
-/** Sign-out and partition erase: forget both the saved list and the carryover
- * flags for this partition. */
+/** Sign-out and partition erase: forget the saved list, carryover flags, and
+ * queued writes for this partition. */
 export function purgeActivityStorage(scope: string) {
   if (typeof localStorage === "undefined") return;
   localStorage.removeItem(activityStorageKey(scope));
   localStorage.removeItem(activityFlagsKey(scope));
+  localStorage.removeItem(activityQueueKey(scope));
 }

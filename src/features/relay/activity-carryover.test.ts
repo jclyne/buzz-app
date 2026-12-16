@@ -818,11 +818,9 @@ it("reconciles and persists a mute removed during carryover retry backoff across
 
   currentMuted = new Set();
   await carryover.run();
-  // Both reversals persisted immediately even while waiting on backoff; remote-only mute untouched!
-  expect(storage.flagValue).toEqual({
+  // Both reversals persisted immediately in queue storage even while waiting on backoff; remote-only mute untouched!
+  expect(storage.queueValue).toEqual({
     v: 1,
-    carried: false,
-    mutesMoved: false,
     pendingMutes: { [CHANNEL]: "default", [DM]: "default" },
   });
   carryover.dispose();

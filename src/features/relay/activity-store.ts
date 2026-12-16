@@ -80,6 +80,16 @@ const RETRY_AFTER_MAX_MS = 60 * 60_000;
 /** Maximum intents held in memory while carryover or NIP-RS settle gates are
  * closed; past this cap, the oldest held intents are dropped. */
 export const MAX_HELD_INTENTS = 1_000;
+/** Maximum retry attempts per queued intent on persistent `unknown`/transient
+ * failures before dropping it so a permanently broken intent cannot wedge the
+ * write queue indefinitely. */
+export const MAX_HELD_ATTEMPTS = 8;
+/** Coalescing window for rapid `send()` bursts once the write hold is open, so
+ * consecutive marks share a single `POST /me/read-state` batch. */
+export const WRITE_COALESCE_MS = 250;
+/** Debounce delay for the post-write `since` read that refreshes totals after a
+ * write batch settles, coalescing bursts into one `GET /me/activity?since=...`. */
+export const POST_WRITE_SYNC_DEBOUNCE_MS = 1_000;
 const CONVERSATIONS = new Set(["channel", "dm", "solo"]);
 
 export const activityRowKey = (row: Pick<ActivityRow, "kind" | "id">) =>
@@ -207,35 +217,76 @@ function parseHeldIntent(raw: unknown): HeldIntent | undefined {
     (typeof entry.previewId === "string" && HEX_64.test(entry.previewId))
       ? entry.previewId
       : undefined;
+  const attempts =
+    typeof entry.attempts === "number" &&
+    Number.isInteger(entry.attempts) &&
+    entry.attempts > 0 &&
+    entry.attempts < MAX_HELD_ATTEMPTS
+      ? entry.attempts
+      : undefined;
   return {
     id: entry.id,
     intent,
     at,
     previewId,
     queuedAt: entry.queuedAt,
+    ...(attempts !== undefined ? { attempts } : {}),
   };
 }
 
-function loadFlags(
-  storage?: ActivityFlagStorage,
-  startupNow?: number,
-): {
+function loadFlags(storage?: ActivityFlagStorage): {
   carried: boolean;
   mutesMoved: boolean;
+} {
+  try {
+    const raw = storage?.load() as Record<string, unknown> | null | undefined;
+    if (raw?.v !== 1) return { carried: false, mutesMoved: false };
+    return {
+      carried: raw.carried === true,
+      mutesMoved: raw.mutesMoved === true,
+    };
+  } catch {
+    return { carried: false, mutesMoved: false };
+  }
+}
+
+function loadQueue(
+  queueStorage?: ActivityFlagStorage,
+  legacyFlagsStorage?: ActivityFlagStorage,
+  startupNow?: number,
+): {
   pendingMutes: Map<string, "muted" | "default">;
   held: HeldIntent[];
   droppedIds: string[];
+  migratedLegacy: boolean;
 } {
   const empty = {
-    carried: false,
-    mutesMoved: false,
     pendingMutes: new Map<string, "muted" | "default">(),
     held: [] as HeldIntent[],
     droppedIds: [] as string[],
+    migratedLegacy: false,
   };
   try {
-    const raw = storage?.load() as Record<string, unknown> | null | undefined;
-    if (raw?.v !== 1) return empty;
+    const queueRaw = queueStorage?.load() as
+      | Record<string, unknown>
+      | null
+      | undefined;
+    let raw = queueRaw?.v === 1 ? queueRaw : undefined;
+    let migratedLegacy = false;
+    if (!raw && legacyFlagsStorage) {
+      const legacy = legacyFlagsStorage.load() as
+        | Record<string, unknown>
+        | null
+        | undefined;
+      if (
+        legacy?.v === 1 &&
+        (legacy.pendingMutes !== undefined || legacy.held !== undefined)
+      ) {
+        raw = legacy;
+        migratedLegacy = !!queueStorage;
+      }
+    }
+    if (!raw) return empty;
     const pendingMutes = new Map<string, "muted" | "default">();
     if (
       raw.pendingMutes &&
@@ -276,11 +327,10 @@ function loadFlags(
         held.splice(0, held.length - MAX_HELD_INTENTS);
     }
     return {
-      carried: raw.carried === true,
-      mutesMoved: raw.mutesMoved === true,
       pendingMutes,
       held,
       droppedIds,
+      migratedLegacy,
     };
   } catch {
     return empty;
@@ -296,6 +346,12 @@ export type ActivityStoreOptions = Readonly<{
   carried?: boolean;
   /** Initial NIP-RS settled gate (default `false`: writes held until opened). */
   nipRsSettled?: boolean;
+  /** Coalescing delay before flushing queued writes once open (default
+   * `WRITE_COALESCE_MS`; 0 flushes immediately). */
+  writeCoalesceMs?: number;
+  /** Debounce delay before the post-write `since` read refreshes totals
+   * (default `POST_WRITE_SYNC_DEBOUNCE_MS`; 0 reads immediately). */
+  postWriteSyncDebounceMs?: number;
 }>;
 
 /** A live message as the contract's client rule reads it. */
@@ -321,6 +377,7 @@ type HeldIntent = Readonly<{
   at: number | undefined;
   previewId: string | null | undefined;
   queuedAt: number;
+  attempts?: number | undefined;
   /** In-memory flag marking entries loaded from storage at startup (never saved). */
   restored?: true | undefined;
 }>;
@@ -504,7 +561,7 @@ class ActivityList {
     at: number,
   ) {
     const row = key ? this.rows.get(key) : undefined;
-    if (!row) return false;
+    if (!row || row.channelId !== message.channelId) return false;
     const { id, pubkey, createdAt } = message;
     const unread = !message.own && (row.unread || !row.muted);
     this.put({ ...row, at, preview: { id, pubkey, createdAt }, unread }, true);
@@ -533,10 +590,13 @@ export class ActivityStore {
   private readonly storage: ActivityStorage;
   private readonly now: () => number;
   private readonly random: () => number;
+  private readonly writeCoalesceMs: number;
+  private readonly postWriteSyncDebounceMs: number;
   private list: ActivityList;
   private status: ActivityStatus;
   private failures = 0;
   private retryAt = 0;
+  private lastReadSuccessAt = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private reading: Promise<void> | undefined;
   private again = false;
@@ -556,6 +616,7 @@ export class ActivityStore {
   private readonly _pendingMutes = new Map<string, "muted" | "default">();
   private readonly clearedPendingMutes = new Set<string>();
   private flagsOwed = false;
+  private queueOwed = false;
   private nipRsSettled: boolean;
   private readonly pendingPersistAdded: HeldIntent[] = [];
   private readonly pendingPersistRemoved = new Set<string>();
@@ -565,6 +626,8 @@ export class ActivityStore {
   private heldDropped = 0;
   private heldFailures = 0;
   private heldRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+  private postWriteSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private flushingHeld = false;
   private readonly inFlight = new Set<ReadIntent>();
   /** Intents already counted once toward `writeOutcomes.unknown` so backoff
@@ -604,20 +667,31 @@ export class ActivityStore {
     random,
     carried,
     nipRsSettled = false,
+    writeCoalesceMs = WRITE_COALESCE_MS,
+    postWriteSyncDebounceMs = POST_WRITE_SYNC_DEBOUNCE_MS,
   }: ActivityStoreOptions) {
     this.host = host;
     this.storage = storage;
     this.now = now ?? Date.now;
     this.random = random ?? Math.random;
-    const flags = loadFlags(storage.flags, this.now());
+    this.writeCoalesceMs = Math.max(0, writeCoalesceMs);
+    this.postWriteSyncDebounceMs = Math.max(0, postWriteSyncDebounceMs);
+    const flags = loadFlags(storage.flags);
+    const queue = loadQueue(storage.queue, storage.flags, this.now());
     this.carried = carried ?? flags.carried;
     this.mutesMoved = flags.mutesMoved;
-    for (const [id, state] of flags.pendingMutes)
+    for (const [id, state] of queue.pendingMutes)
       this._pendingMutes.set(id, state);
-    this.held = flags.held;
-    this.heldDropped = flags.droppedIds.length;
-    if (flags.droppedIds.length)
-      this.persistFlags({ removeHeldIds: new Set(flags.droppedIds) });
+    this.held = queue.held;
+    this.heldDropped = queue.droppedIds.length;
+    if (queue.droppedIds.length || queue.migratedLegacy) {
+      this.persistQueue(
+        queue.droppedIds.length
+          ? { removeHeldIds: new Set(queue.droppedIds) }
+          : undefined,
+      );
+      if (queue.migratedLegacy) this.persistFlags();
+    }
     this.nipRsSettled = nipRsSettled;
     const saved = loadSaved(storage);
     this.list = new ActivityList(saved);
@@ -650,7 +724,7 @@ export class ActivityStore {
     this.clearedPendingMutes.delete(channelId);
     if (this._pendingMutes.get(channelId) === state) return;
     this._pendingMutes.set(channelId, state);
-    this.persistFlags();
+    this.persistQueue();
   }
 
   clearPendingMute(channelId: string, expectedState?: "muted" | "default") {
@@ -662,7 +736,7 @@ export class ActivityStore {
       return;
     if (!this._pendingMutes.delete(channelId)) return;
     this.clearedPendingMutes.add(channelId);
-    this.persistFlags();
+    this.persistQueue();
   }
 
   get isNipRsSettled() {
@@ -854,9 +928,9 @@ export class ActivityStore {
         return true;
       });
     }
-    this.persistFlags(
-      droppedRestored.size ? { removeHeldIds: droppedRestored } : undefined,
-    );
+    this.persistFlags();
+    if (droppedRestored.size)
+      this.persistQueue({ removeHeldIds: droppedRestored });
     if (this.writesOpen) this.flushHeld();
     this.emit();
   }
@@ -905,14 +979,18 @@ export class ActivityStore {
     for (const listener of [...this.listeners]) listener();
   }
 
+  private queueStorage(): ActivityFlagStorage | undefined {
+    return this.storage.queue ?? this.storage.flags;
+  }
+
   /** Coalesces rapid held `send()` calls in the same microtask into one
-   * flag-storage write so a burst of dwell reads does not re-serialize the
+   * queue-storage write so a burst of dwell reads does not re-serialize the
    * entire held queue synchronously on every call. */
   private scheduleHeldPersist(
     added: readonly HeldIntent[],
     removed: ReadonlySet<string>,
   ) {
-    if (this.closed || !this.storage.flags) return;
+    if (this.closed || !this.queueStorage()) return;
     for (const entry of added) {
       if (isPersistableHeld(entry.intent)) this.pendingPersistAdded.push(entry);
     }
@@ -930,26 +1008,49 @@ export class ActivityStore {
   private flushPendingHeldPersist() {
     if (
       this.closed ||
-      !this.storage.flags ||
+      !this.queueStorage() ||
       (!this.pendingPersistAdded.length && !this.pendingPersistRemoved.size)
     )
       return;
     const added = this.pendingPersistAdded.splice(0);
     const removed = new Set(this.pendingPersistRemoved);
     this.pendingPersistRemoved.clear();
-    this.persistFlags({ addedHeld: added, removeHeldIds: removed });
+    this.persistQueue({ addedHeld: added, removeHeldIds: removed });
   }
 
-  private persistFlags(options?: {
-    addedHeld?: readonly HeldIntent[];
-    removeHeldIds?: ReadonlySet<string>;
-    clearAllHeld?: boolean;
-  }) {
+  private persistFlags() {
     if (this.closed || !this.storage.flags) return;
+    const saved = loadFlags(this.storage.flags);
+    // When `storage.queue` is absent (legacy test mocks), preserve queue fields
+    // on `storage.flags`; otherwise keep `flags` strictly `{ v, carried, mutesMoved }`.
+    const legacy = !this.storage.queue
+      ? loadQueue(undefined, this.storage.flags)
+      : undefined;
+    const pendingMutes =
+      legacy && legacy.pendingMutes.size > 0
+        ? Object.fromEntries(legacy.pendingMutes)
+        : undefined;
+    const ok = this.storage.flags.save({
+      v: 1,
+      carried: this.carried || saved.carried,
+      mutesMoved: this.mutesMoved || saved.mutesMoved,
+      ...(pendingMutes ? { pendingMutes } : {}),
+      ...(legacy?.held.length ? { held: legacy.held } : {}),
+    });
+    this.flagsOwed = !ok;
+  }
+
+  private persistQueue(options?: {
+    addedHeld?: readonly HeldIntent[];
+    updatedHeld?: readonly HeldIntent[];
+    removeHeldIds?: ReadonlySet<string>;
+  }) {
+    const target = this.queueStorage();
+    if (this.closed || !target) return;
     const bufferedAdded = this.pendingPersistAdded.splice(0);
     const bufferedRemoved = new Set(this.pendingPersistRemoved);
     this.pendingPersistRemoved.clear();
-    const saved = loadFlags(this.storage.flags);
+    const saved = loadQueue(this.storage.queue, this.storage.flags);
     // Merge pendingMutes against shared storage with explicit removals so
     // another window's queued mute is never overwritten by a held-read save.
     const mergedMutes = new Map<string, "muted" | "default">(
@@ -960,67 +1061,76 @@ export class ActivityStore {
     const pendingMutes =
       mergedMutes.size > 0 ? Object.fromEntries(mergedMutes) : undefined;
     const stripRestored = ({ restored: _r, ...rest }: HeldIntent) => rest;
-    let nextHeld: Omit<HeldIntent, "restored">[];
-    if (options?.clearAllHeld) {
-      nextHeld = [];
-    } else {
-      const merged: Omit<HeldIntent, "restored">[] = [];
-      const seenIds = new Set<string>();
-      const seenKeys = new Set<string>();
-      const now = this.now();
-      const localIds = new Set(
-        [...this.heldInFlight, ...this.held].map((entry) => entry.id),
-      );
-      const removed = (id: string) =>
-        bufferedRemoved.has(id) || options?.removeHeldIds?.has(id) === true;
-      for (const entry of saved.held) {
-        if (
-          removed(entry.id) ||
-          entry.queuedAt > now + FUTURE_CLOCK_SKEW_MS ||
-          (!localIds.has(entry.id) && now - entry.queuedAt > HELD_MAX_AGE_MS)
-        )
-          continue;
-        const key = heldIntentKey(entry.intent);
-        if (seenIds.has(entry.id) || seenKeys.has(key)) continue;
-        merged.push(stripRestored(entry));
-        seenIds.add(entry.id);
-        seenKeys.add(key);
-      }
-      const additions = [
-        ...(this.flagsOwed
-          ? [...this.heldInFlight, ...this.held].filter((entry) =>
-              isPersistableHeld(entry.intent),
-            )
-          : []),
-        ...bufferedAdded,
-        ...(options?.addedHeld ?? []),
-      ];
-      for (const entry of additions) {
-        if (!isPersistableHeld(entry.intent) || removed(entry.id)) continue;
-        const key = heldIntentKey(entry.intent);
-        if (seenIds.has(entry.id) || seenKeys.has(key)) continue;
-        merged.push(stripRestored(entry));
-        seenIds.add(entry.id);
-        seenKeys.add(key);
-      }
-      if (merged.length > MAX_HELD_INTENTS)
-        merged.splice(0, merged.length - MAX_HELD_INTENTS);
-      nextHeld = merged;
+    const updatedById = new Map<string, HeldIntent>();
+    for (const entry of options?.updatedHeld ?? []) {
+      if (isPersistableHeld(entry.intent)) updatedById.set(entry.id, entry);
     }
-    const ok = this.storage.flags.save({
-      v: 1,
-      carried: this.carried || saved.carried,
-      mutesMoved: this.mutesMoved || saved.mutesMoved,
-      ...(pendingMutes ? { pendingMutes } : {}),
-      ...(nextHeld.length ? { held: nextHeld } : {}),
-    });
-    this.flagsOwed = !ok;
+    const merged: Omit<HeldIntent, "restored">[] = [];
+    const seenIds = new Set<string>();
+    const seenKeys = new Set<string>();
+    const now = this.now();
+    const localIds = new Set(
+      [...this.heldInFlight, ...this.held].map((entry) => entry.id),
+    );
+    const removed = (id: string) =>
+      bufferedRemoved.has(id) || options?.removeHeldIds?.has(id) === true;
+    for (const entry of saved.held) {
+      if (
+        removed(entry.id) ||
+        entry.queuedAt > now + FUTURE_CLOCK_SKEW_MS ||
+        (!localIds.has(entry.id) && now - entry.queuedAt > HELD_MAX_AGE_MS)
+      )
+        continue;
+      const effective = updatedById.get(entry.id) ?? entry;
+      const key = heldIntentKey(effective.intent);
+      if (seenIds.has(effective.id) || seenKeys.has(key)) continue;
+      merged.push(stripRestored(effective));
+      seenIds.add(effective.id);
+      seenKeys.add(key);
+    }
+    const additions = [
+      ...(this.queueOwed
+        ? [...this.heldInFlight, ...this.held].filter((entry) =>
+            isPersistableHeld(entry.intent),
+          )
+        : []),
+      ...bufferedAdded,
+      ...(options?.addedHeld ?? []),
+      ...(options?.updatedHeld ?? []),
+    ];
+    for (const entry of additions) {
+      if (!isPersistableHeld(entry.intent) || removed(entry.id)) continue;
+      const key = heldIntentKey(entry.intent);
+      if (seenIds.has(entry.id) || seenKeys.has(key)) continue;
+      merged.push(stripRestored(entry));
+      seenIds.add(entry.id);
+      seenKeys.add(key);
+    }
+    if (merged.length > MAX_HELD_INTENTS)
+      merged.splice(0, merged.length - MAX_HELD_INTENTS);
+    const payload = this.storage.queue
+      ? {
+          v: 1,
+          ...(pendingMutes ? { pendingMutes } : {}),
+          ...(merged.length ? { held: merged } : {}),
+        }
+      : {
+          v: 1,
+          carried: this.carried || loadFlags(this.storage.flags).carried,
+          mutesMoved:
+            this.mutesMoved || loadFlags(this.storage.flags).mutesMoved,
+          ...(pendingMutes ? { pendingMutes } : {}),
+          ...(merged.length ? { held: merged } : {}),
+        };
+    const ok = target.save(payload);
+    this.queueOwed = !ok;
     if (ok) this.clearedPendingMutes.clear();
   }
 
   private persist() {
     if (this.closed) return;
     if (this.flagsOwed) this.persistFlags();
+    if (this.queueOwed) this.persistQueue();
     if (this.list.marker === null) return;
     this.storage.save({
       v: 1,
@@ -1133,12 +1243,14 @@ export class ActivityStore {
       this.refreshed = true;
       this.failures = 0;
       this.retryAt = 0;
+      this.lastReadSuccessAt = this.now();
       this.status = "ready";
       this.persist();
       if (
         this.writesOpen &&
         this.held.length &&
-        this.heldRetryTimer === undefined
+        this.heldRetryTimer === undefined &&
+        this.coalesceTimer === undefined
       )
         this.flushHeld();
     } catch (error) {
@@ -1172,8 +1284,34 @@ export class ActivityStore {
     return this.reading;
   };
 
-  /** The relay's outcomes, every one unknown when the request failed, plus
-   * any capped `Retry-After` wait from an HTTP 429/503 error. */
+  /** Runs `sync()` only when no successful read landed within `minAgeMs`, so
+   * rapid window focus changes do not burn shared API quota. */
+  syncIfStale = (minAgeMs: number): Promise<void> => {
+    if (
+      this.lastReadSuccessAt > 0 &&
+      this.now() - this.lastReadSuccessAt < minAgeMs
+    )
+      return Promise.resolve();
+    return this.sync();
+  };
+
+  private schedulePostWriteSync(epoch: number) {
+    if (this.closed || epoch !== this.epoch) return;
+    if (this.postWriteSyncDebounceMs <= 0) {
+      void this.sync();
+      return;
+    }
+    clearTimeout(this.postWriteSyncTimer);
+    this.postWriteSyncTimer = setTimeout(() => {
+      this.postWriteSyncTimer = undefined;
+      if (!this.closed && epoch === this.epoch) void this.sync();
+    }, this.postWriteSyncDebounceMs);
+  }
+
+  /** The relay's outcomes, plus any capped `Retry-After` wait from an HTTP
+   * 429/503 error. HTTP 400 is terminal (`invalid`) and HTTP 404 is terminal
+   * (`unknown`, non-retryable) so malformed or unmounted requests never stall
+   * the write queue. */
   private async write(intents: readonly ReadIntent[]) {
     for (const intent of intents) this.inFlight.add(intent);
     try {
@@ -1199,9 +1337,24 @@ export class ActivityStore {
         ...parsed,
         retryAfterMs: 0,
         failed: false,
+        terminal: false,
         error: undefined as unknown,
       };
     } catch (error) {
+      const status =
+        error instanceof ActivityReadError ? error.status : undefined;
+      if (status === 400) {
+        this.writeOutcomes.invalid += intents.length;
+        this.healthSeq++;
+        return {
+          outcomes: intents.map(() => "invalid" as const),
+          rows: [],
+          retryAfterMs: 0,
+          failed: true,
+          terminal: true,
+          error,
+        };
+      }
       for (const intent of intents) {
         if (!this.countedUnknown.has(intent)) {
           this.countedUnknown.add(intent);
@@ -1209,12 +1362,14 @@ export class ActivityStore {
         }
       }
       this.healthSeq++;
+      const terminal = status === 404;
       const asked = error instanceof ActivityReadError ? error.retryAfterMs : 0;
       return {
         outcomes: intents.map(() => "unknown" as const),
         rows: [],
-        retryAfterMs: Math.min(RETRY_AFTER_MAX_MS, asked),
+        retryAfterMs: terminal ? 0 : Math.min(RETRY_AFTER_MAX_MS, asked),
         failed: true,
+        terminal,
         error,
       };
     } finally {
@@ -1222,69 +1377,12 @@ export class ActivityStore {
     }
   }
 
-  /** Sends one batch and settles it: a mark the relay did not apply gives its
-   * row back, and the rows the relay answers with replace the estimates. */
-  private async post(
-    batch: readonly ReadIntent[],
-    before: readonly (ActivityRow | undefined)[],
-  ) {
-    const epoch = this.epoch;
-    const dispatchedAt = this.now();
-    const { outcomes, rows } = await this.write(batch);
-    if (this.closed || epoch !== this.epoch) return;
-    for (let at = batch.length - 1; at >= 0; at--) {
-      const row = before[at];
-      if (row && outcomes[at] !== "applied") this.list.put(row, true);
-    }
-    this.recordAppliedSettleStart(batch, outcomes, dispatchedAt);
-    for (const row of rows) this.list.put(row, true);
-    this.recordSettleDone(rows);
-    this.list.trim();
-    this.persist();
-    this.emit();
-  }
-
   /** Resolves once every dispatched write currently in flight has settled. */
   whenFlushed = (): Promise<void> => this.writing.then(() => {});
 
-  private applyIfCurrent(
-    intent: ReadIntent,
-    captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
-  ) {
-    const snap = captured?.get(intent);
-    if (
-      snap &&
-      intent.type === "mark_through" &&
-      !this.list.matches({ intent, at: snap.at, previewId: snap.previewId })
-    )
-      return undefined;
-    return this.list.intend(intent);
-  }
-
-  private enqueueWrite(
-    epoch: number,
-    intents: readonly ReadIntent[],
-    captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
-  ) {
-    const job = async () => {
-      for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
-        if (this.closed || epoch !== this.epoch) return;
-        const batch = intents.slice(at, at + ACTIVITY_MAX_INTENTS);
-        // Capture `before` right before each batch so an earlier batch or live
-        // update is never overwritten by a stale pre-flush row snapshot.
-        const before = batch.map((intent) =>
-          this.applyIfCurrent(intent, captured),
-        );
-        this.emit();
-        await this.post(batch, before);
-      }
-    };
-    const result = this.writing.then(job);
-    this.writing = result.catch(() => {});
-    return result;
-  }
-
   private flushHeld() {
+    clearTimeout(this.coalesceTimer);
+    this.coalesceTimer = undefined;
     if (
       this.closed ||
       !this.writesOpen ||
@@ -1331,7 +1429,7 @@ export class ActivityStore {
           this.heldInFlight = batch;
           const intents = batch.map((entry) => entry.intent);
           const dispatchedAt = this.now();
-          const { outcomes, rows, error } = await this.write(intents);
+          const { outcomes, rows, terminal, error } = await this.write(intents);
           if (this.closed || epoch !== this.epoch) {
             this.heldInFlight = [];
             return;
@@ -1352,7 +1450,14 @@ export class ActivityStore {
             const entry = batch[at] as HeldIntent;
             const outcome = outcomes[at];
             if (outcome === "unknown") {
-              retry.push(entry);
+              const attempts = (entry.attempts ?? 0) + 1;
+              if (terminal || attempts >= MAX_HELD_ATTEMPTS) {
+                settledIds.add(entry.id);
+                this.heldDropped++;
+                this.healthSeq++;
+              } else {
+                retry.push({ ...entry, attempts });
+              }
             } else {
               settledIds.add(entry.id);
               if (outcome === "applied" && this.list.matches(entry)) {
@@ -1376,7 +1481,12 @@ export class ActivityStore {
               for (const entry of dropped) settledIds.add(entry.id);
             }
           }
-          if (settledIds.size) this.persistFlags({ removeHeldIds: settledIds });
+          if (settledIds.size || retry.length) {
+            this.persistQueue({
+              ...(settledIds.size ? { removeHeldIds: settledIds } : {}),
+              ...(retry.length ? { updatedHeld: retry } : {}),
+            });
+          }
           if (settledApplied.length) {
             this.recordAppliedSettleStart(
               settledApplied,
@@ -1387,7 +1497,7 @@ export class ActivityStore {
           for (const row of rows) this.list.put(row, true);
           this.list.trim();
           this.recordSettleDone(rows);
-          this.persist();
+          if (rows.length || settledApplied.length) this.persist();
           this.emit();
           if (retry.length) {
             const delay = retryDelay(error, ++this.heldFailures, this.random);
@@ -1405,7 +1515,7 @@ export class ActivityStore {
           !this.held.length &&
           !this.heldInFlight.length
         )
-          void this.sync();
+          this.schedulePostWriteSync(epoch);
       } finally {
         if (epoch === this.epoch) {
           this.heldInFlight = [];
@@ -1426,73 +1536,60 @@ export class ActivityStore {
     this.writing = result.catch(() => {});
   }
 
-  /** Sends marks one request at a time, in the order asked: their rows change
-   * at once, and a mark the relay did not apply is undone. Until both
-   * `carried` and `nipRsSettled` are true (or while earlier held marks are
-   * still draining), intents wait in an ordered bounded queue (cap
-   * `MAX_HELD_INTENTS`, dropping oldest) and only overlay `snapshot()`, never
-   * mutating the persisted list; `send` returns right after queueing. A `since`
-   * read afterwards brings the totals the write changed. A mark asked for
-   * before a `clear` sends nothing after it. */
+  /** Queues every mark through the single ordered write queue (cap
+   * `MAX_HELD_INTENTS`, dropping oldest) and overlays it onto `snapshot()`
+   * without mutating the confirmed list before relay confirmation. Until both
+   * `carried` and `nipRsSettled` are true, intents wait in the queue; once
+   * open, rapid marks coalesce within `writeCoalesceMs` (flushing at once when
+   * a batch reaches `ACTIVITY_MAX_INTENTS`), retry `unknown`/transient
+   * failures up to `MAX_HELD_ATTEMPTS` with backoff, and drop terminal HTTP
+   * 400/404 responses without stalling later marks. */
   send = async (
     intents: readonly ReadIntent[],
     captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
   ) => {
     if (this.closed || !intents.length) return;
-    const epoch = this.epoch;
-    if (
-      !this.writesOpen ||
-      this.held.length > 0 ||
-      this.heldInFlight.length > 0
-    ) {
-      const added: HeldIntent[] = [];
-      const queuedAt = this.now();
-      for (const intent of intents) {
-        const snap = captured?.get(intent);
-        const current = snap ? undefined : this.list.rowFor(intent);
-        added.push({
-          id: nextHeldId(),
-          intent,
-          at: snap ? snap.at : current?.at,
-          previewId: snap
-            ? snap.previewId
-            : current
-              ? (current.preview?.id ?? null)
-              : undefined,
-          queuedAt,
-        });
-      }
-      this.held.push(...added);
-      const droppedIds = new Set<string>();
-      if (this.held.length > MAX_HELD_INTENTS) {
-        const drop = this.held.length - MAX_HELD_INTENTS;
-        const dropped = this.held.splice(0, drop);
-        this.heldDropped += drop;
-        for (const entry of dropped) droppedIds.add(entry.id);
-      }
-      this.scheduleHeldPersist(added, droppedIds);
-      this.healthSeq++;
-      this.emit();
-      if (this.writesOpen && this.heldRetryTimer === undefined)
-        this.flushHeld();
+    const added: HeldIntent[] = [];
+    const queuedAt = this.now();
+    for (const intent of intents) {
+      const snap = captured?.get(intent);
+      const current = snap ? undefined : this.list.rowFor(intent);
+      added.push({
+        id: nextHeldId(),
+        intent,
+        at: snap ? snap.at : current?.at,
+        previewId: snap
+          ? snap.previewId
+          : current
+            ? (current.preview?.id ?? null)
+            : undefined,
+        queuedAt,
+      });
+    }
+    this.held.push(...added);
+    const droppedIds = new Set<string>();
+    if (this.held.length > MAX_HELD_INTENTS) {
+      const drop = this.held.length - MAX_HELD_INTENTS;
+      const dropped = this.held.splice(0, drop);
+      this.heldDropped += drop;
+      for (const entry of dropped) droppedIds.add(entry.id);
+    }
+    this.scheduleHeldPersist(added, droppedIds);
+    this.healthSeq++;
+    this.emit();
+    if (!this.writesOpen || this.heldRetryTimer !== undefined) return;
+    if (this.writeCoalesceMs <= 0 || this.held.length >= ACTIVITY_MAX_INTENTS) {
+      const alreadyFlushing = this.flushingHeld;
+      this.flushHeld();
+      if (this.writeCoalesceMs <= 0 && !alreadyFlushing) await this.writing;
       return;
     }
-    if (intents.length <= ACTIVITY_MAX_INTENTS) {
-      const before = intents.map((intent) =>
-        this.applyIfCurrent(intent, captured),
-      );
-      this.emit();
-      const job = async () => {
-        if (this.closed || epoch !== this.epoch) return;
-        await this.post(intents, before);
-      };
-      const result = this.writing.then(job);
-      this.writing = result.catch(() => {});
-      await result;
-    } else {
-      await this.enqueueWrite(epoch, intents, captured);
+    if (!this.flushingHeld && this.coalesceTimer === undefined) {
+      this.coalesceTimer = setTimeout(() => {
+        this.coalesceTimer = undefined;
+        this.flushHeld();
+      }, this.writeCoalesceMs);
     }
-    if (!this.closed && epoch === this.epoch) void this.sync();
   };
 
   /** `carry_unread` and `set_state` only: never held by the carryover gate,
@@ -1524,7 +1621,7 @@ export class ActivityStore {
           };
         }
         const batch = intents.slice(at, at + ACTIVITY_MAX_INTENTS);
-        const { outcomes, rows, retryAfterMs, failed } =
+        const { outcomes, rows, retryAfterMs, failed, terminal } =
           await this.write(batch);
         if (this.closed || epoch !== this.epoch) {
           collected.push(...intents.slice(at).map(() => "unknown" as const));
@@ -1537,10 +1634,12 @@ export class ActivityStore {
         }
         for (const row of rows) this.list.put(row, true);
         this.list.trim();
-        this.persist();
+        if (rows.length) this.persist();
         this.emit();
         collected.push(...outcomes);
-        if (failed || retryAfterMs > 0) {
+        const terminalInvalid =
+          terminal && outcomes.every((outcome) => outcome === "invalid");
+        if ((!terminalInvalid && failed) || retryAfterMs > 0) {
           const remaining = intents.length - (at + batch.length);
           for (let i = 0; i < remaining; i++) collected.push("unknown");
           return {
@@ -1582,11 +1681,16 @@ export class ActivityStore {
     if (this.list.observe(message, Math.floor(this.now() / 1000))) this.emit();
   }
 
-  /** Access changed: forget the list and any held marks. Reads and writes in
-   * flight are dropped when they land, and the next read starts from page one. */
+  /** Access changed: forget the list and this window's held marks. Reads and
+   * writes in flight are dropped when they land, and the next read starts from
+   * page one. Peer windows' persisted held marks stay intact. */
   clear() {
     this.epoch++;
     this.refreshed = false;
+    this.lastReadSuccessAt = 0;
+    const ownIds = new Set(
+      [...this.heldInFlight, ...this.held].map((entry) => entry.id),
+    );
     if (this.held.length) this.healthSeq++;
     this.held = [];
     this.heldInFlight = [];
@@ -1594,11 +1698,19 @@ export class ActivityStore {
     this.heldFailures = 0;
     clearTimeout(this.heldRetryTimer);
     this.heldRetryTimer = undefined;
+    clearTimeout(this.coalesceTimer);
+    this.coalesceTimer = undefined;
+    clearTimeout(this.postWriteSyncTimer);
+    this.postWriteSyncTimer = undefined;
     this.settleStarted.clear();
     this.list = new ActivityList();
     this.status = "empty";
     this.storage.clear();
-    this.persistFlags({ clearAllHeld: true });
+    if (ownIds.size || this.pendingPersistAdded.length) {
+      for (const entry of this.pendingPersistAdded) ownIds.add(entry.id);
+      this.pendingPersistAdded.length = 0;
+      this.persistQueue({ removeHeldIds: ownIds });
+    }
     this.failures = 0;
     this.retryAt = 0;
     clearTimeout(this.retryTimer);
@@ -1613,6 +1725,10 @@ export class ActivityStore {
     this.heldInFlight = [];
     clearTimeout(this.heldRetryTimer);
     this.heldRetryTimer = undefined;
+    clearTimeout(this.coalesceTimer);
+    this.coalesceTimer = undefined;
+    clearTimeout(this.postWriteSyncTimer);
+    this.postWriteSyncTimer = undefined;
     this.settleStarted.clear();
     clearTimeout(this.retryTimer);
     this.lifetime.abort();
