@@ -180,6 +180,12 @@ for (const density of ["default", "compact"]) {
         : "Tab";
     if (density === "default") await page.keyboard.press(tab);
     await page.keyboard.press(tab);
+    const tray = history.locator("[data-gutter-tray]");
+    await expect(tray.locator("[data-message-avatar]")).toHaveCount(3);
+    await expect(
+      tray.getByRole("button", { name: "More message actions" }).first(),
+    ).toBeFocused();
+    await page.keyboard.press(tab);
     await expect(firstTitle).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(
@@ -756,7 +762,8 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
 }) => {
   await page.clock.install();
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.setViewportSize({ width: 900, height: 700 });
+  // Leave room for the expanded titles, their bylines and reply summaries.
+  await page.setViewportSize({ width: 900, height: 1050 });
   await page.goto(
     `/tests/fixtures/activity-groups.html?thread-title&gutter&review-mark&live-arrivals`,
   );

@@ -2932,6 +2932,8 @@ function ThreadTitleRow(props: MessageRowProps) {
   return (
     <FullMessageRow
       {...props}
+      // A gutter tray can mix authors. Its rows have no shared byline.
+      {...(props.onOpenTitle ? { stackPrevious: false, stackNext: false } : {})}
       titlePreview={{
         label: `${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`,
         content: (
