@@ -1055,7 +1055,21 @@ export function createUnread({
   // kept. Deleting the witness ends the membership, or asks again if `more`.
   // One witness per lookup keeps every positive lookup within the witness
   // bound, however many replies one batch returns.
+  // Keep the parent link with the lookup, so eviction of the body cannot
+  // turn a successful read into a cached miss for a later sibling.
+  function parentLink(row: RelayEvent, channel: string) {
+    if (!contentKind(row) || channelOf(row) !== channel) return;
+    const ref = threadReference(row);
+    if (!ref) return;
+    return {
+      ...ref,
+      id: row.id,
+      pubkey: row.pubkey,
+      delivery: subthreadAudience(row)?.delivery,
+    };
+  }
   type Lookup = {
+    link?: ReturnType<typeof parentLink>;
     channelId: string;
     done: boolean;
     evidence: string | undefined;
@@ -1294,28 +1308,23 @@ export function createUnread({
     const known = verifiedBranches.get(event.id);
     if (known && known.channel === channel && known.rootId === rootId)
       return known;
-    let current: RelayEvent | undefined = event;
+    let current = parentLink(event, channel);
     for (let depth = 0; current && depth < 32; depth++) {
-      const reference = threadReference(current);
-      if (
-        reference?.rootId !== rootId ||
-        channelOf(current) !== channel ||
-        !contentKind(current)
-      )
-        break;
-      const audience = subthreadAudience(current);
-      if (audience)
-        return audience.delivery === "participants" ? current : undefined;
-      if (reference.parentId === reference.rootId) break;
-      current = resolve(reference.parentId);
-      // A missing intermediate parent may carry a delivery override. Only
-      // fall back to ordinary delivery after an unsuccessful parent read.
-      if (
-        !current &&
-        !lookups.get(conversationKey(channel, reference.parentId))?.done &&
-        !lookups.get(ancestryKey(channel, reference.parentId))?.done
-      )
-        return { missing: reference.parentId };
+      if (current.rootId !== rootId) break;
+      if (current.delivery)
+        return current.delivery === "participants" ? current : undefined;
+      const parent = current.parentId;
+      if (parent === rootId) break;
+      const row = resolve(parent);
+      if (row) {
+        current = parentLink(row, channel);
+        continue;
+      }
+      const membership = lookups.get(conversationKey(channel, parent));
+      const ancestry = lookups.get(ancestryKey(channel, parent));
+      current = membership?.link ?? ancestry?.link;
+      if (!current && !membership?.done && !ancestry?.done)
+        return { missing: parent };
     }
     return undefined;
   }
@@ -3406,8 +3415,11 @@ export function createUnread({
           (event) => event.pubkey === viewer && live(event),
         );
         for (const [key, target] of chunk) {
+          const parent = structural(target.parentId);
+          const link = parent && parentLink(parent, channelId);
           if (target.structuralOnly) {
             remember(key, {
+              link,
               channelId,
               done: true,
               evidence: undefined,
@@ -3424,6 +3436,7 @@ export function createUnread({
                 return event?.pubkey === viewer && live(event) ? [event] : [];
               });
           const lookup: Lookup = {
+            link,
             channelId,
             done: true,
             evidence: undefined,

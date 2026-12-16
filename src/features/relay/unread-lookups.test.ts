@@ -578,4 +578,10 @@ it("keeps quiet branch participation when unrelated lookups evict fetched parent
     expect(replies.some((row) => attention(row).pending)).toBe(false),
   );
   check();
+  const sibling = under(other, 2001);
+  owner.accept([sibling]);
+  await vi.waitFor(() => {
+    expect(attention(sibling).pending).toBeUndefined();
+    expect(attention(sibling).unread).toBe(false);
+  });
 });
