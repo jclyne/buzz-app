@@ -2042,6 +2042,31 @@ export function createReadState({
     /** Markers may be missing: a snapshot read is still owed. */
     owed: () => observationOwed,
     state: () => state,
+    /** Whether merged NIP-RS state holds a frontier for this scope from
+     * another installation that is strictly newer than any frontier this
+     * installation advanced (`journal.own` / `journal.reserve`). */
+    hasRemoteOnlyFrontier(channelId: string, rootId?: string): boolean {
+      const keys = rootId
+        ? [`thread:${rootId}`, `thread-activity:${rootId}`, channelId]
+        : [channelId, `activity:${channelId}`];
+      const maxOf = (
+        ...maps: readonly (Readonly<Record<string, number>> | undefined)[]
+      ) => {
+        let best: number | undefined;
+        for (const map of maps) {
+          for (const key of keys) {
+            const val = ownValue(map, key);
+            if (val !== undefined && (best === undefined || val > best))
+              best = val;
+          }
+        }
+        return best;
+      };
+      const merged = maxOf(state.frontiers);
+      if (merged === undefined) return false;
+      const mine = maxOf(journal?.own, journal?.reserve);
+      return mine === undefined || merged > mine;
+    },
     localUnread: (key: string) => ownValue(journal?.localUnread, key),
     localUnreadKeys: () => Object.keys(journal?.localUnread ?? {}),
     /** A mark's saved covering context, while it is still the saved mark. */

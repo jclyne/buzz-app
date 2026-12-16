@@ -5193,6 +5193,7 @@ export function createRelaySession(
                       ? "solo"
                       : "channel",
                 muted: muted.has(channel.id),
+                name: channel.name,
               }));
           },
           subscribeMembers: (listener) =>
@@ -5234,6 +5235,14 @@ export function createRelaySession(
                 };
               })()
             : {}),
+          ...(quietAgents
+            ? {
+                quietAgents: (channelId: string, rootId?: string) =>
+                  Boolean(quietAgents.match(channelId, rootId)),
+              }
+            : {}),
+          otherDeviceRead: (channelId, rootId) =>
+            reads.hasRemoteOnlyFrontier(channelId, rootId),
         })
       : undefined;
   const stopShadowReport =
@@ -5246,6 +5255,7 @@ export function createRelaySession(
                   relay: relayActivity.relayStatus,
                   carryover: relayActivity.isCarried ? "done" : "held",
                   summary: shadowComparer.snapshot(),
+                  recentMismatches: shadowComparer.recentMismatches(),
                 }),
                 subscribe: (listener) => {
                   let lastStatus = relayActivity.relayStatus;

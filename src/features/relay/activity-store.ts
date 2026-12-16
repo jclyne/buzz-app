@@ -541,6 +541,7 @@ export class ActivityStore {
   private heldFailures = 0;
   private heldRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private flushingHeld = false;
+  private readonly inFlight = new Set<ReadIntent>();
   private writing: Promise<unknown> = Promise.resolve();
   private state: ActivityState | undefined;
   private readonly lifetime = new AbortController();
@@ -628,6 +629,41 @@ export class ActivityStore {
 
   get droppedHeldCount() {
     return this.heldDropped;
+  }
+
+  get hasAnyPendingWrite() {
+    return (
+      this.held.length > 0 ||
+      this.heldInFlight.length > 0 ||
+      this.inFlight.size > 0
+    );
+  }
+
+  /** Precomputed set of target keys with held or in-flight writes (`channelId`
+   * for channel-wide writes, `channelId/rootId` for thread writes) so shadow
+   * comparison can check pending writes in O(1) per mismatch. */
+  pendingWriteKeys(): ReadonlySet<string> {
+    const keys = new Set<string>();
+    const add = (intent: ReadIntent) => {
+      keys.add(
+        intent.target.rootId === undefined
+          ? intent.target.channelId
+          : `${intent.target.channelId}/${intent.target.rootId}`,
+      );
+    };
+    for (const entry of this.heldInFlight) add(entry.intent);
+    for (const entry of this.held) add(entry.intent);
+    for (const intent of this.inFlight) add(intent);
+    return keys;
+  }
+
+  /** Whether any held or in-flight write currently targets this scope. */
+  hasPendingWrite(channelId: string, rootId?: string): boolean {
+    const keys = this.pendingWriteKeys();
+    return (
+      keys.has(channelId) ||
+      (rootId !== undefined && keys.has(`${channelId}/${rootId}`))
+    );
   }
 
   get sinceReadStarted() {
@@ -949,6 +985,7 @@ export class ActivityStore {
 
   /** The relay's outcomes, every one unknown when the request failed. */
   private async write(intents: readonly ReadIntent[]) {
+    for (const intent of intents) this.inFlight.add(intent);
     try {
       const body = { intents: intents.map(intentWire) };
       return {
@@ -969,6 +1006,8 @@ export class ActivityStore {
         failed: true,
         error,
       };
+    } finally {
+      for (const intent of intents) this.inFlight.delete(intent);
     }
   }
 

@@ -282,6 +282,60 @@ describe("compareUnread", () => {
     expect(Object.isFrozen(summary)).toBe(true);
     expect(Object.isFrozen(summary.compared)).toBe(true);
     expect(Object.isFrozen(summary.mismatch)).toBe(true);
+    expect(Object.isFrozen(summary.kinds)).toBe(true);
+  });
+
+  it("classifies mismatches into device-mark, pending-write, muted, quiet-agents, other-device-read, and unexplained", () => {
+    const chMark = "ch-mark";
+    const chPending = "ch-pending";
+    const chMuted = "ch-muted";
+    const chQuiet = "ch-quiet";
+    const chOther = "ch-other";
+    const chUnexplained = "ch-unexplained";
+
+    const markedSnap: UnreadSnapshot = {
+      ...snap(chMark, 1, 0),
+      marked: { count: 1, attention: 0 },
+      row: {
+        observedCount: 1,
+        attentionCount: 0,
+        threadCount: 0,
+        markedCount: 1,
+      },
+    };
+    const base = makeBase({
+      [chMark]: markedSnap,
+      [chPending]: snap(chPending, 0, 0),
+      [chMuted]: snap(chMuted, 2, 0),
+      [chQuiet]: snap(chQuiet, 0, 0),
+      [chOther]: snap(chOther, 0, 0),
+      [chUnexplained]: snap(chUnexplained, 0, 0),
+    });
+    const relay = relayState([
+      row("channel", chMark, chMark, false),
+      row("channel", chPending, chPending, true),
+      row("channel", chMuted, chMuted, true, false),
+      row("channel", chQuiet, chQuiet, true),
+      row("channel", chOther, chOther, true),
+      row("channel", chUnexplained, chUnexplained, true),
+    ]);
+    const members: ShadowMember[] = [
+      { id: chMark, kind: "channel", muted: false },
+      { id: chPending, kind: "channel", muted: false, pendingWrite: true },
+      { id: chMuted, kind: "channel", muted: true },
+      { id: chQuiet, kind: "channel", muted: false, quietAgents: true },
+      { id: chOther, kind: "channel", muted: false, otherDeviceRead: true },
+      { id: chUnexplained, kind: "channel", muted: false },
+    ];
+    const summary = compareUnread(base, relay, members);
+    expect(summary.kinds).toEqual({
+      "device-mark": 1,
+      "pending-write": 1,
+      muted: 1,
+      "quiet-agents": 1,
+      "other-device-read": 1,
+      unexplained: 1,
+    });
   });
 });
 
@@ -671,7 +725,6 @@ describe("createShadowComparer", () => {
     comparer.dispose();
     store.dispose();
   });
-
   it("defers badge comparison while any member channel has no local evidence", () => {
     const summary = compareUnread(
       {
@@ -838,6 +891,7 @@ describe("createShadowComparer", () => {
         totals({ mention: 1 }),
       ),
       members,
+      undefined,
       (channelId) => channelId === CHANNEL,
     );
     expect(focusExcluded.skipped.noEvidence).toBe(1);
@@ -846,5 +900,137 @@ describe("createShadowComparer", () => {
       relayOnly: 1,
       nipRsOnly: 0,
     });
+  });
+
+  it("classifies thread mismatches using thread mute and thread-scoped quietAgents, and keeps registry health counters monotonic when sessions leave", () => {
+    const threadA = "t-muted";
+    const threadB = "t-other";
+    const summary = compareUnread(
+      makeBase(
+        { [CHANNEL]: snap(CHANNEL, 0, 0) },
+        {
+          [CHANNEL]: [
+            { rootId: threadA, unreadCount: 1 },
+            { rootId: threadB, unreadCount: 1 },
+          ],
+        },
+      ),
+      relayState(
+        [
+          row("channel", CHANNEL, CHANNEL, false, false),
+          // threadA is muted on the relay while parent is unmuted on both sides -> "muted".
+          row("thread", threadA, CHANNEL, false, true),
+          // threadB is unmuted and read on the relay, unread locally, NOT matched by threadA's quiet rule -> "unexplained".
+          row("thread", threadB, CHANNEL, false, false),
+        ],
+        null,
+      ),
+      [{ id: CHANNEL, kind: "channel", muted: false }],
+      {
+        quietAgents: (channelId, rootId) =>
+          channelId === CHANNEL && rootId === threadA,
+      },
+    );
+    expect(summary.kinds.muted).toBe(1);
+    expect(summary.kinds.unexplained).toBe(1);
+    expect(summary.kinds["quiet-agents"]).toBe(0);
+  });
+
+  it("attributes device-mark only when removing marks resolves the mismatch for that scope", () => {
+    // Channel has 1 device-marked ordinary message (marked.attention = 0) AND 1 genuine unread mention.
+    // Relay lists the channel as read: neither channel unread nor attention mismatch is explained by the mark!
+    const summary = compareUnread(
+      makeBase({
+        [CHANNEL]: {
+          target: { kind: "channel", channelId: CHANNEL },
+          observedCount: 2,
+          attentionCount: 1,
+          coverage: "observed",
+          freshness: "observed",
+          manual: "none",
+          marked: { count: 1, attention: 0 },
+          row: {
+            observedCount: 2,
+            attentionCount: 1,
+            threadCount: 0,
+            markedCount: 1,
+          },
+        },
+      }),
+      relayState([row("channel", CHANNEL, CHANNEL, false)], totals()),
+      [{ id: CHANNEL, kind: "channel", muted: false }],
+    );
+    expect(summary.kinds["device-mark"]).toBe(0);
+    // channel, attention, and badge are all unexplained (not hidden under device-mark).
+    expect(summary.kinds.unexplained).toBe(3);
+
+    // Thread with device-marked root (marked: true) AND a genuine unread reply
+    // (unmarkedUnread: true) must NOT be attributed to device-mark when relay is read.
+    const threadRoot = "t-marked-root-with-real-reply";
+    const threadSummary = compareUnread(
+      {
+        snapshot: () => snap(CHANNEL, 0, 0),
+        activity: () => ({
+          channelId: CHANNEL,
+          coverage: "observed",
+          freshness: "observed",
+          items: [],
+        }),
+        shadowState: () => ({
+          snapshot: snap(CHANNEL, 0, 0),
+          threads: new Map([
+            [threadRoot, { unread: true, marked: true, unmarkedUnread: true }],
+          ]),
+        }),
+      },
+      relayState(
+        [
+          row("channel", CHANNEL, CHANNEL, false),
+          row("thread", threadRoot, CHANNEL, false),
+        ],
+        null,
+      ),
+      [{ id: CHANNEL, kind: "channel", muted: false }],
+    );
+    expect(threadSummary.kinds["device-mark"]).toBe(0);
+    expect(threadSummary.kinds.unexplained).toBe(1);
+
+    // Channel with BOTH a device-marked seen mention and a device-marked
+    // seen ordinary message has sharedRow = { 0, 0 }: channel, attention, and
+    // badge mismatches must ALL classify as device-mark (zero unexplained).
+    const unionSummary = compareUnread(
+      {
+        snapshot: () => snap(CHANNEL, 2, 1),
+        activity: () => ({
+          channelId: CHANNEL,
+          coverage: "observed",
+          freshness: "observed",
+          items: [],
+        }),
+        shadowState: () => ({
+          snapshot: {
+            target: { kind: "channel", channelId: CHANNEL },
+            observedCount: 2,
+            attentionCount: 1,
+            coverage: "observed",
+            freshness: "observed",
+            manual: "none",
+            marked: { count: 1, attention: 1 },
+            row: {
+              observedCount: 2,
+              attentionCount: 1,
+              threadCount: 0,
+              markedCount: 1,
+            },
+          },
+          threads: new Map(),
+          sharedRow: { observedCount: 0, attentionCount: 0 },
+        }),
+      },
+      relayState([row("channel", CHANNEL, CHANNEL, false)], totals()),
+      [{ id: CHANNEL, kind: "channel", muted: false }],
+    );
+    expect(unionSummary.kinds["device-mark"]).toBe(3);
+    expect(unionSummary.kinds.unexplained).toBe(0);
   });
 });

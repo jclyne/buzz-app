@@ -17,7 +17,9 @@ import {
 export type {
   ShadowCarryoverStatus,
   ShadowDirection,
+  ShadowKindCounts,
   ShadowMismatchCounts,
+  ShadowMismatchKind,
   ShadowRelayStatus,
   ShadowReport,
   ShadowScope,
