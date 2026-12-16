@@ -2,7 +2,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { SessionControls } from "../agent-harness/session-control";
 import { eventDto } from "../relay/events";
-import { keypair, message } from "../relay/testing";
+import { keypair, message, signed } from "../relay/testing";
 import type { AgentKey } from "./membership";
 import {
   createSessionAdmissions,
@@ -405,10 +405,16 @@ it("restores a quiet session for verified owner mentions under the request and i
     ["buzz:subthread-audience", "agents", "participants"],
   ]);
   const answer = eventDto(
-    message(keypair(), source.channelId, "Answer", 12, [
-      ["e", source.root, "", "root"],
-      ["e", ask.id, "", "reply"],
-    ]),
+    signed(keypair(), {
+      kind: 40002,
+      created_at: 12,
+      content: "Answer",
+      tags: [
+        ["h", source.channelId],
+        ["e", source.root, "", "root"],
+        ["e", ask.id, "", "reply"],
+      ],
+    }),
   );
   const input = (event: typeof ask) => ({
     ...request(event.id),

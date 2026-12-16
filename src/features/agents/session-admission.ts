@@ -11,7 +11,7 @@ import {
   INVOCATION_INTENT_TAG,
   INVOCATION_INTENT_VERSION,
 } from "../relay/contracts";
-import { threadReference } from "../relay/thread-reference";
+import { isThreadContent, threadReference } from "../relay/thread-reference";
 import { pubkeyOf, type AgentKey } from "./membership";
 import { type AgentStore, storeMemo } from "./store";
 
@@ -264,7 +264,8 @@ export function createSessionAdmissions(
         throw new Error(
           "The reply parent is unavailable. Retry when it loads.",
         );
-      if (row.id !== parent || row.kind !== 9 || !hasEventProof(row)) return;
+      if (row.id !== parent || !isThreadContent(row) || !hasEventProof(row))
+        return;
       const channels = row.tags.filter(([name]) => name === "h");
       const thread = threadReference(row);
       if (
