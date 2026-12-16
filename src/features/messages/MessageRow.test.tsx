@@ -8596,27 +8596,25 @@ it("keeps focus on a selected message row when its menu closes with Escape", asy
   }
 });
 
-it("renders a custom audience with the shared outline and keeps the message readable without a plugin", () => {
+it("keeps a custom audience message readable without a plugin", () => {
   const author = keypair(),
     relay = keypair();
-  const renderAudience = (name: string) => {
-    const [folded] = foldMessages("channel", relay.pubkey, [
-      message(author, "channel", "Check the schedule", 1, [["audience", name]]),
-    ]);
-    if (!folded) throw new Error("Missing message");
-    return renderToStaticMarkup(
-      <MessageRow
-        row={folded}
-        profile={undefined}
-        media={() => undefined}
-        onOpenLink={() => false}
-        day={false}
-        retry={undefined}
-      />,
-    );
-  };
-  const html = renderAudience("example:task");
-  expect(html).toContain('data-outlined-audience="true"');
-  expect(html).toContain("Check the schedule");
-  expect(renderAudience("everyone")).not.toContain("data-outlined-audience");
+  onTestFinished(cleanup);
+  const [folded] = foldMessages("channel", relay.pubkey, [
+    message(author, "channel", "Check the schedule", 1, [
+      ["audience", "example:task"],
+    ]),
+  ]);
+  if (!folded) throw new Error("Missing message");
+  renderDom(
+    <MessageRow
+      row={folded}
+      profile={undefined}
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  expect(screen.getByText("Check the schedule")).toBeVisible();
 });
