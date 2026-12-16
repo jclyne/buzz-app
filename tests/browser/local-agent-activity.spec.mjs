@@ -1203,21 +1203,30 @@ test.describe("A Solo chat turn's inline Stop", () => {
       const { request, followUp, bubble, stop } = await startTurn(page, app, {
         queued: true,
       });
-      const next = page.locator(
-        `[data-channel-timeline] [data-message-id="${followUp.id}"]`,
-      );
+      const timeline = page.locator("[data-channel-timeline]");
+      const first = timeline.locator(`[data-message-id="${request.id}"]`);
+      const next = timeline.locator(`[data-message-id="${followUp.id}"]`);
+      const firstBubble = first.getByRole("button", {
+        name: /^View agent activity: Local tester\b/,
+      });
       const nextStop = next.getByRole("button", { name: /^Stop Local tester/ });
       const nextBubble = next.getByRole("button", {
         name: /^View agent activity: Local tester\b/,
       });
+      const liveIndicators = timeline.locator(
+        '[data-state="working"], [data-state="waiting"]',
+      );
       await expect
         .poll(() =>
           page.evaluate(() => window.localAgentFixture.pending().length),
         )
         .toBe(2);
-      // While the first request runs, the queued follow-up shares its indicator
-      // and renders no duplicate bubble, while inline Stop stays on the cue.
+      // While the first request runs with a queued follow-up, neither message
+      // renders a duplicate row; the end-of-chat cue is the single live
+      // indicator across the timeline and keeps inline Stop.
+      await expect(firstBubble).toHaveCount(0);
       await expect(nextBubble).toHaveCount(0);
+      await expect(liveIndicators).toHaveCount(1);
       // Its Stop sits about 3px below the bubble. Push the bubble a little
       // further down once it mounts, so the Stop is the button nearest the
       // retiring end-of-chat bubble: the case where the handoff must skip it.
@@ -1239,6 +1248,7 @@ test.describe("A Solo chat turn's inline Stop", () => {
         .poll(() => page.evaluate(() => window.localAgentFixture.stopped()))
         .toEqual([request.id]);
       await expect(nextStop).toHaveCount(1);
+      await expect(liveIndicators).toHaveCount(1);
       // The bubble takes focus, never its Stop: after a pointer Stop that
       // Stop is hidden, and Enter there would stop the queued request unseen.
       await expect(nextBubble).toBeFocused();
@@ -1252,6 +1262,7 @@ test.describe("A Solo chat turn's inline Stop", () => {
       );
       await expect(nextBubble).toHaveCount(0);
       await expect(bubble).toHaveCount(0);
+      await expect(liveIndicators).toHaveCount(0);
     });
   }
 });

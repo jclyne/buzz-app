@@ -157,13 +157,15 @@ function indicatorKeys(snapshot: ActivitySnapshot) {
         activityRank(row),
       );
   // Signed roots separate conversations sharing a turn. Until the messages
-  // arrive, use the observed root or the turn itself.
+  // arrive, use the observed root or the turn itself. Confirmed flat chats
+  // share one scope per agent and channel across turns and pending claims.
   for (const turn of snapshot.turns) {
     if (turn.state !== "working" || turn.ambiguous) continue;
-    const flatLocal = owners.has(`${turn.agent}\n${turn.channelId}\n`);
+    const flatScope =
+      !!turn.flat || owners.has(`${turn.agent}\n${turn.channelId}\n`);
     if (turn.requests?.length) {
       // A chat has no thread references. Its top-level messages can all
-      // steer one turn, so keep the latest trigger as its single indicator.
+      // steer one turn, so keep the latest trigger in turn sequence order.
       // Keep signed thread roots when the turn spans threads.
       const flat =
         !turn.threadRootId &&
@@ -174,13 +176,22 @@ function indicatorKeys(snapshot: ActivitySnapshot) {
         const resolved = new Set(
           turn.requests.map((request) => request.messageId),
         );
-        const latest = turn.triggeringEventIds
+        const latest = (turn.triggerOrder ?? turn.triggeringEventIds)
           ?.filter((id) => resolved.has(id))
           .at(-1);
-        if (latest) claim(turn, flatLocal ? "" : turn.turnId, latest, 1);
+        if (latest) claim(turn, flatScope ? "" : turn.turnId, latest, 1);
       } else {
         for (const request of turn.requests)
-          claim(turn, request.threadRootId, request.messageId, 1);
+          claim(
+            turn,
+            flatScope &&
+              !turn.threadRootId &&
+              request.threadRootId === request.messageId
+              ? ""
+              : request.threadRootId,
+            request.messageId,
+            1,
+          );
       }
     } else {
       const id =
@@ -188,7 +199,7 @@ function indicatorKeys(snapshot: ActivitySnapshot) {
           ? turn.triggeringEventIds?.[0]
           : turn.pendingTrigger;
       if (id)
-        claim(turn, turn.threadRootId ?? (flatLocal ? "" : turn.turnId), id);
+        claim(turn, turn.threadRootId ?? (flatScope ? "" : turn.turnId), id);
     }
   }
   const keys = new Set([...owners.values()].map(({ key }) => key));
@@ -291,8 +302,10 @@ const sameTurn = (a: ActivityTurn, b: ActivityTurn) =>
   a.turnId === b.turnId &&
   a.threadRootId === b.threadRootId &&
   a.channelId === b.channelId &&
+  !!a.flat === !!b.flat &&
   a.pendingTrigger === b.pendingTrigger &&
   a.triggeringEventIds === b.triggeringEventIds &&
+  a.triggerOrder === b.triggerOrder &&
   sameEntries(a.requests, b.requests) &&
   a.ambiguous === b.ambiguous &&
   a.state === b.state &&

@@ -12,7 +12,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
-function fixture() {
+function fixture(isFlatChannel?: (channel: string) => boolean) {
   vi.useFakeTimers();
   vi.setSystemTime(1_800_000_000_000);
   let generation = 0,
@@ -36,6 +36,9 @@ function fixture() {
     () => true,
     undefined,
     (id) => messages.get(id),
+    undefined,
+    undefined,
+    isFlatChannel,
   );
   activity.queries.activate();
   const connected = {
@@ -158,6 +161,62 @@ it("keeps a remote chat turn on its latest triggered message regardless of arriv
   expect(f.bubble(fourth)[0]?.working).toBe(true);
   f.send("turn_completed");
   expect(f.bubble(fourth)).toEqual([]);
+  f.activity.dispose();
+});
+
+it("keeps a late start from moving a remote flat indicator backwards when telemetry arrives out of order", () => {
+  const f = fixture((channel) => channel === "channel");
+  f.message(request, "");
+  f.message(sibling, "");
+  // Receive steer for sibling (seq 2) before late start for request (seq 1).
+  f.send("turn_steered", "one", sibling, { seq: 2 });
+  expect(f.bubble(sibling)[0]?.working).toBe(true);
+  f.send("turn_started", "one", request, {
+    seq: 1,
+    timestamp: new Date(Date.now() - 1000).toISOString(),
+  });
+  expect(f.snapshot().turns[0]?.triggeringEventIds).toEqual([sibling, request]);
+  expect(f.bubble(request)).toEqual([]);
+  expect(f.bubble(sibling)[0]?.working).toBe(true);
+  f.send("turn_completed", "one", sibling, { seq: 3 });
+  expect(f.bubble(request)).toEqual([]);
+  expect(f.bubble(sibling)).toEqual([]);
+  f.activity.dispose();
+});
+
+it("shares one live indicator across distinct remote turns and pending claims in a confirmed flat chat while preserving separate thread roots", () => {
+  const f = fixture((channel) => channel === "channel");
+  const threaded = "e".repeat(64);
+  // Two distinct pending turns share one flat scope until messages load.
+  f.send("turn_started", "pending-a", request);
+  f.send("turn_started", "pending-b", sibling);
+  expect(f.bubble(request)[0]?.working).toBe(true);
+  expect(f.bubble(sibling)).toEqual([]);
+  f.send("turn_completed", "pending-a", request);
+  expect(f.bubble(request)).toEqual([]);
+  expect(f.bubble(sibling)[0]?.working).toBe(true);
+  f.send("turn_completed", "pending-b", sibling);
+  expect(f.bubble(sibling)).toEqual([]);
+  // Two distinct resolved flat turns also share one owner, handing off on first completion.
+  f.message(request, "");
+  f.message(sibling, "");
+  f.message(threaded, root);
+  f.send("turn_started", "flat-a", request);
+  f.send("turn_started", "flat-b", sibling);
+  f.send("turn_started", "thread-c", threaded, {
+    payload: { triggeringEventIds: [threaded], threadRootEventId: root },
+  });
+  expect(f.bubble(request)[0]?.working).toBe(true);
+  expect(f.bubble(sibling)).toEqual([]);
+  expect(f.bubble(threaded)[0]?.working).toBe(true);
+  f.send("turn_completed", "flat-a", request);
+  expect(f.bubble(request)).toEqual([]);
+  expect(f.bubble(sibling)[0]?.working).toBe(true);
+  expect(f.bubble(threaded)[0]?.working).toBe(true);
+  f.send("turn_completed", "flat-b", sibling);
+  f.send("turn_completed", "thread-c", threaded);
+  expect(f.bubble(sibling)).toEqual([]);
+  expect(f.bubble(threaded)).toEqual([]);
   f.activity.dispose();
 });
 

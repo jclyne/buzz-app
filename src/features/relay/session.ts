@@ -1580,6 +1580,8 @@ export function createRelaySession(
   };
   const identityNames =
     options.identityNames?.bind(nameSource) ?? bindNames(nameSource);
+  /** Whether each channel whose metadata has settled is a flat chat (DM or Solo). */
+  const flatChannels = new Map<string, boolean>();
   const activity = createAgentActivity(
     !!transport?.agentActivity && !!transport.subscribe,
     (generation) => traffic?.observe?.(generation),
@@ -1590,6 +1592,7 @@ export function createRelaySession(
       ? { source: options.localAgents, scope: transportPartition(transport) }
       : undefined,
     lanes,
+    (channel) => flatChannels.get(channel) === true,
   );
   /** Whether each channel whose metadata the list has shown this session is
    * a DM. */
@@ -1731,25 +1734,32 @@ export function createRelaySession(
   );
   canAccess = channels.canAccess;
   accessVersion = channels.accessVersion;
-  // Kept for the session: a channel's type never changes, though leaving it
-  // or losing access drops it from the list. Only a type the metadata names
-  // settles it: a read that omits the channel leaves it unknown.
-  const readDms = () => {
-    let added = false;
+  // Kept for the session: a channel's type settles once metadata arrives,
+  // though leaving it or losing access drops it from the list. Solo chats can
+  // convert to streams, so flatChannels tracks the latest settled kind.
+  const readChannelTypes = () => {
+    let dmAdded = false;
+    const flatChanged: string[] = [];
     for (const item of channels.queries.list().channels) {
-      if (item.metadataPending || !item.channelType || channelDms.has(item.id))
-        continue;
-      channelDms.set(item.id, item.channelType === "dm");
-      added = true;
+      if (item.metadataPending || !item.channelType) continue;
+      if (!channelDms.has(item.id)) {
+        channelDms.set(item.id, item.channelType === "dm");
+        dmAdded = true;
+      }
+      const flat = item.channelType === "dm" || item.channelType === "solo";
+      if (flatChannels.get(item.id) !== flat) {
+        flatChannels.set(item.id, flat);
+        flatChanged.push(item.id);
+      }
     }
-    if (added) for (const listener of [...dmListeners]) listener();
+    if (dmAdded) for (const listener of [...dmListeners]) listener();
+    if (flatChanged.length) activity.channelsChanged(flatChanged);
   };
-  readDms();
+  readChannelTypes();
   // A type or metadata change is a list change; preview-only traffic is not.
-  if (quietAgents)
-    stopActivityQuiet.push(
-      channels.queries.subscribeList(readDms, { traffic: false }),
-    );
+  stopActivityQuiet.push(
+    channels.queries.subscribeList(readChannelTypes, { traffic: false }),
+  );
   retainedChannelEvent = channels.retainedEvent;
   retainedChannelRevision = channels.retainedRevision;
   retainedChannelEvents = channels.retainedEvents;

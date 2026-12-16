@@ -198,6 +198,57 @@ it("keeps inline Stop on the active request while a follow-up queues in the same
   expect(screen.queryByRole("button", { name: /^Stop Agent\b/ })).toBeNull();
 });
 
+it("moves focus from inline Stop back to the bubble when a queued flat request promotes while the cue stays mounted", async () => {
+  const f = fixture();
+  const user = userEvent.setup();
+  const open = vi.fn(() => true);
+  const { interrupt, session } = stoppableSession(f);
+  const active = {
+    ...localWork(agent, "first"),
+    sourceRootId: null,
+    threadRootId: "first",
+  };
+  const queued = {
+    ...localWork(agent, "second"),
+    sourceRootId: null,
+    threadRootId: "second",
+    state: "waiting" as const,
+  };
+  f.update([], { local: [active, queued] });
+  render(
+    <TypingIndicator
+      session={session}
+      channelId="channel"
+      latestMessageId="plain-c"
+      inFlow
+      openActivity={open}
+      canOpenActivity={() => true}
+    />,
+  );
+  const stop = screen.getByRole("button", { name: /^Stop Agent\b/ });
+  act(() => stop.focus());
+  expect(stop).toHaveFocus();
+  // First request finishes while a later plain message keeps the end cue mounted.
+  // Keying the Stop slot by control key unmounts the old button so focus moves
+  // back to the bubble and Enter cannot cancel the newly promoted request.
+  f.update([], {
+    local: [
+      { ...active, state: "done" as const },
+      { ...queued, state: "working" as const },
+    ],
+  });
+  const bubble = screen.getByRole("button", {
+    name: "Activity: Agent working",
+  });
+  expect(bubble).toHaveFocus();
+  expect(
+    screen.getByRole("button", { name: /^Stop Agent\b/ }),
+  ).not.toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(interrupt).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledOnce();
+});
+
 it("keeps the chooser in the channel when the agent also works in a thread", () => {
   const f = fixture();
   const { session } = stoppableSession(f);

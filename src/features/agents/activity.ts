@@ -45,8 +45,12 @@ export type ActivityTurn = Readonly<{
   /** Retained independently of the bounded raw activity buffer. */
   outcome?: ReturnType<typeof terminalOutcome>;
   triggeringEventIds?: readonly string[];
+  /** Admitted triggers ordered by turn sequence for live presentation. */
+  triggerOrder?: readonly string[];
   /** First trigger awaiting message admission, or null once all were checked. */
   pendingTrigger?: string | null;
+  /** Whether the turn's channel is a confirmed flat conversation (DM or Solo). */
+  flat?: boolean;
   /** Multiple distinct starts reused this turn ID; request identity is ambiguous. */
   ambiguous?: boolean;
   /** Roots established from retained signed triggering messages, not typing. */
@@ -108,9 +112,12 @@ function sameTypers(
   const entries = new Set(after);
   return before.every((value) => entries.has(value));
 }
-type Turn = Omit<ActivityTurn, "state" | "requests"> & {
+type TriggerSeq = Readonly<{ id: string; seq: number; order: number }>;
+type Turn = Omit<ActivityTurn, "state" | "requests" | "flat"> & {
   requests?: ActivityTurn["requests"];
   triggeringEventIds?: readonly string[];
+  triggerSeqs?: readonly TriggerSeq[];
+  triggerOrder?: readonly string[];
   ended: boolean;
   epoch: number;
   unresolvedTriggers?: readonly string[];
@@ -133,23 +140,67 @@ const starts = new Set([
   "session_resolved",
 ]);
 const ends = new Set(["turn_completed", "turn_error", "agent_panic"]);
-/** A start's or steer's messages join the turn's triggers; nothing removes one. */
+const triggerSeq = (value: unknown) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : Number.MAX_SAFE_INTEGER;
+function orderedTriggers(
+  entries: readonly TriggerSeq[],
+  ids: readonly string[],
+) {
+  const ordered = [...entries]
+    .sort((a, b) => a.seq - b.seq || a.order - b.order)
+    .map((entry) => entry.id);
+  return sameEntries(ordered, ids) ? ids : freezeArray(ordered);
+}
+/** A start's or steer's messages join the turn's triggers; nothing removes one.
+ * Membership stays in arrival order; presentation order follows turn sequence. */
 function triggerFields(
   previous: Turn | undefined,
   added: readonly string[] | undefined,
+  seq: number,
 ): Required<
-  Pick<Turn, "triggeringEventIds" | "requests" | "unresolvedTriggers">
+  Pick<
+    Turn,
+    | "triggeringEventIds"
+    | "triggerSeqs"
+    | "triggerOrder"
+    | "requests"
+    | "unresolvedTriggers"
+  >
 > {
   const known = previous?.triggeringEventIds ?? [];
+  const priorSeqs = previous?.triggerSeqs ?? [];
   const fresh = freshTurnTriggers(known, added);
+  if (!fresh.length)
+    return {
+      triggeringEventIds: known,
+      triggerSeqs: priorSeqs,
+      triggerOrder: previous?.triggerOrder ?? known,
+      requests: previous?.requests ?? [],
+      unresolvedTriggers: previous?.unresolvedTriggers ?? [],
+    };
+  const triggeringEventIds = freezeArray([...known, ...fresh]);
+  const triggerSeqs = freezeArray([
+    ...priorSeqs,
+    ...fresh.map((id, offset) =>
+      Object.freeze({ id, seq, order: priorSeqs.length + offset }),
+    ),
+  ]);
   return {
-    triggeringEventIds: fresh.length ? [...known, ...fresh] : known,
+    triggeringEventIds,
+    triggerSeqs,
+    triggerOrder: orderedTriggers(triggerSeqs, triggeringEventIds),
     requests: previous?.requests ?? [],
     unresolvedTriggers: [...(previous?.unresolvedTriggers ?? []), ...fresh],
   };
 }
-function withTriggers(previous: Turn, added: readonly string[]): Turn {
-  const fields = triggerFields(previous, added);
+function withTriggers(
+  previous: Turn,
+  added: readonly string[],
+  seq: number,
+): Turn {
+  const fields = triggerFields(previous, added, seq);
   return fields.triggeringEventIds.length ===
     (previous.triggeringEventIds?.length ?? 0)
     ? previous
@@ -168,6 +219,8 @@ export function createAgentActivity(
    * through the background lane, so background agents cost subscribers a
    * fixed rate, not one call per frame. */
   background: Background = foreground(),
+  /** Whether a channel is a confirmed flat conversation (DM or Solo). */
+  isFlatChannel: (channel: string) => boolean = () => false,
 ) {
   let closed = false,
     leases = 0,
@@ -389,11 +442,13 @@ export function createAgentActivity(
       const pendingTrigger = turn.triggeringEventIds
         ? (turn.unresolvedTriggers?.[0] ?? null)
         : undefined;
+      const flat = !!turn.channelId && isFlatChannel(turn.channelId);
       if (
         previous &&
         previous.state === state &&
         previous.requests === requests &&
-        previous.pendingTrigger === pendingTrigger
+        previous.pendingTrigger === pendingTrigger &&
+        !!previous.flat === flat
       )
         return previous;
       const value = Object.freeze({
@@ -402,14 +457,17 @@ export function createAgentActivity(
         ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
         ...(turn.threadRootId ? { threadRootId: turn.threadRootId } : {}),
         ...(turn.ambiguous ? { ambiguous: true } : {}),
+        ...(flat ? { flat: true } : {}),
         channelId: turn.channelId,
         timestamp: turn.timestamp,
         ...(turn.outcome ? { outcome: turn.outcome } : {}),
         ...(turn.triggeringEventIds
-          ? { triggeringEventIds: turn.triggeringEventIds }
-          : {}),
-        ...(turn.triggeringEventIds
           ? {
+              triggeringEventIds: turn.triggeringEventIds,
+              ...(turn.triggerOrder &&
+              turn.triggerOrder !== turn.triggeringEventIds
+                ? { triggerOrder: turn.triggerOrder }
+                : {}),
               requests: turn.requests ?? [],
               pendingTrigger: pendingTrigger ?? null,
             }
@@ -526,6 +584,7 @@ export function createAgentActivity(
       item.kind === "turn_started" || item.kind === "turn_steered"
         ? turnTriggerIds(payload?.triggeringEventIds)
         : undefined;
+    const seq = triggerSeq(item.seq);
     // Terminal evidence wins even when a delayed earlier heartbeat arrives later.
     if (
       previous?.ended ||
@@ -536,13 +595,14 @@ export function createAgentActivity(
       // second start makes the turn ambiguous, as one in order would.
       if (!added || !previous) return;
       let merged: Turn;
-      if (item.kind === "turn_steered") merged = withTriggers(previous, added);
+      if (item.kind === "turn_steered")
+        merged = withTriggers(previous, added, seq);
       else if (item.kind !== "turn_started") return;
       else if (previous.started)
         merged = previous.ambiguous
           ? previous
           : { ...previous, ambiguous: true };
-      else merged = { ...withTriggers(previous, added), started: true };
+      else merged = { ...withTriggers(previous, added, seq), started: true };
       if (merged === previous) return;
       associate(merged);
       turns.set(key, merged);
@@ -560,7 +620,7 @@ export function createAgentActivity(
         : item.sessionId;
     const turn: Turn = {
       ...(previous?.triggeringEventIds || added
-        ? triggerFields(previous, added)
+        ? triggerFields(previous, added, seq)
         : {}),
       ...(previous?.started || (item.kind === "turn_started" && added)
         ? { started: true }
@@ -858,6 +918,16 @@ export function createAgentActivity(
         associate(turn);
         affected.push(turn.channelId);
       }
+      if (affected.length) lane.touched(affected);
+    },
+    /** Channel metadata may confirm or change flat chat kind after turns start. */
+    channelsChanged(ids: readonly string[]) {
+      if (closed || !leases || !ids.length) return;
+      const changed = new Set(ids);
+      const affected: string[] = [];
+      for (const turn of turns.values())
+        if (turn.channelId && changed.has(turn.channelId))
+          affected.push(turn.channelId);
       if (affected.length) lane.touched(affected);
     },
     /** Public typing is scope/freshness evidence only, never ownership evidence. */

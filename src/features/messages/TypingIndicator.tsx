@@ -775,6 +775,7 @@ export const TypingIndicator = memo(function TypingIndicator({
   const inline =
     firstAgent && single && singleOpen
       ? {
+          key: single.control.key,
           open: singleOpen,
           stopping: singleStopping,
           stop: stopButton(
@@ -979,6 +980,7 @@ function AgentChooser({
   /** One stoppable request: the bubble opens this Activity and shows Stop. */
   inline?:
     | {
+        key: string;
         open: Parameters<NavigateActivity>;
         stop: ReactNode;
         stopping: boolean;
@@ -1122,6 +1124,7 @@ function AgentChooser({
         />
         {inline && (
           <span
+            key={inline.key}
             ref={restoreFocusOnRemoval}
             className={styles.inlineStop}
             data-stopping={inline.stopping || undefined}
