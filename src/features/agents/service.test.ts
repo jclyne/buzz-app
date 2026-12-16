@@ -24374,6 +24374,146 @@ it.each([
   },
 );
 
+it("won't move a channel whose membership authority is changing", async () => {
+  const f = await setup();
+  const { assign } = workspaceSession(f, []);
+  const relayKey = "f".repeat(64);
+  const membership = "a".repeat(64);
+  const d = ["d", "chat"];
+  const events = [
+    event("meta", {
+      kind: 39000,
+      pubkey: relayKey,
+      tags: [
+        d,
+        ["t", "stream"],
+        ["private"],
+        ["membership_authority", membership],
+      ],
+    }),
+    event("roster", {
+      kind: 39002,
+      pubkey: membership,
+      tags: [d, ["p", bot], ["p", viewer]],
+    }),
+  ];
+  Object.assign(f.session, {
+    membershipAuthority: true,
+    // The viewer's session hasn't followed the channel's handoff yet.
+    channels: {
+      ...f.session.channels,
+      membership: () => ({ signer: membership, status: "transition" }),
+      settleMembership: async () => {},
+    },
+    snapshotRead: vi.fn(async (filters: readonly ReadFilter[]) =>
+      events.filter((item) =>
+        filters.some(
+          (filter) =>
+            filter.kinds?.includes(item.kind) &&
+            filter.authors?.includes(item.pubkey),
+        ),
+      ),
+    ),
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    await expect(handle.workspaces?.move("chat", "work")).rejects.toThrow(
+      /changing/,
+    );
+    expect(assign).not.toHaveBeenCalled();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("lists a workspace without reading to settle a filed channel, leaving out one whose authority is changing", async () => {
+  const f = await setup();
+  const authority = "f".repeat(64);
+  const workspace = { id: "work", name: "Work" };
+  const known = "known-chat";
+  const moving = "moving-chat";
+  const unjoined = "unjoined-chat";
+  const row = (id: string) =>
+    event(`meta-${id}`, {
+      kind: 39000,
+      pubkey: authority,
+      tags: [["d", id], ["name", id], ["t", "stream"], ["private"]],
+    });
+  f.native.query.mockImplementation(async (_agent, filters) =>
+    filters.flatMap((raw) => {
+      const filter = raw as ReadFilter;
+      if (filter.kinds?.includes(39000))
+        return [row(known), row(moving), row(unjoined)];
+      return [known, moving, unjoined].map((id) =>
+        event(`roster-${id}`, {
+          kind: 39002,
+          pubkey: authority,
+          tags: [
+            ["d", id],
+            ["p", bot],
+            ["p", viewer],
+          ],
+        }),
+      );
+    }),
+  );
+  // The viewer's discovery has settled one filed channel, has never seen
+  // another (an open channel it hasn't joined, `unknown` on a NIP-MA relay),
+  // and is following a handoff in a third.
+  const resolve = vi.fn(async () => {});
+  const settleMembership = vi.fn(async () => {});
+  Object.assign(f.session, {
+    relayAuthor: authority,
+    snapshotRead: async () => {
+      throw new Error("Conversation lookup must read as the agent");
+    },
+    membershipAuthority: true,
+    channels: {
+      ...f.session.channels,
+      membership: (id: string) => ({
+        signer: authority,
+        status:
+          id === known ? "settled" : id === moving ? "transition" : "unknown",
+      }),
+      resolve,
+      settleMembership,
+    },
+    sidebarPreferences: {
+      refresh: async () => {},
+      writable: true,
+      snapshot: () => ({
+        status: "ready",
+        data: {
+          sections: [workspace],
+          assignments: {
+            [known]: workspace.id,
+            [moving]: workspace.id,
+            [unjoined]: workspace.id,
+          },
+        },
+      }),
+    },
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  try {
+    const listing = await handle.workspaces?.conversations(workspace.id, false);
+    expect(listing?.complete).toBe(false);
+    expect(listing?.conversations.map(({ id }) => id)).toEqual([
+      known,
+      unjoined,
+    ]);
+    // Naming the filed channels to the relay would disclose the filing.
+    expect(resolve).not.toHaveBeenCalled();
+    expect(settleMembership).not.toHaveBeenCalled();
+    for (const [, filters] of f.native.query.mock.calls)
+      expect(JSON.stringify(filters)).not.toContain(unjoined);
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
 /** A session whose sidebar has workspace `work` among the built-in sections. */
 function arrangeSession(
   f: Awaited<ReturnType<typeof setup>>,

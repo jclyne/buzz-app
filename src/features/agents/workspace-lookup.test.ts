@@ -72,6 +72,53 @@ describe("workspace lookups with a membership authority", () => {
     });
   });
 
+  it("leaves out a channel whose authority is changing, and says the listing is incomplete", async () => {
+    const lookups = workspaceLookups(
+      filing,
+      agent,
+      owner,
+      relayKey.pubkey,
+      reader([metadata, roster(authorityKey)]),
+      true,
+      async () => {
+        throw new Error("Channel membership is changing; refresh and retry");
+      },
+    );
+    const inventory = await lookups.conversations("work", false);
+    expect(inventory.conversations).toEqual([]);
+    expect(inventory.complete).toBe(false);
+    await expect(lookups.locate(channel)).rejects.toThrow(/changing/);
+  });
+
+  it("reads the roster of the signer the viewer's chain settled on", async () => {
+    const next = keypair();
+    const lookups = workspaceLookups(
+      filing,
+      agent,
+      owner,
+      relayKey.pubkey,
+      // The metadata still names the old authority; its handoff is served.
+      reader([metadata, roster(authorityKey), roster(next)]),
+      true,
+      async () => next.pubkey,
+    );
+    const inventory = await lookups.conversations("work", false);
+    expect(inventory.conversations.map(({ id }) => id)).toEqual([channel]);
+    // The old authority's list no longer counts once the chain moved on.
+    const stale = workspaceLookups(
+      filing,
+      agent,
+      owner,
+      relayKey.pubkey,
+      reader([metadata, roster(authorityKey)]),
+      true,
+      async () => next.pubkey,
+    );
+    expect((await stale.conversations("work", false)).conversations).toEqual(
+      [],
+    );
+  });
+
   it("ignores another signer's roster", async () => {
     for (const [signer, supported] of [
       [strangerKey, true],

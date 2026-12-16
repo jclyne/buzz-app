@@ -33,6 +33,15 @@ export function workspaceLookups(
   /** The relay supports NIP-MA: a channel whose metadata names a membership
    * authority has its kind:39002 signed by that authority. */
   membershipAuthority = false,
+  /** The roster signer of a channel the viewer's session has settled on
+   * (NIP-MA), which rejects while the channel's authority is changing. Without
+   * it the metadata names the signer. */
+  settledSigner?: (
+    channel: string,
+    metadata: RelayEvent,
+    /** Whether it may read to settle the channel. */
+    read: boolean,
+  ) => Promise<string>,
 ) {
   const query = async (
     filters: readonly object[],
@@ -47,6 +56,10 @@ export function workspaceLookups(
     );
   const signer = (metadata: RelayEvent | undefined) =>
     rosterSigner(metadata, authority, membershipAuthority);
+  const settled = (channel: string, metadata: RelayEvent, read: boolean) =>
+    membershipAuthority && settledSigner
+      ? settledSigner(channel, metadata, read)
+      : Promise.resolve(signer(metadata));
   const workspace = (id: string | undefined): WorkspaceSummary | undefined => {
     const section = filing.sections.find((section) => section.id === id);
     return section && { id: section.id, name: section.name };
@@ -90,15 +103,33 @@ export function workspaceLookups(
           return true;
         },
       );
+      // A filed channel the viewer's session hasn't settled can't be
+      // confirmed now: it is left out, and the listing says it is incomplete.
+      // This never reads to settle one, since a read by id would name the
+      // channels filed in this workspace to the relay.
+      const rosterSigners = new Map<string, string>();
+      let confirmed = true;
+      for (const [channel, event] of [...candidates]) {
+        try {
+          const settledBy = await settled(channel, event, false);
+          rosterSigners.set(channel, settledBy);
+          signers.add(settledBy);
+        } catch {
+          candidates.delete(channel);
+          confirmed = false;
+        }
+      }
       const members = new Map<string, RelayEvent>();
       const membershipsComplete = await scanRelayEvents(
         (filters) => query(filters, [...signers]),
         { kinds: [39002], "#p": [agent] },
         (event) => {
           const channel = tag(event, "d");
+          const signedBy = channel && rosterSigners.get(channel);
           if (
             channel &&
-            isMember(event, signer(candidates.get(channel))) &&
+            signedBy &&
+            isMember(event, signedBy) &&
             !members.has(channel)
           )
             members.set(channel, event);
@@ -128,7 +159,7 @@ export function workspaceLookups(
       return {
         workspace: selected,
         conversations,
-        complete: metadataComplete && membershipsComplete,
+        complete: confirmed && metadataComplete && membershipsComplete,
       };
     },
     async locate(channel: string): Promise<WorkspaceSummary | null> {
@@ -142,7 +173,8 @@ export function workspaceLookups(
       );
       const metadata = matching.find((event) => event.kind === 39000);
       if (!metadata || regional(metadata)) return null;
-      const signedBy = signer(metadata);
+      // Settled on first: a channel whose authority is changing has none yet.
+      const signedBy = await settled(channel, metadata, true);
       // An authority's roster needs its own read, once the metadata names it.
       const rosters =
         signedBy === authority

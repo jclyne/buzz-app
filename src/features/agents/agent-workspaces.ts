@@ -2,7 +2,7 @@ import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import { channelIdentity } from "../relay/channel-labels";
 import { openMetadata } from "../relay/discovery";
 import type { RelayEvent } from "../relay/events";
-import { rosterSigner } from "../relay/membership-authority";
+import { settledRosterSigner } from "./settled-roster-signer";
 import type { RelaySession } from "../relay/session";
 import { validSidebarChannelId } from "../relay/sidebar-edits";
 import { workspaceSectionOrder } from "../relay/sidebar-preferences";
@@ -110,6 +110,18 @@ export function createAgentWorkspaces(
           return events;
         },
         binding.session.membershipAuthority === true,
+        // NIP-MA: only the signer the viewer's chain settled on.
+        async (channel, found, read) => {
+          const signer = await settledRosterSigner(
+            binding.session,
+            channel,
+            found,
+            signal,
+            read,
+          );
+          check(signal);
+          return signer;
+        },
       );
     };
     const known = async (workspace: string, signal: AbortSignal) => {
@@ -144,11 +156,13 @@ export function createAgentWorkspaces(
             event.tags.some(([key, value]) => key === "d" && value === id),
         );
       const metadata = find(events, 39000, author);
-      // NIP-MA: the channel's membership authority signs its roster, if any.
-      const signer = rosterSigner(
+      // NIP-MA: the channel's membership authority signs its roster, if any,
+      // once the viewer's chain has settled on it.
+      const signer = await settledRosterSigner(
+        binding.session,
+        id,
         metadata,
-        author,
-        binding.session.membershipAuthority === true,
+        signal,
       );
       const roster =
         signer === author
