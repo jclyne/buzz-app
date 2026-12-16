@@ -319,6 +319,7 @@ const acceptedDrafts = new WeakMap<
   Map<string, AcceptedDraft>
 >();
 type RecoveredSend = {
+  broadcast: boolean;
   keepInThread: boolean;
   draft: MentionDraft;
   picks?: DraftPicks;
@@ -2399,7 +2400,12 @@ function Composer({
       const restored = recovery?.draft;
       function restoreChoices() {
         if (!recovery) return;
-        setKeepInThread(recovery.keepInThread);
+        const broadcast = !!canBroadcast && presented && recovery.broadcast;
+        // A hidden composer clears channel sharing. Keep quiet off in that case.
+        setKeepInThread(
+          recovery.keepInThread || (recovery.broadcast && !broadcast),
+        );
+        setAlsoSendToChannel(broadcast);
         if (!stickyPicks) setPicks(recovery.picks ?? {});
       }
       traceDraft(scope, draftKey, "reconcile", diagnosticEditor);
@@ -4763,6 +4769,7 @@ function Composer({
             notifyRecovered(session, recoveryKey, {
               draft: captured,
               picks: capturedPicks,
+              broadcast: !!broadcast,
               keepInThread,
               preparationError,
             });
