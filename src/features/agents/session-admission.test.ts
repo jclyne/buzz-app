@@ -532,12 +532,23 @@ it("keeps plugin placement separate from host quiet sessions", async () => {
   const mentionSecond = () =>
     turn(ask.event.id, [], owner, source.channelId, second);
   expect(await host.admissions.route(mentionSecond())).toBeUndefined();
+  const peer = turn(source.root, quiet, keypair());
+  const mentionUnderPeer = () =>
+    turn(peer.event.id, [], owner, source.channelId, second);
+  expect(await host.admissions.route(mentionUnderPeer())).toBeUndefined();
   const secondAsk = turn(source.root, quiet, owner, source.channelId, second);
   expect(await host.admissions.route(secondAsk)).toEqual({
     root: source.root,
     parent: secondAsk.event.id,
   });
   expect(await host.admissions.route(mentionSecond())).toBeUndefined();
+  expect(await host.admissions.route(mentionUnderPeer())).toBeUndefined();
+  const nestedPeer = turn(secondAsk.event.id, quiet, keypair());
+  await expect(
+    host.admissions.route(
+      turn(nestedPeer.event.id, [], owner, source.channelId, second),
+    ),
+  ).rejects.toThrow(/verify/);
   const plugin = turn(source.root, quiet);
   const task = { root: source.root, parent: plugin.event.id };
   const routed = await setup(

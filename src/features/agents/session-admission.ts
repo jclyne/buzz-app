@@ -1,4 +1,5 @@
 import {
+  directSessionRecipient,
   sessionBoundary,
   subthreadAudience,
 } from "../relay/subthread-audience";
@@ -296,6 +297,8 @@ export function createSessionAdmissions(
       const audience = subthreadAudience(row);
       if (audience) {
         if (sessionBoundary(audience) !== "agents") return;
+        const direct = directSessionRecipient(row, input.source.channelId);
+        if (direct && direct !== pubkeyOf(input.agent)) return;
         const recipients = verifiedRecipients({
           ...input,
           event: row,
