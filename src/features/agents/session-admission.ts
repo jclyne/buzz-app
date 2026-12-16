@@ -401,15 +401,14 @@ export function createSessionAdmissions(
         prior === null || ordinary
           ? undefined
           : checkedRoute(parse<unknown>(prior));
-      if (
-        !marked &&
-        !audience &&
-        !nativePlacement &&
-        !savedRoute &&
-        input.event &&
-        input.source.root
-      ) {
-        quiet = await quietAncestor(input, input.event, input.source.root);
+      const event = input.event;
+      const root = input.source.root;
+      const inherit =
+        !audience && !nativePlacement && !savedRoute && event && root
+          ? () => quietAncestor(input, event, root)
+          : undefined;
+      if (!marked && inherit) {
+        quiet = await inherit();
         check(input.signal);
       }
       if (nativePlacement && !savedRoute && !marked && !quiet) return;
@@ -451,10 +450,13 @@ export function createSessionAdmissions(
             })
           : undefined;
       check(input.signal);
-      // An untagged follow-up inherits its quiet placement only on the
-      // first attempt. On retry the saved opener identifies built-in routes
-      // even when a matching plugin declines to place the invocation.
-      if (savedRoute && !routed && !marked && !quiet) {
+      // A signed intent gives the plugin first choice. If it declines,
+      // the host still owns placement under an existing quiet request.
+      if (marked && !routed && legacy === null && inherit) {
+        quiet = await inherit();
+        check(input.signal);
+      }
+      if (savedRoute && !routed && !quiet) {
         const opener = await storage.read(conversationKey(savedRoute.parent));
         check(input.signal);
         if (opener && parse<{ quiet?: boolean }>(opener)?.quiet === true)
@@ -501,7 +503,9 @@ export function createSessionAdmissions(
       await storage.add(
         conversationKey(accepted.parent),
         JSON.stringify(
-          quiet && !marked ? { ...accepted, quiet: true } : accepted,
+          quiet && (!marked || !routed)
+            ? { ...accepted, quiet: true }
+            : accepted,
         ),
       );
       return turnContext

@@ -390,7 +390,7 @@ it("routes an owner's quiet request under itself with a prepare-only router, inc
   ).resolves.toEqual(route);
 });
 
-it("restores a quiet session for verified owner mentions under the request and its reply", async () => {
+it.each([false, true])("restores quiet replies (intent %s)", async (marked) => {
   const owner = keypair();
   const reply = (parent: string, time: number, tags: string[][] = []) =>
     eventDto(
@@ -398,6 +398,7 @@ it("restores a quiet session for verified owner mentions under the request and i
         ["e", source.root, "", "root"],
         ["e", parent, "", "reply"],
         ["p", agent],
+        ...(marked ? [["buzz:invocation-intent", "1", agent]] : []),
         ...tags,
       ]),
     );
@@ -421,16 +422,30 @@ it("restores a quiet session for verified owner mentions under the request and i
     owner: owner.pubkey,
     event,
   });
-  const first = await setup();
+  const declines = {
+    invocationIntent: () => true,
+    route: async () => undefined,
+  };
+  const first = await setup(declines);
   const route = { root: source.root, parent: ask.id };
   const read = vi.fn(async (): Promise<typeof ask | undefined> => {
     throw new Error("Parent unavailable");
   });
-  const retry = await setup({}, first.storage, read);
+  const retry = await setup(declines, first.storage, read);
   const followUp = input(reply(answer.id, 16));
-  expect(await retry.admissions.route(followUp)).toBeUndefined();
+  expect(
+    await retry.admissions.route(input(reply(answer.id, 10))),
+  ).toBeUndefined();
   expect(read).not.toHaveBeenCalled();
   expect(await first.admissions.route(input(ask))).toEqual(route);
+  expect(
+    first.admissions.controlSource(
+      agent,
+      request(ask.id).harness,
+      source,
+      ask.id,
+    )?.root,
+  ).toBe(ask.id);
   const pin = vi.fn();
   await expect(
     retry.admissions.route(followUp, undefined, pin),
@@ -442,7 +457,7 @@ it("restores a quiet session for verified owner mentions under the request and i
   expect(pin).not.toHaveBeenCalled();
   read.mockResolvedValueOnce(answer).mockResolvedValueOnce(ask);
   expect(await retry.admissions.route(followUp)).toEqual(route);
-  const declines = { route: async () => undefined };
+
   const next = await setup(declines, first.storage, async (_, id) =>
     [ask, answer].find((e) => e.id === id),
   );
@@ -451,7 +466,9 @@ it("restores a quiet session for verified owner mentions under the request and i
   expect(await next.admissions.route(nested)).toEqual(route);
   const restarted = await setup(declines, first.storage);
   expect(await restarted.admissions.route(nested)).toEqual(route);
-  const forged = await setup({}, first.storage, async () => ({ ...answer }));
+  const forged = await setup(declines, first.storage, async () => ({
+    ...answer,
+  }));
   expect(
     await forged.admissions.route(input(reply(answer.id, 15))),
   ).toBeUndefined();
