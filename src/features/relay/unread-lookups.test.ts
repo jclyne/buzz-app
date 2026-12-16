@@ -539,3 +539,43 @@ it("replies delivered newest first behind an evicting post keep their thread", a
     { rootId: root.id, messageIds: replies.map((r) => r.id), unreadCount: 1 },
   ]);
 });
+
+it("keeps quiet branch participation when unrelated lookups evict fetched parents", async () => {
+  const { owner, store } = await setup();
+  const root = event(viewer, 9, 1, []);
+  const ask = (time: number) =>
+    event(peer, 9, time, [
+      ["e", root.id, "", "reply"],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]);
+  const under = (parent: RelayEvent, time: number, author = peer) =>
+    event(author, 9, time, [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ]);
+  const other = ask(2);
+  const mine = ask(3);
+  const answer = under(mine, 4);
+  const joined = under(answer, 5, viewer);
+  const quiet = under(other, 6);
+  const update = under(mine, 7);
+  store.push(other, answer, joined);
+  owner.accept([root, mine, quiet, update]);
+  const attention = (row: RelayEvent) =>
+    owner.capability.attention("c0", row.id);
+  const check = () => {
+    expect(attention(quiet).pending).toBeUndefined();
+    expect(attention(quiet).unread).toBe(false);
+    expect(attention(update).unread).toBe(true);
+  };
+  await vi.waitFor(check);
+  const parents = flood(1024, 10);
+  store.push(...parents);
+  const replies = parents.map((parent) => reply(peer, 2000, parent));
+  owner.accept(replies);
+  for (const row of replies) attention(row);
+  await vi.waitFor(() =>
+    expect(replies.some((row) => attention(row).pending)).toBe(false),
+  );
+  check();
+});

@@ -787,6 +787,17 @@ export function createUnread({
    * each becoming its own row. `indexEvidence` drops replies no longer held
    * or deleted, and their roots with the last of them. */
   const verifiedRoots = new Map<string, string>();
+  // Keep only the opener identity, never its body. A fetched parent can
+  // leave the structural cache before the reply or membership witness.
+  const verifiedBranches = new Map<
+    string,
+    {
+      channel: string;
+      rootId: string;
+      id: string;
+      pubkey: string;
+    }
+  >();
   const rootChannels = new Map<string, string>();
   /** Records a held reply's verified root, in the reply's channel. */
   function recordRoot(event: EventData, rootId: string) {
@@ -818,17 +829,38 @@ export function createUnread({
       current = next;
     }
   }
-  /** Records the verified root of every held reply while its root can still
-   * be walked to: before the evidence window or the structural cache drops
-   * what a root walk needs. An index rebuild would do the same, but none may
-   * have run since these replies arrived. */
+  /** Preserve verified roots and quiet branches before eviction breaks
+   * the paths used by held replies and participation witnesses. */
   function verifyHeldRoots() {
-    for (const event of events.values())
-      if (contentKind(event) && threadReference(event)) root(event);
+    for (const event of events.values()) {
+      if (!contentKind(event)) continue;
+      const reference = threadReference(event);
+      if (!reference) continue;
+      root(event);
+      if (reference.parentId !== reference.rootId) rememberBranch(event);
+    }
+    for (const event of witnesses.values()) rememberBranch(event);
+  }
+  function rememberBranch(event: RelayEvent) {
+    if (verifiedBranches.has(event.id)) return;
+    const channel = channelOf(event);
+    const rootId = threadReference(event)?.rootId;
+    if (!channel || !rootId) return;
+    const branch = quietBranchRoot(event, channel, rootId);
+    if (branch && branch.id !== event.id)
+      verifiedBranches.set(event.id, {
+        channel,
+        rootId,
+        id: branch.id,
+        pubkey: branch.pubkey,
+      });
   }
   function pruneRoots() {
     for (const id of verifiedRoots.keys())
       if (!events.has(id) || tombstones.has(id)) verifiedRoots.delete(id);
+    for (const id of verifiedBranches.keys())
+      if ((!events.has(id) && !witnesses.has(id)) || tombstones.has(id))
+        verifiedBranches.delete(id);
     const held = new Set(verifiedRoots.values());
     for (const id of rootChannels.keys())
       if (!held.has(id)) rootChannels.delete(id);
@@ -1259,6 +1291,9 @@ export function createUnread({
     rootId: string,
     resolve = structural,
   ) {
+    const known = verifiedBranches.get(event.id);
+    if (known && known.channel === channel && known.rootId === rootId)
+      return known;
     let current: RelayEvent | undefined = event;
     for (let depth = 0; current && depth < 32; depth++) {
       const reference = threadReference(current);
@@ -5113,6 +5148,7 @@ export function createUnread({
       indexed = false;
       events.clear();
       verifiedRoots.clear();
+      verifiedBranches.clear();
       rootChannels.clear();
       inboxChannels.clear();
       forget();
@@ -5151,6 +5187,7 @@ export function createUnread({
       shadowDirtyListeners.clear();
       events.clear();
       verifiedRoots.clear();
+      verifiedBranches.clear();
       rootChannels.clear();
       clearInboxTimer();
       inboxSnapshot = undefined;
