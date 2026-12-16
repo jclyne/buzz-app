@@ -24,8 +24,8 @@ it.each([
   ["off", "off"],
   ["unexpected", "off"],
   ["shadow", "shadow"],
-  ["1", "shadow"],
-  ["on", "shadow"],
+  ["1", "on"],
+  ["on", "on"],
 ] as const)(
   "parses VITE_BUZZ_RELAY_V1_UNREAD=%s as %s",
   (envValue, expected) => {
@@ -35,7 +35,7 @@ it.each([
   },
 );
 
-it("applies the localStorage override only when the build mode is not off (clamping on to shadow)", () => {
+it("applies the localStorage override only when the build mode is not off", () => {
   const values = new Map<string, string>();
   stubStorage(values);
 
@@ -46,12 +46,12 @@ it("applies the localStorage override only when the build mode is not off (clamp
   values.set(ACTIVITY_MODE_OVERRIDE_KEY, "on");
   expect(activityV1Mode()).toBe("off");
 
-  // Build shadow: override can switch to off or shadow; on stays clamped to shadow.
+  // Build shadow: override can switch to off, shadow, or on.
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "shadow");
   values.set(ACTIVITY_MODE_OVERRIDE_KEY, "off");
   expect(activityV1Mode()).toBe("off");
   values.set(ACTIVITY_MODE_OVERRIDE_KEY, "on");
-  expect(activityV1Mode()).toBe("shadow");
+  expect(activityV1Mode()).toBe("on");
   values.set(ACTIVITY_MODE_OVERRIDE_KEY, "shadow");
   expect(activityV1Mode()).toBe("shadow");
 
@@ -59,9 +59,8 @@ it("applies the localStorage override only when the build mode is not off (clamp
   values.set(ACTIVITY_MODE_OVERRIDE_KEY, "bogus");
   expect(activityV1Mode()).toBe("shadow");
 
-  // Build on: clamped to shadow; override can still downgrade to off.
+  // Build on: override can downgrade to shadow or off.
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "on");
-  expect(activityV1BuildMode()).toBe("shadow");
   values.set(ACTIVITY_MODE_OVERRIDE_KEY, "shadow");
   expect(activityV1Mode()).toBe("shadow");
   values.set(ACTIVITY_MODE_OVERRIDE_KEY, "off");
