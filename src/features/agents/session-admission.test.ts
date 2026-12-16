@@ -417,7 +417,25 @@ it("restores a quiet session for verified owner mentions under the request and i
   });
   const first = await setup();
   const route = { root: source.root, parent: ask.id };
+  const read = vi.fn(async (): Promise<typeof ask | undefined> => {
+    throw new Error("Parent unavailable");
+  });
+  const retry = await setup({}, first.storage, read);
+  const followUp = input(reply(answer.id, 16));
+  expect(await retry.admissions.route(followUp)).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
   expect(await first.admissions.route(input(ask))).toEqual(route);
+  const pin = vi.fn();
+  await expect(
+    retry.admissions.route(followUp, undefined, pin),
+  ).rejects.toThrow("Parent unavailable");
+  read.mockResolvedValueOnce(undefined);
+  await expect(
+    retry.admissions.route(followUp, undefined, pin),
+  ).rejects.toThrow(/parent/i);
+  expect(pin).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce(answer).mockResolvedValueOnce(ask);
+  expect(await retry.admissions.route(followUp)).toEqual(route);
   const next = await setup({}, first.storage, async (_, id) =>
     [ask, answer].find((e) => e.id === id),
   );

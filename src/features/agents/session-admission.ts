@@ -10,7 +10,7 @@ import {
 } from "../relay/contracts";
 import { threadReference } from "../relay/thread-reference";
 import { pubkeyOf, type AgentKey } from "./membership";
-import type { AgentStore } from "./store";
+import { type AgentStore, storeMemo } from "./store";
 
 export type AgentSessionSource = Readonly<{
   channelId: string;
@@ -212,6 +212,32 @@ export function createSessionAdmissions(
     signal?.throwIfAborted();
     if (stopped) throw new Error("Agent session admission is stopped");
   };
+  // Index the existing route receipts, including those saved before restart.
+  // Ordinary nested mentions must not depend on a relay round trip.
+  const routeRoots = storeMemo<Set<string>>(storage);
+  function hasBranch(
+    agent: AgentKey,
+    harness: string,
+    channelId: string,
+    root: string,
+  ) {
+    const prefix =
+      SESSION_ADMISSION_PREFIX +
+      JSON.stringify(["route-conversation", agent, harness, channelId]).slice(
+        0,
+        -1,
+      ) +
+      ",";
+    return routeRoots(prefix, () => {
+      const roots = new Set<string>();
+      for (const key of storage.keys()) {
+        if (!key.startsWith(prefix)) continue;
+        const saved = storage.get(key);
+        if (saved) roots.add(checkedRoute(parse<unknown>(saved)).root);
+      }
+      return roots;
+    }).has(root);
+  }
   async function quietAncestor(
     input: AdmissionRequest,
     event: RelayEvent,
@@ -219,11 +245,20 @@ export function createSessionAdmissions(
   ) {
     if (!ancestor || !verifiedInvocation(input)) return;
     let parent = threadReference(event)?.parentId;
+    if (
+      !parent ||
+      parent === rootId ||
+      !hasBranch(input.agent, input.harness, input.source.channelId, rootId)
+    )
+      return;
     for (let depth = 0; parent && parent !== rootId && depth < 32; depth++) {
       const row = await ancestor(input.agent, parent);
       check(input.signal);
-      if (!row || row.id !== parent || row.kind !== 9 || !hasEventProof(row))
-        return;
+      if (!row)
+        throw new Error(
+          "The reply parent is unavailable. Retry when it loads.",
+        );
+      if (row.id !== parent || row.kind !== 9 || !hasEventProof(row)) return;
       const channels = row.tags.filter(([name]) => name === "h");
       const thread = threadReference(row);
       if (
