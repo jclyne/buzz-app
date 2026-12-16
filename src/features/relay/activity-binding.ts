@@ -140,7 +140,9 @@ export function bindRelayActivity({
     }),
   ];
   const onFocus = () => void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+  const onPageHide = () => store.flushNow();
   target?.addEventListener("focus", onFocus);
+  target?.addEventListener("pagehide", onPageHide);
   sync();
   return {
     /** New live events only, never replay or history. */
@@ -153,6 +155,7 @@ export function bindRelayActivity({
       closed = true;
       clearTimeout(reconnectTimer);
       target?.removeEventListener("focus", onFocus);
+      target?.removeEventListener("pagehide", onPageHide);
       for (const stop of stops) stop();
       carryover.dispose();
       mutes.dispose();

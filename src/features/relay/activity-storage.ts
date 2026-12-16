@@ -98,18 +98,51 @@ export function browserActivityStorage(scope: string): ActivityStorage {
     load() {
       if (!hasIndexedDb()) return safeLoad(listKey);
       return database()
-        .transact<unknown>("readonly", ACTIVITY_STORE, (tx, done, then) => {
-          const store = tx.objectStore(ACTIVITY_STORE);
-          then(store.get(scope), (record: SavedListRecord | undefined) => {
-            if (record !== undefined) {
-              safeRemove(listKey);
-              done(record.value);
-              return;
-            }
-            const legacy = safeLoad(listKey);
-            if (legacy != null) safeRemove(listKey);
-            done(legacy ?? null);
-          });
+        .transact<{ found: boolean; value: unknown }>(
+          "readonly",
+          ACTIVITY_STORE,
+          (tx, done, then) => {
+            const store = tx.objectStore(ACTIVITY_STORE);
+            then(store.get(scope), (record: SavedListRecord | undefined) => {
+              if (record !== undefined) {
+                safeRemove(listKey);
+                done({ found: true, value: record.value });
+                return;
+              }
+              done({ found: false, value: null });
+            });
+          },
+        )
+        .then(async ({ found, value }) => {
+          if (found) return value;
+          const legacy = safeLoad(listKey);
+          if (legacy == null) return null;
+          // Persist legacy list into IndexedDB BEFORE removing localStorage so
+          // a no-change upgrade launch or concurrent window never loads empty.
+          let bytes = 0;
+          try {
+            bytes = byteSize(legacy);
+          } catch {
+            return legacy;
+          }
+          try {
+            await database().transact<void>(
+              "readwrite",
+              ACTIVITY_STORE,
+              (tx, done) => {
+                tx.objectStore(ACTIVITY_STORE).put({
+                  scope,
+                  bytes,
+                  value: legacy,
+                } satisfies SavedListRecord);
+                done(undefined);
+              },
+            );
+            safeRemove(listKey);
+          } catch {
+            // Keep legacy key intact if IndexedDB migration write fails.
+          }
+          return legacy;
         })
         .catch(() => safeLoad(listKey));
     },
@@ -205,10 +238,25 @@ export async function forgetActivityList(scope: string): Promise<void> {
 }
 
 /** Sign-out and partition erase: forget the saved list, carryover flags, and
- * queued writes for this partition. */
+ * queued writes for this partition. Removes the localStorage flags and queue
+ * keys first so an IndexedDB delete failure never leaves them behind. */
 export async function purgeActivityStorage(scope: string): Promise<void> {
-  await forgetActivityList(scope);
-  if (typeof localStorage === "undefined") return;
-  localStorage.removeItem(activityFlagsKey(scope));
-  localStorage.removeItem(activityQueueKey(scope));
+  let firstError: unknown;
+  const run = (fn: () => void) => {
+    try {
+      fn();
+    } catch (error) {
+      firstError ??= error;
+    }
+  };
+  if (typeof localStorage !== "undefined") {
+    run(() => localStorage.removeItem(activityFlagsKey(scope)));
+    run(() => localStorage.removeItem(activityQueueKey(scope)));
+  }
+  try {
+    await forgetActivityList(scope);
+  } catch (error) {
+    firstError ??= error;
+  }
+  if (firstError !== undefined) throw firstError;
 }

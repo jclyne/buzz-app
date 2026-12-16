@@ -692,3 +692,35 @@ test("markTimelineRead sends every distinct known anchor so future-dated created
     ],
   ]);
 });
+
+test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the clock-skew window, and markAllChannelsRead waits for initial load instead of sending zero intents", async () => {
+  const many = Array.from({ length: 152 }, (_, i) =>
+    message(peer, CHANNEL, `m-${i}`, 1796742800 + i),
+  );
+  const h = await setup(many);
+  await h.loaded();
+  await h.unread.markTimelineRead(
+    CHANNEL,
+    many.map((m) => m.id),
+  );
+  expect(h.sent).toHaveLength(1);
+  expect(h.sent[0]).toHaveLength(4);
+  expect(
+    h.sent[0]?.map((intent) => ("messageId" in intent ? intent.messageId : "")),
+  ).toEqual(
+    many
+      .slice(-4)
+      .reverse()
+      .map((m) => m.id),
+  );
+
+  // Clicking Mark all as read before the store has hydrated/filled still loads
+  // the relay's rows and sends every unread row's mark_through.
+  const cold = await setup();
+  expect(cold.store.relayStatus).toBe("empty");
+  await cold.unread.markAllChannelsRead();
+  expect(cold.sent[0]?.map((intent) => intent.target)).toEqual([
+    { channelId: DM },
+    { channelId: CHANNEL, rootId: ROOT_B },
+  ]);
+});

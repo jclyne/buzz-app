@@ -269,11 +269,12 @@ it("carryover sends mutes first, then carry_unread in <=100 batches, retries unk
   const { relay, store } = makeStore(rows, storage);
   await store.sync();
 
-  // Hold a normal mark before carryover settles: it must NEVER go ahead of carry_unread.
+  // Hold a normal mark on a non-carried channel before carryover settles: it
+  // must NEVER go ahead of carry_unread, and flushes strictly after it.
   await store.send([
     {
       type: "mark_through",
-      target: { channelId: "ch-0" },
+      target: { channelId: DM },
       messageId: hex("a"),
     },
   ]);
@@ -1769,7 +1770,7 @@ it("createCarryover batch-resolves ambiguous seen-cut channel previews and unret
   });
   stores.push(sReplay2);
   await sReplay2.sync();
-  expect(sReplay2.heldCount).toBe(1);
+  expect(sReplay2.heldCount).toBe(2);
   const replaySource = makeSource({
     channels: [{ id: CHANNEL, dm: false }],
     snapshots: { [CHANNEL]: makeSnapshot(CHANNEL, { manual: "remote" }) },

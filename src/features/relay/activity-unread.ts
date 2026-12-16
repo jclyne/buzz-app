@@ -321,6 +321,12 @@ class RelayRows {
   }
 }
 
+/** Maximum `mark_through` anchors sent for one `markTimelineRead` batch:
+ * covers ±15 min author clock skew (`1_800` s) without turning a 152-message
+ * Solo Inbox item into 152 relay transactions. */
+const MAX_TIMELINE_ANCHORS = 4;
+const TIMELINE_SKEW_WINDOW_SECS = 1_800;
+
 /** Which intents each local mark becomes. */
 class ActivityIntents {
   constructor(
@@ -329,18 +335,43 @@ class ActivityIntents {
     private readonly event: EventLookup,
   ) {}
 
-  /** Anchors for a timeline batch mark: sends one `mark_through` per distinct
-   * known message so the relay picks the greatest arrival time rather than
-   * trusting sender-chosen `created_at` clock skew. */
+  /** Anchors for a timeline batch mark: sends the newest known message plus up
+   * to `MAX_TIMELINE_ANCHORS - 1` distinct anchors within the ±15 min skew
+   * window so future-dated `created_at` cannot hide a real latest arrival while
+   * large batches stay one small POST. */
   timeline(channelId: string, ids: readonly string[]): ReadIntent[] {
     const seen = new Set<string>();
-    const out: ReadIntent[] = [];
+    const known: { id: string; createdAt: number }[] = [];
     for (const id of ids) {
-      if (seen.has(id) || !this.event(id)) continue;
+      if (seen.has(id)) continue;
+      const found = this.event(id);
+      if (!found) continue;
       seen.add(id);
-      out.push({ type: "mark_through", target: { channelId }, messageId: id });
+      known.push({ id, createdAt: found.created_at });
     }
-    return out;
+    if (!known.length) return [];
+    known.sort((a, b) => b.createdAt - a.createdAt);
+    const first = known[0];
+    if (!first) return [];
+    const picked: { id: string; createdAt: number }[] = [first];
+    for (
+      let i = 1;
+      i < known.length && picked.length < MAX_TIMELINE_ANCHORS;
+      i++
+    ) {
+      const candidate = known[i];
+      if (
+        candidate &&
+        first.createdAt - candidate.createdAt <= TIMELINE_SKEW_WINDOW_SECS
+      )
+        picked.push(candidate);
+      else break;
+    }
+    return picked.map(({ id }) => ({
+      type: "mark_through",
+      target: { channelId },
+      messageId: id,
+    }));
   }
 
   /** A row read through what it shows: the relay's preview, otherwise the
@@ -593,6 +624,7 @@ function captureRowPreviews(
 function rowMarks(
   base: UnreadCapability,
   rows: RelayRows,
+  store: ActivityStore,
   intents: ActivityIntents,
   send: Send,
   touchScope: (target: ActivityTarget) => void,
@@ -629,6 +661,10 @@ function rowMarks(
         intents.throughRow({ kind: "thread", channelId, rootId }),
       ),
     async markAllChannelsRead(channelIds?: ReadonlySet<string>) {
+      if (!rows.loaded()) {
+        await store.whenHydrated();
+        if (!rows.loaded()) await store.sync();
+      }
       const all = intents.all(channelIds);
       const captured = captureRowPreviews(rows, all);
       const clickedVersions = new Map(
@@ -698,6 +734,6 @@ export function createActivityUnread({
     ...(display === "relay" ? rowViews(base, rows, store, projection) : {}),
     reading: relayReading(base, intents, send, tagsYou),
     ...readMarks(base, intents, send),
-    ...rowMarks(base, rows, intents, send, touchScope, scopeVersion),
+    ...rowMarks(base, rows, store, intents, send, touchScope, scopeVersion),
   });
 }
