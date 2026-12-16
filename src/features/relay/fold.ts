@@ -1,4 +1,4 @@
-import { subthreadAudience } from "./subthread-audience";
+import { sessionBoundary, subthreadAudience } from "./subthread-audience";
 import { forwardQuote, readForward } from "./forwarded-message";
 import { workflowOwner } from "./workflow-attribution";
 import type { CustomEmoji } from "./emoji";
@@ -583,6 +583,7 @@ export function foldMessages(
     });
     const audience = messageAudience(event);
     const branch = subthreadAudience(event);
+    const boundary = sessionBoundary(branch);
     const outlinedAudience =
       !audience &&
       ((branch && branch.name !== "everyone") ||
@@ -624,6 +625,7 @@ export function foldMessages(
         ...(projected.content !== content ? { sourceContent: content } : {}),
         ...(event.kind === 40002 ? { agentEnvelope: true as const } : {}),
         ...(audience ? { audience } : {}),
+        ...(boundary ? { sessionBoundary: boundary } : {}),
         ...(outlinedAudience ? { outlinedAudience: true as const } : {}),
         // Only the signer's own agent: an attributed author signed nothing here.
         ...(relayed && relayed.agent !== event.pubkey

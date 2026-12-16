@@ -1,3 +1,5 @@
+import { foldMessages } from "../relay/fold";
+import { replySessionBranch } from "../relay/subthread-audience";
 import { createHuddleVoices } from "../huddle/voice";
 import {
   createInstallSchedule,
@@ -6550,9 +6552,31 @@ it.each(["mention", "watch"] as const)(
 );
 
 it("keeps New and compaction checks on the saved quiet branch", async () => {
-  const root = "a".repeat(64);
-  const parent = "b".repeat(64);
-  const answer = "c".repeat(64);
+  const author = keypair();
+  const discussion = message(author, channel, "Main", 1);
+  const root = discussion.id;
+  const reply = (id: string, time: number, delivery?: string) =>
+    message(author, channel, "Reply", time, [
+      ["e", root, "", "root"],
+      ["e", id, "", "reply"],
+      ...(delivery ? [["buzz:subthread-audience", "agents", delivery]] : []),
+    ]);
+  const ask = reply(root, 2, "participants");
+  const parent = ask.id;
+  const answer = reply(parent, 3);
+  const shared = reply(answer.id, 4, "thread");
+  const nested = reply(shared.id, 5);
+  const rows = foldMessages(
+    channel,
+    keypair().pubkey,
+    [discussion, ask, answer, shared, nested],
+    { includeReplies: true },
+  );
+  const targetFor = (id: string) => ({
+    channelId: channel,
+    root,
+    replyBranch: replySessionBranch(rows, channel, root, id),
+  });
   const { service, storage } = await setup({
     sessionAdmission: true,
     sessionControls: {
@@ -6581,8 +6605,7 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
     JSON.stringify({ root, parent, quiet: true }),
   );
   const place = { channelId: channel, root };
-  for (const replyPath of [[parent], [answer, parent]]) {
-    const target = { ...place, replyPath };
+  for (const target of [targetFor(parent), targetFor(answer.id)]) {
     await vi.waitFor(() =>
       expect(service.sessionState(bot, target)).toBe("idle"),
     );
@@ -6594,9 +6617,13 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
     expect(storage.get(pointer(root))).toBe(main);
   }
   expect(service.sessionState(bot, place)).toBe("compacting");
-  expect(service.sessionState(bot, { ...place, replyPath: [answer] })).toBe(
-    "unavailable",
-  );
+  const ordinary = targetFor(nested.id);
+  expect(service.sessionState(bot, ordinary)).toBe("compacting");
+  const branch = storage.get(pointer(parent));
+  await service.session(bot, ordinary, "new");
+  expect(storage.get(pointer(parent))).toBe(branch);
+  expect(storage.get(pointer(root))).not.toBe(main);
+  expect(service.sessionState(bot, targetFor("missing"))).toBe("unavailable");
 });
 
 it.each([false, new Error("Custody unavailable")])(

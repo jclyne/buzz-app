@@ -1,3 +1,4 @@
+import type { ChannelMessage } from "./contracts";
 import type { EventData } from "./events";
 import { threadReference } from "./thread-reference";
 
@@ -40,4 +41,34 @@ export function subthreadAudience(event: Pick<EventData, "kind" | "tags">) {
   )
     return;
   return { name, delivery } as const;
+}
+
+export function sessionBoundary(
+  audience: ReturnType<typeof subthreadAudience>,
+) {
+  if (!audience) return;
+  return audience.name === "agents" && audience.delivery === "participants"
+    ? ("agents" as const)
+    : ("thread" as const);
+}
+
+// A missing parent leaves the session undecided. Only an explicit boundary
+// or reaching the root lets the composer safely target the main session.
+export function replySessionBranch(
+  rows: readonly ChannelMessage[] | undefined,
+  channelId: string,
+  root: string,
+  parent: string,
+) {
+  let id: string | undefined = parent;
+  for (let depth = 0; id && depth < 32; depth++) {
+    if (id === root) return undefined;
+    const row = rows?.find((item) => item.id === id);
+    if (!row || row.channelId !== channelId || row.threadRootId !== root)
+      return null;
+    if (row.sessionBoundary)
+      return row.sessionBoundary === "agents" ? id : undefined;
+    id = row.replyParentId;
+  }
+  return id === root ? undefined : null;
 }

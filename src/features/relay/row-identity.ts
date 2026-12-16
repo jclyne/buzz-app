@@ -30,6 +30,7 @@ function sameRow(left: ChannelMessage, right: ChannelMessage) {
     left.agentEnvelope === right.agentEnvelope &&
     left.audience === right.audience &&
     left.outlinedAudience === right.outlinedAudience &&
+    left.sessionBoundary === right.sessionBoundary &&
     left.relayedFrom?.agent === right.relayedFrom?.agent &&
     left.relayedFrom?.channelId === right.relayedFrom?.channelId &&
     left.relayedFrom?.verified === right.relayedFrom?.verified &&

@@ -1,3 +1,4 @@
+import { replySessionBranch } from "../relay/subthread-audience";
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
@@ -1400,14 +1401,15 @@ function Composer({
       return { channelId };
     const place = { channelId, root: threadRootId };
     if (!replyParentId || replyParentId === threadRootId) return place;
-    const replyPath: string[] = [];
-    let id: string | undefined = replyParentId;
-    while (id && replyPath.length < 32 && !replyPath.includes(id)) {
-      replyPath.push(id);
-      if (id === threadRootId) break;
-      id = editMessages?.find((row) => row.id === id)?.replyParentId;
-    }
-    return { ...place, replyPath };
+    return {
+      ...place,
+      replyBranch: replySessionBranch(
+        editMessages,
+        channelId,
+        threadRootId,
+        replyParentId,
+      ),
+    };
   }, [channelId, solo, channelType, threadRootId, replyParentId, editMessages]);
   // A one-to-one DM wakes its other member without an explicit mention.
   // Include that session in both the rendered state and late send rechecks.

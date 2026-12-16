@@ -1,4 +1,7 @@
-import { subthreadAudience } from "../relay/subthread-audience";
+import {
+  sessionBoundary,
+  subthreadAudience,
+} from "../relay/subthread-audience";
 import type { Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import type { JsonValue } from "../navigation/targets";
@@ -273,8 +276,7 @@ export function createSessionAdmissions(
       const audience = subthreadAudience(row);
       if (audience) {
         if (
-          audience.name !== "agents" ||
-          audience.delivery !== "participants" ||
+          sessionBoundary(audience) !== "agents" ||
           !verifiedInvocation({ ...input, event: row, invocationId: parent })
         )
           return;
@@ -297,27 +299,24 @@ export function createSessionAdmissions(
       agent: AgentKey,
       harness: string,
       source: AgentSessionSource,
-      path?: readonly string[],
+      branch?: string | null,
     ) {
       if (
-        !path ||
+        branch === undefined ||
         !source.root ||
         !hasBranch(agent, harness, source.channelId, source.root)
       )
         return source;
-      for (const parent of path) {
-        if (parent === source.root) return source;
-        const candidate = { channelId: source.channelId, root: parent };
-        const receipt = storage.get(
-          routeConversationKey(agent, harness, candidate),
-        );
-        if (!receipt) continue;
-        const saved = checkedRoute(parse<unknown>(receipt));
-        if (saved.root === source.root && saved.parent === parent)
-          return candidate;
-      }
-      // Missing ancestry cannot safely select the main session for New.
-      return undefined;
+      if (branch === null) return undefined;
+      const candidate = { channelId: source.channelId, root: branch };
+      const receipt = storage.get(
+        routeConversationKey(agent, harness, candidate),
+      );
+      if (!receipt) return source;
+      const saved = checkedRoute(parse<unknown>(receipt));
+      return saved.root === source.root && saved.parent === branch
+        ? candidate
+        : source;
     },
     routed(agent: AgentKey, harness: string, source: AgentSessionSource) {
       return (
@@ -368,8 +367,7 @@ export function createSessionAdmissions(
       let quiet =
         input.source.root &&
         input.event &&
-        audience?.name === "agents" &&
-        audience.delivery === "participants" &&
+        sessionBoundary(audience) === "agents" &&
         verifiedInvocation(input)
           ? { root: input.source.root, parent: input.invocationId }
           : undefined;

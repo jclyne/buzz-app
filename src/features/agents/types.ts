@@ -1032,8 +1032,8 @@ export type SessionAction = "compact" | "new";
 /** Immediate controls for an existing conversation; separate from run picks. */
 export type SessionControlAction = SessionAction | "interrupt";
 export type SessionPlace = Readonly<{
-  /** Composer reply target through its known parents, nearest first. */
-  replyPath?: readonly string[];
+  /** Nearest agent request, or null when the reply ancestry is incomplete. */
+  replyBranch?: string | null | undefined;
   channelId: string;
   root?: string;
   community?: true;

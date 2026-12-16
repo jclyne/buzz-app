@@ -156,6 +156,8 @@ export type ChannelMessage = Readonly<{
   audience?: "agents" | "details";
   /** Visual fallback for a specific audience. Delivery is decided separately. */
   outlinedAudience?: true;
+  /** Nearest explicit audience stops session inheritance for replies. */
+  sessionBoundary?: "agents" | "thread";
   /** Signed `relayed-from` tag: the signer's claim that this agent wrote the
    * text in another chat. `verified` when the signer is the author and the
    * agent's cryptographically verified owner; only then is it drawn as the agent's. */
