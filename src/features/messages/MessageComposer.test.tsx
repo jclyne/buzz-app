@@ -10788,7 +10788,8 @@ it("saves a scheduled edit that comes to read exactly as the draft's prefill", a
   const defaults = pluginDefault(second.pubkey);
   const edit = vi.fn(async (..._args: unknown[]) => {});
   const schedules = { schedules: [] };
-  const h = mount();
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
   // The fixture tool beside the plugin's default.
   h.retarget({
     extensions: {
@@ -10853,6 +10854,10 @@ it("saves a scheduled edit that comes to read exactly as the draft's prefill", a
   act(() => h.input().setSelectionRange(end, end));
   await userEvent.keyboard("{Backspace}".repeat("old copy".length));
   expect(h.input()).toHaveValue("@Bea ");
+  // The edit holds a recipient, so ↑ stays in it rather than leaving for the
+  // newest message.
+  h.setRows([editableMessage({ authorId: viewer })]);
+  expect(fireEvent.keyDown(h.input(), { key: "ArrowUp" })).toBe(true);
   h.submit();
   await waitFor(() => expect(edit).toHaveBeenCalledOnce());
   expect(edit.mock.calls[0]?.[1]).toMatchObject({ content: "@Bea " });

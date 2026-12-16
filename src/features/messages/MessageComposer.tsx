@@ -4888,7 +4888,9 @@ function Composer({
     ((valueRef.current.text === "" &&
       !valueRef.current.recipients.length &&
       composerMarkdown(valueRef.current) === "") ||
-      automaticTag.current === JSON.stringify(valueRef.current)) &&
+      // The draft's own prefill, never an edit that reads like it.
+      (!replacingRef.current &&
+        automaticTag.current === JSON.stringify(valueRef.current))) &&
     !valueRef.current.chatCards?.length &&
     !valueRef.current.forward &&
     !valueRef.current.gifs?.length &&
