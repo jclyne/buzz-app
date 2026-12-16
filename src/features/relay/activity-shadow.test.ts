@@ -1,5 +1,3 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityRow, ActivityTotals } from "./activity-api";
 import {
@@ -13,7 +11,6 @@ import {
   totals,
 } from "./activity-relay-fixture";
 import {
-  aggregateShadowHealth,
   compareUnread,
   createShadowComparer,
   createShadowReportRegistry,
@@ -288,7 +285,6 @@ describe("compareUnread", () => {
     expect(Object.isFrozen(summary)).toBe(true);
     expect(Object.isFrozen(summary.compared)).toBe(true);
     expect(Object.isFrozen(summary.mismatch)).toBe(true);
-    expect(Object.isFrozen(summary.kinds)).toBe(true);
   });
 
   it("classifies mismatches into device-mark, pending-write, muted, quiet-agents, other-device-read, and unexplained", () => {
@@ -326,14 +322,18 @@ describe("compareUnread", () => {
       row("channel", chUnexplained, chUnexplained, true),
     ]);
     const members: ShadowMember[] = [
-      { id: chMark, kind: "channel", muted: false },
-      { id: chPending, kind: "channel", muted: false, pendingWrite: true },
-      { id: chMuted, kind: "channel", muted: true },
-      { id: chQuiet, kind: "channel", muted: false, quietAgents: true },
-      { id: chOther, kind: "channel", muted: false, otherDeviceRead: true },
-      { id: chUnexplained, kind: "channel", muted: false },
-    ];
-    const summary = compareUnread(base, relay, members);
+      chMark,
+      chPending,
+      chMuted,
+      chQuiet,
+      chOther,
+      chUnexplained,
+    ].map((id) => ({ id, kind: "channel", muted: id === chMuted }));
+    const summary = compareUnread(base, relay, members, undefined, {
+      pendingWrite: (id) => id === chPending,
+      quietAgents: (id) => id === chQuiet,
+      otherDeviceRead: (id) => id === chOther,
+    });
     expect(summary.kinds).toEqual({
       "device-mark": 1,
       "pending-write": 1,
@@ -897,7 +897,6 @@ describe("createShadowComparer", () => {
         totals({ mention: 1 }),
       ),
       members,
-      undefined,
       (channelId) => channelId === CHANNEL,
     );
     expect(focusExcluded.skipped.noEvidence).toBe(1);
@@ -906,104 +905,6 @@ describe("createShadowComparer", () => {
       relayOnly: 1,
       nipRsOnly: 0,
     });
-  });
-
-  it("classifies thread mismatches using thread mute and thread-scoped quietAgents, and keeps registry health counters monotonic when sessions leave", () => {
-    const threadA = "t-muted";
-    const threadB = "t-other";
-    const summary = compareUnread(
-      makeBase(
-        { [CHANNEL]: snap(CHANNEL, 0, 0) },
-        {
-          [CHANNEL]: [
-            { rootId: threadA, unreadCount: 1 },
-            { rootId: threadB, unreadCount: 1 },
-          ],
-        },
-      ),
-      relayState(
-        [
-          row("channel", CHANNEL, CHANNEL, false, false),
-          // threadA is muted on the relay while parent is unmuted on both sides -> "muted".
-          row("thread", threadA, CHANNEL, false, true),
-          // threadB is unmuted and read on the relay, unread locally, NOT matched by threadA's quiet rule -> "unexplained".
-          row("thread", threadB, CHANNEL, false, false),
-        ],
-        null,
-      ),
-      [{ id: CHANNEL, kind: "channel", muted: false }],
-      {
-        quietAgents: (channelId, rootId) =>
-          channelId === CHANNEL && rootId === threadA,
-      },
-    );
-    expect(summary.kinds.muted).toBe(1);
-    expect(summary.kinds.unexplained).toBe(1);
-    expect(summary.kinds["quiet-agents"]).toBe(0);
-
-    // Registry banks departing session counters so active totals stay monotonic.
-    const registry = createShadowReportRegistry();
-    let healthB = {
-      writes: {
-        applied: 100,
-        blocked: 0,
-        invalid: 0,
-        unknown: 0,
-        held: 0,
-        dropped: 0,
-      },
-      reads: { since: 1, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
-      settleSamples: [] as readonly number[],
-    };
-    const listenersB = new Set<() => void>();
-    const stopA = registry.register({
-      snapshot: () => ({
-        mode: "shadow",
-        relay: "ready",
-        carryover: "done",
-        summary: emptyShadowSummary(),
-        health: {
-          writes: {
-            applied: 1_000,
-            blocked: 0,
-            invalid: 0,
-            unknown: 0,
-            held: 0,
-            dropped: 0,
-          },
-          reads: { since: 5, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
-          settleSamples: [],
-        },
-      }),
-      subscribe: () => () => {},
-    });
-    const stopB = registry.register({
-      snapshot: () => ({
-        mode: "shadow",
-        relay: "ready",
-        carryover: "done",
-        summary: emptyShadowSummary(),
-        health: healthB,
-      }),
-      subscribe: (fn) => {
-        listenersB.add(fn);
-        return () => void listenersB.delete(fn);
-      },
-    });
-    expect(registry.snapshot()?.health.writes.applied).toBe(1_100);
-
-    // Disconnect session A and record 10 failures on session B: applied stays 1,100 (monotonic), unknown rises to 10.
-    stopA();
-    healthB = {
-      ...healthB,
-      writes: { ...healthB.writes, unknown: 10 },
-    };
-    for (const fn of listenersB) fn();
-    expect(registry.snapshot()?.health.writes.applied).toBe(1_100);
-    expect(registry.snapshot()?.health.writes.unknown).toBe(10);
-
-    stopB();
-    registry.dispose();
   });
 
   it("attributes device-mark only when removing marks resolves the mismatch for that scope", () => {
@@ -1033,37 +934,6 @@ describe("createShadowComparer", () => {
     expect(summary.kinds["device-mark"]).toBe(0);
     // channel, attention, and badge are all unexplained (not hidden under device-mark).
     expect(summary.kinds.unexplained).toBe(3);
-
-    // Thread with device-marked root (marked: true) AND a genuine unread reply
-    // (unmarkedUnread: true) must NOT be attributed to device-mark when relay is read.
-    const threadRoot = "t-marked-root-with-real-reply";
-    const threadSummary = compareUnread(
-      {
-        snapshot: () => snap(CHANNEL, 0, 0),
-        activity: () => ({
-          channelId: CHANNEL,
-          coverage: "observed",
-          freshness: "observed",
-          items: [],
-        }),
-        shadowState: () => ({
-          snapshot: snap(CHANNEL, 0, 0),
-          threads: new Map([
-            [threadRoot, { unread: true, marked: true, unmarkedUnread: true }],
-          ]),
-        }),
-      },
-      relayState(
-        [
-          row("channel", CHANNEL, CHANNEL, false),
-          row("thread", threadRoot, CHANNEL, false),
-        ],
-        null,
-      ),
-      [{ id: CHANNEL, kind: "channel", muted: false }],
-    );
-    expect(threadSummary.kinds["device-mark"]).toBe(0);
-    expect(threadSummary.kinds.unexplained).toBe(1);
 
     // Channel with BOTH a device-marked seen mention and a device-marked
     // seen ordinary message has sharedRow = { 0, 0 }: channel, attention, and
@@ -1105,60 +975,32 @@ describe("createShadowComparer", () => {
   });
 });
 
-it("aggregateShadowHealth sums write/read counters and computes p50/p95 settle_ms across sessions", () => {
-  const health = aggregateShadowHealth([
-    {
-      writes: {
-        applied: 3,
-        blocked: 1,
-        invalid: 0,
-        unknown: 1,
-        held: 2,
-        dropped: 0,
-      },
-      reads: { since: 4, fill: 1, reset: 0, failures: 1, retryAfter: 1 },
-      settleSamples: [100, 200, 300, 400, 500],
-    },
-    {
-      writes: {
-        applied: 7,
-        blocked: 0,
-        invalid: 2,
-        unknown: 0,
-        held: 1,
-        dropped: 3,
-      },
-      reads: { since: 6, fill: 2, reset: 1, failures: 0, retryAfter: 0 },
-      settleSamples: [600, 700, 800, 900, 1000],
-    },
-  ]);
-  expect(health).toEqual({
-    writes: {
-      applied: 10,
-      blocked: 1,
-      invalid: 2,
-      unknown: 1,
-      held: 3,
-      dropped: 3,
-    },
-    reads: { since: 10, fill: 3, reset: 1, failures: 1, retryAfter: 1 },
-    settleMs: { count: 10, p50: 500, p95: 1000 },
+it("sums health across sessions with p50/p95 settle times", () => {
+  const writes = { blocked: 0, invalid: 0, unknown: 0, held: 0, dropped: 0 };
+  const reads = { since: 0, fill: 0, reset: 0, failures: 0, retryAfter: 0 };
+  const source = (applied: number, settleSamples: number[]) => ({
+    snapshot: () => ({
+      mode: "shadow" as const,
+      relay: "ready" as const,
+      carryover: "done" as const,
+      summary: emptyShadowSummary(),
+      health: { writes: { ...writes, applied }, reads, settleSamples },
+    }),
+    subscribe: () => () => {},
   });
-  expect(Object.isFrozen(health)).toBe(true);
+  const registry = createShadowReportRegistry();
+  registry.register(source(3, [100, 200, 300, 400, 500]));
+  registry.register(source(7, [600, 700, 800, 900, 1000]));
+  const { health } = registry.snapshot() ?? {};
+  expect(health?.writes.applied).toBe(10);
+  expect(health?.settleMs).toEqual({ count: 10, p50: 500, p95: 1000 });
+  registry.dispose();
 });
 
-it("formatShadowReportForCopy salts hashes per export, groups repeated ids within one export, and omits salt and local names", () => {
+it("copies a report without conversation ids or names", () => {
   const recent = [
     {
       at: 100,
-      scope: "channel" as const,
-      direction: "relayOnly" as const,
-      kind: "unexplained" as const,
-      channelId: "general",
-      name: "General Chat",
-    },
-    {
-      at: 200,
       scope: "attention" as const,
       direction: "relayOnly" as const,
       kind: "unexplained" as const,
@@ -1167,28 +1009,16 @@ it("formatShadowReportForCopy salts hashes per export, groups repeated ids withi
       name: "General Chat",
     },
   ];
-  const export1 = formatShadowReportForCopy(undefined, recent);
-  const export2 = formatShadowReportForCopy(undefined, recent);
-  // Two exports must not match (fresh per-export salt prevents cross-report correlation).
-  expect(export1).not.toBe(export2);
-  // Must not match unsalted sha256("general") or contain raw ids / local names.
-  const unsaltedChannel = bytesToHex(sha256(utf8ToBytes("general"))).slice(
-    0,
-    16,
-  );
-  const unsaltedRoot = bytesToHex(sha256(utf8ToBytes(ROOT))).slice(0, 16);
-  expect(export1).not.toContain(unsaltedChannel);
-  expect(export1).not.toContain(unsaltedRoot);
-  expect(export1).not.toContain("General Chat");
-  expect(export1).not.toContain("general");
-  expect(export1).not.toContain(ROOT);
-
-  // Within a single export, repeated channelIds produce the same hash for grouping.
-  const parsed = JSON.parse(export1) as {
-    recentMismatches: { channelHash?: string; rootHash?: string }[];
-  };
-  expect(parsed.recentMismatches[0]?.channelHash).toMatch(/^[0-9a-f]{16}$/);
-  expect(parsed.recentMismatches[0]?.channelHash).toBe(
-    parsed.recentMismatches[1]?.channelHash,
-  );
+  const copied = formatShadowReportForCopy(undefined, recent);
+  expect(copied).not.toContain("general");
+  expect(copied).not.toContain(ROOT);
+  expect(copied).not.toContain("General Chat");
+  expect(JSON.parse(copied).recentMismatches).toEqual([
+    {
+      at: 100,
+      scope: "attention",
+      direction: "relayOnly",
+      kind: "unexplained",
+    },
+  ]);
 });

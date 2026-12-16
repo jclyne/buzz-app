@@ -35,27 +35,42 @@ import {
   formatShadowReportForCopy,
   SHADOW_MISMATCH_KINDS,
   type ShadowDiagnosticMismatch,
-  type ShadowMismatchKind,
   type ShadowReportRegistry,
 } from "../features/relay/activity-shadow";
 
-const UNREAD_MODES: readonly { value: ActivityV1Mode; label: string }[] = [
-  { value: "off", label: "Off" },
-  { value: "shadow", label: "Shadow" },
-  { value: "on", label: "On" },
-];
-
-const KIND_LABELS: Readonly<Record<ShadowMismatchKind, string>> = {
-  "device-mark": "Device mark",
-  muted: "Muted",
-  "quiet-agents": "Quiet agents",
-  "other-device-read": "Other device read",
-  "pending-write": "Pending write",
-  unexplained: "Unexplained",
-};
+const UNREAD_MODES: readonly ActivityV1Mode[] = ["off", "shadow", "on"];
 
 const EMPTY_RECENT: readonly ShadowDiagnosticMismatch[] = freezeArray([]);
 const noopSubscribe = () => () => {};
+
+/** "other-device-read" -> "Other device read". */
+const titleCase = (value: string) => {
+  const words = value.replaceAll("-", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+function Metrics({
+  items,
+}: {
+  items: readonly (readonly [label: string, value: string | number])[];
+}) {
+  return (
+    <dl className={styles.metrics}>
+      {items.map(([label, value]) => (
+        <div key={label}>
+          <dt className="text-body-sm text-muted">{label}</dt>
+          <dd className="m-0 text-heading tabular-nums">
+            {typeof value === "number"
+              ? Number.isFinite(value)
+                ? value.toLocaleString()
+                : "–"
+              : value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 function UnreadSourceSection({
   shadowReports,
@@ -65,15 +80,16 @@ function UnreadSourceSection({
   const buildMode = activityV1BuildMode();
   const buildAllowsOverride = buildMode !== "off";
   const mode = useSyncExternalStore(subscribeActivityV1Mode, activityV1Mode);
-  const report = useSyncExternalStore(
-    shadowReports ? shadowReports.subscribe : noopSubscribe,
-    () => shadowReports?.snapshot(),
+  const subscribe = shadowReports?.subscribe ?? noopSubscribe;
+  const report = useSyncExternalStore(subscribe, () =>
+    shadowReports?.snapshot(),
   );
   const recent = useSyncExternalStore(
-    shadowReports ? shadowReports.subscribe : noopSubscribe,
+    subscribe,
     () => shadowReports?.recentMismatches() ?? EMPTY_RECENT,
   );
   const copy = useCopyFeedback({ reportsRefusal: true });
+  const { health } = report ?? {};
 
   return (
     <section aria-labelledby="unread-source-title" className="space-y-2">
@@ -87,7 +103,7 @@ function UnreadSourceSection({
           title="Mode"
           subtitle={
             buildAllowsOverride
-              ? `Build default: ${buildMode}. Applies on reload or new session.`
+              ? `Build default: ${buildMode}. Applies on reload or new session. Switching off and back on leaves the relay behind, since one-time carryover has already run.`
               : "Locked to Off in this build."
           }
           trailing={
@@ -97,64 +113,39 @@ function UnreadSourceSection({
               value={mode}
               disabled={!buildAllowsOverride}
               onValueChange={(value) => {
-                const next = UNREAD_MODES.find((item) => item.value === value);
-                if (next) setActivityV1ModeOverride(next.value);
+                const next = UNREAD_MODES.find((item) => item === value);
+                if (next) setActivityV1ModeOverride(next);
               }}
-              groups={[{ label: "", options: [...UNREAD_MODES] }]}
+              groups={[
+                {
+                  label: "",
+                  options: UNREAD_MODES.map((value) => ({
+                    value,
+                    label: titleCase(value),
+                  })),
+                },
+              ]}
             />
           }
         />
-        {buildAllowsOverride && (
-          <p className="m-0 text-body-sm text-subtle">
-            Switching off and back on leaves the relay behind, since one-time
-            carryover has already run.
-          </p>
-        )}
-        {report ? (
-          <>
-            <dl className={styles.metrics}>
-              <div>
-                <dt className="text-body-sm text-muted">Relay</dt>
-                <dd className="m-0 text-heading">{report.relay}</dd>
-              </div>
-              <div>
-                <dt className="text-body-sm text-muted">Carryover</dt>
-                <dd className="m-0 text-heading">{report.carryover}</dd>
-              </div>
-              <div>
-                <dt className="text-body-sm text-muted">Writes applied</dt>
-                <dd className="m-0 text-heading tabular-nums">
-                  {report.health.writes.applied.toLocaleString()}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-body-sm text-muted">Writes held</dt>
-                <dd className="m-0 text-heading tabular-nums">
-                  {report.health.writes.held.toLocaleString()}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-body-sm text-muted">Settle p50 / p95</dt>
-                <dd className="m-0 text-heading tabular-nums">
-                  {report.health.settleMs.count > 0
-                    ? `${Math.round(report.health.settleMs.p50)} / ${Math.round(report.health.settleMs.p95)} ms`
-                    : "–"}
-                </dd>
-              </div>
-            </dl>
-            <dl className={styles.metrics}>
-              {SHADOW_MISMATCH_KINDS.map((kind) => (
-                <div key={kind}>
-                  <dt className="text-body-sm text-muted">
-                    {KIND_LABELS[kind]}
-                  </dt>
-                  <dd className="m-0 text-heading tabular-nums">
-                    {report.kinds[kind].toLocaleString()}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </>
+        {report && health ? (
+          <Metrics
+            items={[
+              ["Relay", report.relay],
+              ["Carryover", report.carryover],
+              ["Writes applied", health.writes.applied],
+              ["Writes held", health.writes.held],
+              [
+                "Settle p50 / p95",
+                health.settleMs.count > 0
+                  ? `${Math.round(health.settleMs.p50)} / ${Math.round(health.settleMs.p95)} ms`
+                  : "–",
+              ],
+              ...SHADOW_MISMATCH_KINDS.map(
+                (kind) => [titleCase(kind), report.kinds[kind]] as const,
+              ),
+            ]}
+          />
         ) : (
           <p className="m-0 text-body-sm text-muted">
             No active shadow report for this session.
@@ -204,7 +195,7 @@ function UnreadSourceSection({
                     <td className="text-body-sm text-muted">
                       {entry.direction}
                     </td>
-                    <td className="text-body-sm">{KIND_LABELS[entry.kind]}</td>
+                    <td className="text-body-sm">{titleCase(entry.kind)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -321,23 +312,14 @@ export function DeveloperSettings({
             />
             <SettingsGroup layout="form">
               {stats ? (
-                <dl className={styles.metrics}>
-                  {(
-                    [
-                      ["Queries", stats.queries],
-                      ["Errors", stats.errors],
-                      ["Media", stats.media],
-                      ["Connections", stats.connects],
-                    ] as const
-                  ).map(([label, value]) => (
-                    <div key={label}>
-                      <dt className="text-body-sm text-muted">{label}</dt>
-                      <dd className="m-0 text-heading tabular-nums">
-                        {Number.isFinite(value) ? value.toLocaleString() : "–"}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
+                <Metrics
+                  items={[
+                    ["Queries", stats.queries],
+                    ["Errors", stats.errors],
+                    ["Media", stats.media],
+                    ["Connections", stats.connects],
+                  ]}
+                />
               ) : (
                 <p role="status" className="m-0 text-body-sm text-muted">
                   Broker stats aren’t available. Start the development relay
@@ -366,7 +348,7 @@ export function DeveloperSettings({
                       label: "",
                       options: Object.keys(LOG_LEVELS).map((value) => ({
                         value,
-                        label: value.charAt(0).toUpperCase() + value.slice(1),
+                        label: titleCase(value),
                       })),
                     },
                   ]}

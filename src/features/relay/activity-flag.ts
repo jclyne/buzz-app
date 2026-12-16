@@ -47,21 +47,16 @@ export function activityV1Mode(): ActivityV1Mode {
   }
 }
 
-/** Updates the `localStorage` mode override when the build allows it. Returns
- * `false` when the build mode is `"off"` or storage is unavailable. */
-export function setActivityV1ModeOverride(
-  mode: ActivityV1Mode | null,
-): boolean {
-  if (activityV1BuildMode() === "off") return false;
+/** Stores the `localStorage` mode override. Does nothing when the build mode
+ * is `"off"` or storage is unavailable. */
+export function setActivityV1ModeOverride(mode: ActivityV1Mode): void {
+  if (activityV1BuildMode() === "off") return;
   try {
-    if (typeof localStorage === "undefined") return false;
-    if (mode === null) localStorage.removeItem(ACTIVITY_MODE_OVERRIDE_KEY);
-    else localStorage.setItem(ACTIVITY_MODE_OVERRIDE_KEY, mode);
-    for (const listener of [...modeListeners]) listener();
-    return true;
+    localStorage.setItem(ACTIVITY_MODE_OVERRIDE_KEY, mode);
   } catch {
-    return false;
+    return;
   }
+  for (const listener of [...modeListeners]) listener();
 }
 
 export function subscribeActivityV1Mode(listener: () => void): () => void {

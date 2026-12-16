@@ -6,8 +6,6 @@
  * survives a `since` read.
  */
 
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { freezeArray } from "../../shared/freeze-array";
 import type { ActivityRow } from "./activity-api";
 import type { ActivityV1Mode } from "./activity-flag";
@@ -46,6 +44,14 @@ export const SHADOW_MISMATCH_KINDS = [
 
 export type ShadowMismatchKind = (typeof SHADOW_MISMATCH_KINDS)[number];
 
+/** What can explain a mismatch other than a device mark, in priority order. */
+const EXPLANATIONS = [
+  "pending-write",
+  "muted",
+  "quiet-agents",
+  "other-device-read",
+] as const;
+
 export type ShadowMismatchCounts = Readonly<Record<ShadowDirection, number>>;
 export type ShadowKindCounts = Readonly<Record<ShadowMismatchKind, number>>;
 
@@ -66,9 +72,6 @@ export type ShadowMember = Readonly<{
   muted: boolean;
   /** Local display name, kept host-side only for developer diagnostics. */
   name?: string;
-  quietAgents?: boolean;
-  otherDeviceRead?: boolean;
-  pendingWrite?: boolean;
 }>;
 
 export type ShadowCompareContext = Readonly<{
@@ -78,10 +81,9 @@ export type ShadowCompareContext = Readonly<{
   hasAnyPendingWrite?: () => boolean;
 }>;
 
-/** Host-only diagnostic record for the Developer settings panel. Never exposed
- * on `ShadowSummary` or `ShadowReport`. */
-export type ShadowDiagnosticMismatch = Readonly<{
-  at: number;
+/** One mismatch between the two sources. `name` is a local display name, so
+ * it stays host-side and never reaches `ShadowReport`. */
+export type ShadowMismatch = Readonly<{
   scope: ShadowScope;
   direction: ShadowDirection;
   kind: ShadowMismatchKind;
@@ -90,32 +92,24 @@ export type ShadowDiagnosticMismatch = Readonly<{
   name?: string;
 }>;
 
-/** Formats a shadow diagnostic report as JSON with per-export salted SHA-256
- * hashed identifiers (salt omitted from output) and no local conversation
- * names, preserving within-report grouping while preventing reversal and
- * cross-report correlation. */
+/** Host-only record for the Developer settings panel. */
+export type ShadowDiagnosticMismatch = ShadowMismatch &
+  Readonly<{ at: number }>;
+
+/** Formats the report and recent mismatches as JSON for pasting into a bug
+ * report. Conversation and message identifiers and local names are left out. */
 export function formatShadowReportForCopy(
   report: ShadowReport | undefined,
   recent: readonly ShadowDiagnosticMismatch[],
-  salt: Uint8Array = randomBytes(16),
 ): string {
-  const hashId = (value: string) => {
-    const encoded = utf8ToBytes(value);
-    const input = new Uint8Array(salt.length + encoded.length);
-    input.set(salt, 0);
-    input.set(encoded, salt.length);
-    return bytesToHex(sha256(input)).slice(0, 16);
-  };
   return JSON.stringify(
     {
       report: report ?? null,
-      recentMismatches: recent.map((entry) => ({
-        at: entry.at,
-        scope: entry.scope,
-        direction: entry.direction,
-        kind: entry.kind,
-        ...(entry.channelId ? { channelHash: hashId(entry.channelId) } : {}),
-        ...(entry.rootId ? { rootHash: hashId(entry.rootId) } : {}),
+      recentMismatches: recent.map(({ at, scope, direction, kind }) => ({
+        at,
+        scope,
+        direction,
+        kind,
       })),
     },
     null,
@@ -135,264 +129,170 @@ export const SHADOW_DEBOUNCE_MS = 2_000;
 export const SHADOW_PERSISTENCE_MS = 30_000;
 export const SHADOW_RECENT_MAX = 50;
 
-type DiffEntry = Readonly<{
-  key: string;
-  scope: ShadowScope;
-  direction: ShadowDirection;
-  kind: ShadowMismatchKind;
-  channelId?: string;
-  rootId?: string;
-  name?: string;
-}>;
+type DiffEntry = ShadowMismatch & Readonly<{ key: string }>;
 
-type MutableCounts = Record<ShadowScope, number>;
-type MutableMismatch = Record<ShadowScope, Record<ShadowDirection, number>>;
-type MutableKinds = Record<ShadowMismatchKind, number>;
+type Draft<T> = { -readonly [K in keyof T]: Draft<T[K]> };
 
-function zeroCompared(): MutableCounts {
-  return { channel: 0, dm: 0, solo: 0, attention: 0, thread: 0, badge: 0 };
-}
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
 
-function zeroMismatch(): MutableMismatch {
+function createListeners() {
+  const listeners = new Set<() => void>();
   return {
-    channel: { relayOnly: 0, nipRsOnly: 0 },
-    dm: { relayOnly: 0, nipRsOnly: 0 },
-    solo: { relayOnly: 0, nipRsOnly: 0 },
-    attention: { relayOnly: 0, nipRsOnly: 0 },
-    thread: { relayOnly: 0, nipRsOnly: 0 },
-    badge: { relayOnly: 0, nipRsOnly: 0 },
+    add(listener: () => void) {
+      const call = () => {
+        try {
+          listener();
+        } catch (error) {
+          (globalThis.reportError ?? console.error)(error);
+        }
+      };
+      listeners.add(call);
+      return () => void listeners.delete(call);
+    },
+    emit() {
+      for (const call of [...listeners]) call();
+    },
+    clear: () => listeners.clear(),
   };
 }
 
-function zeroKinds(): MutableKinds {
+function blankSummary(): Draft<ShadowSummary> {
+  const scoped = <T>(make: () => T) =>
+    Object.fromEntries(SHADOW_SCOPES.map((scope) => [scope, make()])) as Record<
+      ShadowScope,
+      T
+    >;
   return {
-    "device-mark": 0,
-    muted: 0,
-    "quiet-agents": 0,
-    "other-device-read": 0,
-    "pending-write": 0,
-    unexplained: 0,
+    compared: scoped(() => 0),
+    mismatch: scoped(() => ({ relayOnly: 0, nipRsOnly: 0 })),
+    skipped: { noEvidence: 0 },
+    kinds: Object.fromEntries(
+      SHADOW_MISMATCH_KINDS.map((kind) => [kind, 0]),
+    ) as Record<ShadowMismatchKind, number>,
   };
 }
 
-export function freezeShadowSummary(
-  compared: Record<ShadowScope, number>,
-  mismatch: Record<ShadowScope, Record<ShadowDirection, number>>,
-  kinds: Record<ShadowMismatchKind, number> = zeroKinds(),
-  skipped: ShadowSkippedCounts = { noEvidence: 0 },
+function freezeSummary(summary: Draft<ShadowSummary>): ShadowSummary {
+  for (const scope of SHADOW_SCOPES) Object.freeze(summary.mismatch[scope]);
+  Object.freeze(summary.compared);
+  Object.freeze(summary.mismatch);
+  Object.freeze(summary.skipped);
+  Object.freeze(summary.kinds);
+  return Object.freeze(summary);
+}
+
+function summarize(
+  compared: Readonly<Record<ShadowScope, number>>,
+  noEvidence: number,
+  mismatches: Iterable<ShadowMismatch>,
 ): ShadowSummary {
-  return Object.freeze({
-    compared: Object.freeze({ ...compared }),
-    mismatch: Object.freeze({
-      channel: Object.freeze({ ...mismatch.channel }),
-      dm: Object.freeze({ ...mismatch.dm }),
-      solo: Object.freeze({ ...mismatch.solo }),
-      attention: Object.freeze({ ...mismatch.attention }),
-      thread: Object.freeze({ ...mismatch.thread }),
-      badge: Object.freeze({ ...mismatch.badge }),
-    }),
-    skipped: Object.freeze({ noEvidence: skipped.noEvidence }),
-    kinds: Object.freeze({ ...kinds }),
-  });
+  const summary = blankSummary();
+  Object.assign(summary.compared, compared);
+  summary.skipped.noEvidence = noEvidence;
+  for (const { scope, direction, kind } of mismatches) {
+    summary.mismatch[scope][direction]++;
+    summary.kinds[kind]++;
+  }
+  return freezeSummary(summary);
 }
 
-const EMPTY_SUMMARY = freezeShadowSummary(
-  zeroCompared(),
-  zeroMismatch(),
-  zeroKinds(),
-  { noEvidence: 0 },
-);
+const EMPTY_SUMMARY = freezeSummary(blankSummary());
 
 export const emptyShadowSummary = (): ShadowSummary => EMPTY_SUMMARY;
-
-export function equalShadowSummary(
-  a: ShadowSummary,
-  b: ShadowSummary,
-): boolean {
-  if (a.skipped.noEvidence !== b.skipped.noEvidence) return false;
-  for (const scope of SHADOW_SCOPES) {
-    if (
-      a.compared[scope] !== b.compared[scope] ||
-      a.mismatch[scope].relayOnly !== b.mismatch[scope].relayOnly ||
-      a.mismatch[scope].nipRsOnly !== b.mismatch[scope].nipRsOnly
-    )
-      return false;
-  }
-  for (const kind of SHADOW_MISMATCH_KINDS) {
-    if (a.kinds[kind] !== b.kinds[kind]) return false;
-  }
-  return true;
-}
 
 export function sumShadowSummaries(
   summaries: Iterable<ShadowSummary>,
 ): ShadowSummary {
-  const compared = zeroCompared();
-  const mismatch = zeroMismatch();
-  const kinds = zeroKinds();
-  let noEvidence = 0;
+  const total = blankSummary();
   for (const summary of summaries) {
-    noEvidence += summary.skipped.noEvidence;
+    total.skipped.noEvidence += summary.skipped.noEvidence;
     for (const scope of SHADOW_SCOPES) {
-      compared[scope] += summary.compared[scope];
-      mismatch[scope].relayOnly += summary.mismatch[scope].relayOnly;
-      mismatch[scope].nipRsOnly += summary.mismatch[scope].nipRsOnly;
+      total.compared[scope] += summary.compared[scope];
+      total.mismatch[scope].relayOnly += summary.mismatch[scope].relayOnly;
+      total.mismatch[scope].nipRsOnly += summary.mismatch[scope].nipRsOnly;
     }
     for (const kind of SHADOW_MISMATCH_KINDS) {
-      kinds[kind] += summary.kinds[kind];
+      total.kinds[kind] += summary.kinds[kind];
     }
   }
-  return freezeShadowSummary(compared, mismatch, kinds, { noEvidence });
+  return freezeSummary(total);
 }
 
 export type ShadowRelayStatus = "unsupported" | ActivityStatus;
 export type ShadowCarryoverStatus = "held" | "done";
 
 export type ShadowHealth = Readonly<{
-  writes: Readonly<{
-    applied: number;
-    blocked: number;
-    invalid: number;
-    unknown: number;
-    held: number;
-    dropped: number;
-  }>;
-  reads: Readonly<{
-    since: number;
-    fill: number;
-    reset: number;
-    failures: number;
-    retryAfter: number;
-  }>;
-  settleMs: Readonly<{
-    count: number;
-    p50: number;
-    p95: number;
-  }>;
+  writes: ActivityHealthSnapshot["writes"];
+  reads: ActivityHealthSnapshot["reads"];
+  settleMs: Readonly<{ count: number; p50: number; p95: number }>;
 }>;
 
-const EMPTY_HEALTH: ShadowHealth = Object.freeze({
-  writes: Object.freeze({
-    applied: 0,
-    blocked: 0,
-    invalid: 0,
-    unknown: 0,
-    held: 0,
-    dropped: 0,
-  }),
-  reads: Object.freeze({
-    since: 0,
-    fill: 0,
-    reset: 0,
-    failures: 0,
-    retryAfter: 0,
-  }),
-  settleMs: Object.freeze({ count: 0, p50: 0, p95: 0 }),
-});
+const ZERO_WRITES: ActivityHealthSnapshot["writes"] = {
+  applied: 0,
+  blocked: 0,
+  invalid: 0,
+  unknown: 0,
+  held: 0,
+  dropped: 0,
+};
+const ZERO_READS: ActivityHealthSnapshot["reads"] = {
+  since: 0,
+  fill: 0,
+  reset: 0,
+  failures: 0,
+  retryAfter: 0,
+};
 
-export const emptyShadowHealth = (): ShadowHealth => EMPTY_HEALTH;
-
-function percentile(sorted: readonly number[], p: number): number {
-  if (!sorted.length) return 0;
-  const idx = Math.min(
-    sorted.length - 1,
-    Math.max(0, Math.ceil((p / 100) * sorted.length) - 1),
-  );
-  return sorted[idx] as number;
+function sumCounts<T extends Record<string, number>>(
+  zero: T,
+  items: readonly T[],
+): T {
+  const total: Record<string, number> = { ...zero };
+  for (const item of items) {
+    for (const [key, value] of Object.entries(item)) {
+      total[key] = (total[key] ?? 0) + value;
+    }
+  }
+  return total as T;
 }
 
-type CumulativeHealthBaseline = Readonly<{
-  writes: Readonly<{
-    applied: number;
-    blocked: number;
-    invalid: number;
-    unknown: number;
-    dropped: number;
-  }>;
-  reads: Readonly<{
-    since: number;
-    fill: number;
-    reset: number;
-    failures: number;
-    retryAfter: number;
-  }>;
-}>;
-
 export function aggregateShadowHealth(
-  snapshots: Iterable<ActivityHealthSnapshot>,
-  departed?: CumulativeHealthBaseline,
+  snapshots: readonly ActivityHealthSnapshot[],
 ): ShadowHealth {
-  const writes = {
-    applied: departed?.writes.applied ?? 0,
-    blocked: departed?.writes.blocked ?? 0,
-    invalid: departed?.writes.invalid ?? 0,
-    unknown: departed?.writes.unknown ?? 0,
-    held: 0,
-    dropped: departed?.writes.dropped ?? 0,
-  };
-  const reads = {
-    since: departed?.reads.since ?? 0,
-    fill: departed?.reads.fill ?? 0,
-    reset: departed?.reads.reset ?? 0,
-    failures: departed?.reads.failures ?? 0,
-    retryAfter: departed?.reads.retryAfter ?? 0,
-  };
-  const samples: number[] = [];
-  for (const snap of snapshots) {
-    writes.applied += snap.writes.applied;
-    writes.blocked += snap.writes.blocked;
-    writes.invalid += snap.writes.invalid;
-    writes.unknown += snap.writes.unknown;
-    writes.held += snap.writes.held;
-    writes.dropped += snap.writes.dropped;
-    reads.since += snap.reads.since;
-    reads.fill += snap.reads.fill;
-    reads.reset += snap.reads.reset;
-    reads.failures += snap.reads.failures;
-    reads.retryAfter += snap.reads.retryAfter;
-    for (const ms of snap.settleSamples) samples.push(ms);
-  }
-  samples.sort((a, b) => a - b);
+  const samples = snapshots
+    .flatMap((snap) => [...snap.settleSamples])
+    .sort((a, b) => a - b);
+  const percentile = (p: number) =>
+    samples[Math.max(0, Math.ceil((p / 100) * samples.length) - 1)] ?? 0;
   return Object.freeze({
-    writes: Object.freeze(writes),
-    reads: Object.freeze(reads),
+    writes: Object.freeze(
+      sumCounts(
+        ZERO_WRITES,
+        snapshots.map((snap) => snap.writes),
+      ),
+    ),
+    reads: Object.freeze(
+      sumCounts(
+        ZERO_READS,
+        snapshots.map((snap) => snap.reads),
+      ),
+    ),
     settleMs: Object.freeze({
       count: samples.length,
-      p50: percentile(samples, 50),
-      p95: percentile(samples, 95),
+      p50: percentile(50),
+      p95: percentile(95),
     }),
   });
 }
 
-function equalShadowHealth(a: ShadowHealth, b: ShadowHealth): boolean {
-  return (
-    a.writes.applied === b.writes.applied &&
-    a.writes.blocked === b.writes.blocked &&
-    a.writes.invalid === b.writes.invalid &&
-    a.writes.unknown === b.writes.unknown &&
-    a.writes.held === b.writes.held &&
-    a.writes.dropped === b.writes.dropped &&
-    a.reads.since === b.reads.since &&
-    a.reads.fill === b.reads.fill &&
-    a.reads.reset === b.reads.reset &&
-    a.reads.failures === b.reads.failures &&
-    a.reads.retryAfter === b.reads.retryAfter &&
-    a.settleMs.count === b.settleMs.count &&
-    a.settleMs.p50 === b.settleMs.p50 &&
-    a.settleMs.p95 === b.settleMs.p95
-  );
-}
-
-export type ShadowReport = Readonly<{
-  mode: Exclude<ActivityV1Mode, "off">;
-  relay: ShadowRelayStatus;
-  carryover: ShadowCarryoverStatus;
-  compared: ShadowSummary["compared"];
-  mismatch: ShadowSummary["mismatch"];
-  skipped: ShadowSkippedCounts;
-  kinds: ShadowSummary["kinds"];
-  health: ShadowHealth;
-}>;
+export type ShadowReport = ShadowSummary &
+  Readonly<{
+    mode: Exclude<ActivityV1Mode, "off">;
+    relay: ShadowRelayStatus;
+    carryover: ShadowCarryoverStatus;
+    health: ShadowHealth;
+  }>;
 
 export type ShadowSessionReport = Readonly<{
   mode: Exclude<ActivityV1Mode, "off">;
@@ -425,126 +325,57 @@ const RELAY_PRIORITY: readonly ShadowRelayStatus[] = [
   "ready",
 ];
 
-function equalShadowReport(
-  a: ShadowReport | undefined,
-  b: ShadowReport | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.mode === b.mode &&
-    a.relay === b.relay &&
-    a.carryover === b.carryover &&
-    equalShadowSummary(a, b) &&
-    equalShadowHealth(a.health, b.health)
-  );
-}
-
 /** Host-side registry aggregating shadow reports across active sessions. */
 export function createShadowReportRegistry(): ShadowReportRegistry {
   let closed = false;
   const sources = new Map<ShadowSessionSource, () => void>();
-  const lastHealth = new Map<ShadowSessionSource, ActivityHealthSnapshot>();
-  /** Cumulative write/read counters banked from unregistered sessions so
-   * multi-session totals stay strictly monotonic across disconnects/evictions. */
-  const departed = {
-    writes: { applied: 0, blocked: 0, invalid: 0, unknown: 0, dropped: 0 },
-    reads: { since: 0, fill: 0, reset: 0, failures: 0, retryAfter: 0 },
-  };
-  const listeners = new Set<() => void>();
+  const listeners = createListeners();
   let current: ShadowReport | undefined;
   let recent: readonly ShadowDiagnosticMismatch[] = freezeArray([]);
 
   const recompute = () => {
     if (closed) return;
-    let next: ShadowReport | undefined;
-    const combinedRecent: ShadowDiagnosticMismatch[] = [];
-    if (sources.size > 0) {
-      let mode: Exclude<ActivityV1Mode, "off"> = "shadow";
-      let relayRank = 0;
-      let supportedCount = 0;
-      let doneCount = 0;
-      const summaries: ShadowSummary[] = [];
-      const healthSnapshots: ActivityHealthSnapshot[] = [];
-      for (const source of sources.keys()) {
-        const entry = source.snapshot();
-        if (entry.mode === "on") mode = "on";
-        const rank = RELAY_PRIORITY.indexOf(entry.relay);
-        if (rank > relayRank) relayRank = rank;
-        if (entry.relay !== "unsupported") {
-          supportedCount++;
-          if (entry.carryover === "done") doneCount++;
-        }
-        summaries.push(entry.summary);
-        if (entry.health) {
-          lastHealth.set(source, entry.health);
-          healthSnapshots.push(entry.health);
-        }
-        if (entry.recentMismatches?.length)
-          combinedRecent.push(...entry.recentMismatches);
-      }
-      const summary = sumShadowSummaries(summaries);
-      const hasDeparted =
-        departed.writes.applied > 0 ||
-        departed.writes.blocked > 0 ||
-        departed.writes.invalid > 0 ||
-        departed.writes.unknown > 0 ||
-        departed.writes.dropped > 0 ||
-        departed.reads.since > 0 ||
-        departed.reads.fill > 0 ||
-        departed.reads.reset > 0 ||
-        departed.reads.failures > 0 ||
-        departed.reads.retryAfter > 0;
-      const health =
-        healthSnapshots.length || hasDeparted
-          ? aggregateShadowHealth(healthSnapshots, departed)
-          : emptyShadowHealth();
-      next = Object.freeze({
-        mode,
-        relay: RELAY_PRIORITY[relayRank] as ShadowRelayStatus,
-        carryover:
-          supportedCount > 0 && doneCount === supportedCount ? "done" : "held",
-        compared: summary.compared,
-        mismatch: summary.mismatch,
-        skipped: summary.skipped,
-        kinds: summary.kinds,
-        health,
-      });
-    }
-    combinedRecent.sort((a, b) => b.at - a.at);
-    const nextRecent = freezeArray(combinedRecent.slice(0, SHADOW_RECENT_MAX));
-    const recentChanged =
-      nextRecent.length !== recent.length ||
-      nextRecent.some((item, index) => item !== recent[index]);
-    recent = nextRecent;
-    if (equalShadowReport(current, next) && !recentChanged) return;
+    const entries = [...sources.keys()].map((source) => source.snapshot());
+    const supported = entries.filter((entry) => entry.relay !== "unsupported");
+    const next: ShadowReport | undefined = entries.length
+      ? Object.freeze({
+          mode: entries.some((entry) => entry.mode === "on") ? "on" : "shadow",
+          relay: RELAY_PRIORITY[
+            Math.max(
+              ...entries.map((entry) => RELAY_PRIORITY.indexOf(entry.relay)),
+            )
+          ] as ShadowRelayStatus,
+          carryover:
+            supported.length > 0 &&
+            supported.every((entry) => entry.carryover === "done")
+              ? "done"
+              : "held",
+          ...sumShadowSummaries(entries.map((entry) => entry.summary)),
+          health: aggregateShadowHealth(
+            entries.flatMap((entry) => (entry.health ? [entry.health] : [])),
+          ),
+        })
+      : undefined;
+    const nextRecent = freezeArray(
+      entries
+        .flatMap((entry) => entry.recentMismatches ?? [])
+        .sort((a, b) => b.at - a.at)
+        .slice(0, SHADOW_RECENT_MAX),
+    );
+    if (same(current, next) && same(recent, nextRecent)) return;
     current = next;
-    for (const listener of [...listeners]) listener();
+    recent = nextRecent;
+    listeners.emit();
   };
 
   return {
     register(source) {
       if (closed) return () => {};
-      const stop = source.subscribe(recompute);
-      sources.set(source, stop);
+      sources.set(source, source.subscribe(recompute));
       recompute();
       return () => {
         const unsubscribe = sources.get(source);
         if (!unsubscribe) return;
-        const banked = lastHealth.get(source);
-        if (banked) {
-          departed.writes.applied += banked.writes.applied;
-          departed.writes.blocked += banked.writes.blocked;
-          departed.writes.invalid += banked.writes.invalid;
-          departed.writes.unknown += banked.writes.unknown;
-          departed.writes.dropped += banked.writes.dropped;
-          departed.reads.since += banked.reads.since;
-          departed.reads.fill += banked.reads.fill;
-          departed.reads.reset += banked.reads.reset;
-          departed.reads.failures += banked.reads.failures;
-          departed.reads.retryAfter += banked.reads.retryAfter;
-          lastHealth.delete(source);
-        }
         sources.delete(source);
         unsubscribe();
         recompute();
@@ -552,24 +383,12 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
     },
     snapshot: () => current,
     recentMismatches: () => recent,
-    subscribe(listener) {
-      if (closed) return () => {};
-      const call = () => {
-        try {
-          listener();
-        } catch (error) {
-          (globalThis.reportError ?? console.error)(error);
-        }
-      };
-      listeners.add(call);
-      return () => void listeners.delete(call);
-    },
+    subscribe: (listener) => (closed ? () => {} : listeners.add(listener)),
     dispose() {
       if (closed) return;
       closed = true;
       for (const stop of sources.values()) stop();
       sources.clear();
-      lastHealth.clear();
       listeners.clear();
       current = undefined;
       recent = freezeArray([]);
@@ -587,37 +406,24 @@ export type ShadowBadgeGates = Readonly<{
   subscribe: (listener: () => void) => () => void;
 }>;
 
-function classifyMismatch(params: {
-  direction: ShadowDirection;
-  deviceMark: boolean;
-  pendingWrite: boolean;
-  mutedDisagrees: boolean;
-  quietAgents: boolean;
-  otherDeviceRead: boolean;
-}): ShadowMismatchKind {
-  if (params.deviceMark) return "device-mark";
-  if (params.pendingWrite) return "pending-write";
-  if (params.mutedDisagrees) return "muted";
-  if (params.quietAgents) return "quiet-agents";
-  if (params.direction === "relayOnly" && params.otherDeviceRead)
-    return "other-device-read";
-  return "unexplained";
-}
+type DiffOptions = Readonly<{
+  context?: ShadowCompareContext | undefined;
+  badgeAllows?: ((channelId: string) => boolean) | undefined;
+  cachedLocal?: ReadonlyMap<string, ShadowChannelState | undefined> | undefined;
+  badgeReady?: boolean;
+}>;
 
 function diffUnread(
   base: ShadowBase,
   relayRows: ShadowRelayState,
   members: readonly ShadowMember[],
-  context?: ShadowCompareContext,
-  badgeAllows?: (channelId: string) => boolean,
-  cachedLocal?: ReadonlyMap<string, ShadowChannelState | undefined>,
-  badgeReady = true,
+  { context, badgeAllows, cachedLocal, badgeReady = true }: DiffOptions = {},
 ): {
-  compared: MutableCounts;
+  compared: Record<ShadowScope, number>;
   entries: DiffEntry[];
-  skipped: ShadowSkippedCounts;
+  noEvidence: number;
 } {
-  const compared = zeroCompared();
+  const compared = blankSummary().compared;
   const entries: DiffEntry[] = [];
   let noEvidence = 0;
 
@@ -644,6 +450,7 @@ function diffUnread(
   const badgeNonMarkKinds = new Set<ShadowMismatchKind>();
   let deferBadge = !badgeReady;
   const localStates = new Map<string, ShadowChannelState>();
+  const inBadge = (channelId: string) => !badgeAllows || badgeAllows(channelId);
   const relayHasUnreadFor = (channelId: string) => {
     const conversation = conversations.get(channelId);
     if (conversation?.unread) return true;
@@ -659,9 +466,44 @@ function diffUnread(
     return false;
   };
 
+  /** Records a mismatch and classifies it: a device mark wins, then the first
+   * `EXPLANATIONS` entry that applies, else `unexplained`. */
+  const flag = (
+    member: ShadowMember,
+    scope: ShadowScope,
+    direction: ShadowDirection,
+    deviceMark: boolean,
+    mutedDisagrees: boolean,
+    rootId?: string,
+  ) => {
+    const id = member.id;
+    const kind: ShadowMismatchKind = deviceMark
+      ? "device-mark"
+      : context?.pendingWrite?.(id, rootId)
+        ? "pending-write"
+        : mutedDisagrees
+          ? "muted"
+          : context?.quietAgents?.(id, rootId)
+            ? "quiet-agents"
+            : direction === "relayOnly" &&
+                context?.otherDeviceRead?.(id, rootId)
+              ? "other-device-read"
+              : "unexplained";
+    if (kind !== "device-mark" && inBadge(id)) badgeNonMarkKinds.add(kind);
+    entries.push({
+      key: rootId ? `${scope}:${id}:${rootId}` : `${scope}:${id}`,
+      scope,
+      direction,
+      kind,
+      channelId: id,
+      ...(rootId ? { rootId } : {}),
+      ...(member.name ? { name: member.name } : {}),
+    });
+  };
+
   for (const member of members) {
     let snap: ReturnType<ShadowBase["snapshot"]>;
-    const includedInBadge = !badgeAllows || badgeAllows(member.id);
+    const includedInBadge = inBadge(member.id);
     if (cachedLocal || base.shadowState) {
       const local = cachedLocal
         ? cachedLocal.get(member.id)
@@ -738,65 +580,24 @@ function diffUnread(
     if (compareAttention) compared.attention++;
     else if (includedInBadge && relayHasUnreadFor(member.id)) deferBadge = true;
 
-    if (unreadMismatch || (compareAttention && attentionMismatch)) {
-      const pendingWrite =
-        !!member.pendingWrite || !!context?.pendingWrite?.(member.id);
-      const mutedDisagrees = member.muted !== !!row?.muted;
-      const quietAgents =
-        !!member.quietAgents || !!context?.quietAgents?.(member.id);
-      const otherDeviceRead = () =>
-        !!member.otherDeviceRead || !!context?.otherDeviceRead?.(member.id);
-
-      if (unreadMismatch) {
-        const direction: ShadowDirection = relayUnread
-          ? "relayOnly"
-          : "nipRsOnly";
-        const kind = classifyMismatch({
-          direction,
-          deviceMark:
-            markedCount > 0 && localUnreadWithoutMarks === relayUnread,
-          pendingWrite,
-          mutedDisagrees,
-          quietAgents,
-          otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
-        });
-        if (includedInBadge && kind !== "device-mark")
-          badgeNonMarkKinds.add(kind);
-        entries.push({
-          key: `${member.kind}:${member.id}`,
-          scope: member.kind,
-          direction,
-          kind,
-          channelId: member.id,
-          ...(member.name ? { name: member.name } : {}),
-        });
-      }
-
-      if (compareAttention && attentionMismatch) {
-        const direction: ShadowDirection = relayAttention
-          ? "relayOnly"
-          : "nipRsOnly";
-        const kind = classifyMismatch({
-          direction,
-          deviceMark:
-            markedAttention > 0 &&
-            localAttentionWithoutMarks === relayAttention,
-          pendingWrite,
-          mutedDisagrees,
-          quietAgents,
-          otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
-        });
-        if (includedInBadge && kind !== "device-mark")
-          badgeNonMarkKinds.add(kind);
-        entries.push({
-          key: `attention:${member.id}`,
-          scope: "attention",
-          direction,
-          kind,
-          channelId: member.id,
-          ...(member.name ? { name: member.name } : {}),
-        });
-      }
+    const mutedDisagrees = member.muted !== !!row?.muted;
+    if (unreadMismatch) {
+      flag(
+        member,
+        member.kind,
+        relayUnread ? "relayOnly" : "nipRsOnly",
+        markedCount > 0 && localUnreadWithoutMarks === relayUnread,
+        mutedDisagrees,
+      );
+    }
+    if (compareAttention && attentionMismatch) {
+      flag(
+        member,
+        "attention",
+        relayAttention ? "relayOnly" : "nipRsOnly",
+        markedAttention > 0 && localAttentionWithoutMarks === relayAttention,
+        mutedDisagrees,
+      );
     }
   }
 
@@ -833,37 +634,14 @@ function diffUnread(
       const localThreadUnread = info?.unread ?? false;
       const relayThreadUnread = row ? !row.muted && row.unread : false;
       if (relayThreadUnread !== localThreadUnread) {
-        const direction: ShadowDirection = relayThreadUnread
-          ? "relayOnly"
-          : "nipRsOnly";
-        const kind = classifyMismatch({
-          direction,
-          deviceMark:
-            Boolean(info?.marked) &&
-            !info?.unmarkedUnread &&
-            !relayThreadUnread,
-          pendingWrite:
-            !!member.pendingWrite ||
-            !!context?.pendingWrite?.(member.id, rootId),
-          mutedDisagrees:
-            Boolean(row?.muted) || member.muted !== !!parentRow?.muted,
-          quietAgents:
-            !!member.quietAgents || !!context?.quietAgents?.(member.id, rootId),
-          otherDeviceRead:
-            !!member.otherDeviceRead ||
-            !!context?.otherDeviceRead?.(member.id, rootId),
-        });
-        if ((!badgeAllows || badgeAllows(member.id)) && kind !== "device-mark")
-          badgeNonMarkKinds.add(kind);
-        entries.push({
-          key: `thread:${member.id}:${rootId}`,
-          scope: "thread",
-          direction,
-          kind,
-          channelId: member.id,
+        flag(
+          member,
+          "thread",
+          relayThreadUnread ? "relayOnly" : "nipRsOnly",
+          Boolean(info?.marked) && !info?.unmarkedUnread && !relayThreadUnread,
+          Boolean(row?.muted) || member.muted !== !!parentRow?.muted,
           rootId,
-          ...(member.name ? { name: member.name } : {}),
-        });
+        );
       }
     }
   }
@@ -886,30 +664,24 @@ function diffUnread(
             : relayBadgeAttention > baseBadgeAttention
               ? "relayOnly"
               : "nipRsOnly";
-      const badgeDeviceMark =
+      const deviceMark =
         badgeHasMarks &&
         baseBadgeUnreadWithoutMarks === relayBadgeUnread &&
         baseBadgeAttentionWithoutMarks === relayBadgeAttention;
-      const badgeKind = classifyMismatch({
-        direction,
-        deviceMark: badgeDeviceMark,
-        pendingWrite:
-          !!context?.hasAnyPendingWrite?.() ||
-          badgeNonMarkKinds.has("pending-write"),
-        mutedDisagrees: badgeNonMarkKinds.has("muted"),
-        quietAgents: badgeNonMarkKinds.has("quiet-agents"),
-        otherDeviceRead: badgeNonMarkKinds.has("other-device-read"),
-      });
-      entries.push({
-        key: "badge",
-        scope: "badge",
-        direction,
-        kind: badgeKind,
-      });
+      // The badge is explained by whatever explains any of its conversations.
+      const kind: ShadowMismatchKind = deviceMark
+        ? "device-mark"
+        : (EXPLANATIONS.find(
+            (explanation) =>
+              badgeNonMarkKinds.has(explanation) ||
+              (explanation === "pending-write" &&
+                context?.hasAnyPendingWrite?.()),
+          ) ?? "unexplained");
+      entries.push({ key: "badge", scope: "badge", direction, kind });
     }
   }
 
-  return { compared, entries, skipped: { noEvidence } };
+  return { compared, entries, noEvidence };
 }
 
 /** Pure point-in-time comparison between NIP-RS base unread state and relay
@@ -918,23 +690,16 @@ export function compareUnread(
   base: ShadowBase,
   relayRows: ShadowRelayState,
   members: readonly ShadowMember[],
-  context?: ShadowCompareContext,
   badgeAllows?: (channelId: string) => boolean,
+  context?: ShadowCompareContext,
 ): ShadowSummary {
-  const { compared, entries, skipped } = diffUnread(
+  const { compared, entries, noEvidence } = diffUnread(
     base,
     relayRows,
     members,
-    context,
-    badgeAllows,
+    { context, badgeAllows },
   );
-  const mismatch = zeroMismatch();
-  const kinds = zeroKinds();
-  for (const entry of entries) {
-    mismatch[entry.scope][entry.direction]++;
-    kinds[entry.kind]++;
-  }
-  return freezeShadowSummary(compared, mismatch, kinds, skipped);
+  return summarize(compared, noEvidence, entries);
 }
 
 export type ShadowComparerOptions = Readonly<{
@@ -954,7 +719,6 @@ export type ShadowComparerOptions = Readonly<{
     | "sinceReadStarted"
     | "sinceReadCompleted"
     | "pendingWriteKeys"
-    | "hasAnyPendingWrite"
   >;
   members: () => readonly ShadowMember[];
   subscribeMembers: (listener: () => void) => () => void;
@@ -977,9 +741,7 @@ export type ShadowComparer = Readonly<{
 }>;
 
 type TrackedMismatch = {
-  scope: ShadowScope;
-  direction: ShadowDirection;
-  kind: ShadowMismatchKind;
+  mismatch: ShadowMismatch;
   firstSeenAt: number;
   seenAtRead: number;
   confirmed: boolean;
@@ -1004,7 +766,7 @@ export function createShadowComparer({
   let summary: ShadowSummary = emptyShadowSummary();
   const pending = new Map<string, TrackedMismatch>();
   let recent: ShadowDiagnosticMismatch[] = [];
-  const listeners = new Set<() => void>();
+  const listeners = createListeners();
   const channelStops = new Map<string, () => void>();
   const activityStops = new Map<string, () => void>();
   const cachedLocal = new Map<string, ShadowChannelState | undefined>();
@@ -1035,9 +797,9 @@ export function createShadowComparer({
   };
 
   const publish = (next: ShadowSummary, recentAdded: boolean) => {
-    if (equalShadowSummary(summary, next) && !recentAdded) return;
+    if (same(summary, next) && !recentAdded) return;
     summary = next;
-    for (const listener of [...listeners]) listener();
+    listeners.emit();
   };
 
   const evaluate = () => {
@@ -1054,23 +816,24 @@ export function createShadowComparer({
     }
 
     const currentMembers = members();
-    const localCache = refreshLocalCache(currentMembers);
     const pendingKeys = store.pendingWriteKeys();
-    const { compared, entries, skipped } = diffUnread(
+    const { compared, entries, noEvidence } = diffUnread(
       base,
       state,
       currentMembers,
       {
-        pendingWrite: (channelId, rootId) =>
-          pendingKeys.has(channelId) ||
-          (rootId !== undefined && pendingKeys.has(`${channelId}/${rootId}`)),
-        hasAnyPendingWrite: () => pendingKeys.size > 0,
-        ...(quietAgents ? { quietAgents } : {}),
-        ...(otherDeviceRead ? { otherDeviceRead } : {}),
+        context: {
+          pendingWrite: (channelId, rootId) =>
+            pendingKeys.has(channelId) ||
+            (rootId !== undefined && pendingKeys.has(`${channelId}/${rootId}`)),
+          hasAnyPendingWrite: () => pendingKeys.size > 0,
+          ...(quietAgents ? { quietAgents } : {}),
+          ...(otherDeviceRead ? { otherDeviceRead } : {}),
+        },
+        badgeAllows,
+        cachedLocal: refreshLocalCache(currentMembers),
+        badgeReady: badgeReady ? badgeReady() : true,
       },
-      badgeAllows,
-      localCache,
-      badgeReady ? badgeReady() : true,
     );
     const t = now();
     const started = store.sinceReadStarted;
@@ -1078,38 +841,28 @@ export function createShadowComparer({
 
     let recentAdded = false;
     const active = new Set<string>();
-    for (const entry of entries) {
-      active.add(entry.key);
-      const existing = pending.get(entry.key);
-      if (!existing || existing.direction !== entry.direction) {
-        pending.set(entry.key, {
-          scope: entry.scope,
-          direction: entry.direction,
-          kind: entry.kind,
+    for (const { key, ...mismatch } of entries) {
+      active.add(key);
+      const existing = pending.get(key);
+      if (!existing || existing.mismatch.direction !== mismatch.direction) {
+        pending.set(key, {
+          mismatch,
           firstSeenAt: t,
           seenAtRead: started,
           confirmed: false,
         });
       } else {
-        existing.kind = entry.kind;
+        existing.mismatch = mismatch;
         if (
           !existing.confirmed &&
           t - existing.firstSeenAt >= SHADOW_PERSISTENCE_MS &&
           completed > existing.seenAtRead
         ) {
           existing.confirmed = true;
-          recent = [
-            Object.freeze({
-              at: t,
-              scope: entry.scope,
-              direction: entry.direction,
-              kind: entry.kind,
-              ...(entry.channelId ? { channelId: entry.channelId } : {}),
-              ...(entry.rootId ? { rootId: entry.rootId } : {}),
-              ...(entry.name ? { name: entry.name } : {}),
-            }),
-            ...recent,
-          ].slice(0, SHADOW_RECENT_MAX);
+          recent = [{ at: t, ...mismatch }, ...recent].slice(
+            0,
+            SHADOW_RECENT_MAX,
+          );
           recentAdded = true;
         }
       }
@@ -1118,13 +871,11 @@ export function createShadowComparer({
       if (!active.has(key)) pending.delete(key);
     }
 
-    const mismatch = zeroMismatch();
-    const kinds = zeroKinds();
+    const confirmed: ShadowMismatch[] = [];
     let nextWait: number | undefined;
     for (const tracked of pending.values()) {
       if (tracked.confirmed) {
-        mismatch[tracked.scope][tracked.direction]++;
-        kinds[tracked.kind]++;
+        confirmed.push(tracked.mismatch);
       } else if (completed > tracked.seenAtRead) {
         const remaining = Math.max(
           1,
@@ -1144,10 +895,7 @@ export function createShadowComparer({
           }, nextWait)
         : undefined;
 
-    publish(
-      freezeShadowSummary(compared, mismatch, kinds, skipped),
-      recentAdded,
-    );
+    publish(summarize(compared, noEvidence, confirmed), recentAdded);
   };
 
   const schedule = () => {
@@ -1219,18 +967,7 @@ export function createShadowComparer({
   return {
     snapshot: () => summary,
     recentMismatches: () => recent,
-    subscribe(listener) {
-      if (closed) return () => {};
-      const call = () => {
-        try {
-          listener();
-        } catch (error) {
-          (globalThis.reportError ?? console.error)(error);
-        }
-      };
-      listeners.add(call);
-      return () => void listeners.delete(call);
-    },
+    subscribe: (listener) => (closed ? () => {} : listeners.add(listener)),
     dispose() {
       if (closed) return;
       closed = true;

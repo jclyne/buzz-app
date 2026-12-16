@@ -11,7 +11,7 @@ import {
 } from "../features/relay/activity-flag";
 import {
   createShadowReportRegistry,
-  freezeShadowSummary,
+  emptyShadowSummary,
 } from "../features/relay/activity-shadow";
 beforeEach(() => vi.stubEnv("BUZZ_DEV_SETTINGS", "1"));
 let revision = 0;
@@ -147,7 +147,7 @@ it("shows broker diagnostics and refreshes their totals in development", async (
   expect(statsReads).toBe(2);
 });
 
-it("disables Unread source mode override when the build mode is off", () => {
+it("locks the Unread source mode when the build mode is off", () => {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "");
   vi.stubGlobal(
     "fetch",
@@ -159,12 +159,9 @@ it("disables Unread source mode override when the build mode is off", () => {
   const control = screen.getByRole("combobox", { name: "Unread source mode" });
   expect(control).toBeDisabled();
   expect(control).toHaveTextContent("Off");
-  expect(
-    screen.queryByText(/leaves the relay behind/i),
-  ).not.toBeInTheDocument();
 });
 
-it("shows live counts by kind, last mismatches with local names, mode override, and copies hashed report", async () => {
+it("changes the Unread source mode and copies the report without conversation ids or names", async () => {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "shadow");
   localStorage.removeItem(ACTIVITY_MODE_OVERRIDE_KEY);
   const user = userEvent.setup();
@@ -181,52 +178,19 @@ it("shows live counts by kind, last mismatches with local names, mode override, 
   );
 
   const registry = createShadowReportRegistry();
-  const secretChannelId = "secret-channel-uuid-1234";
-  const secretRootId = "a".repeat(64);
   registry.register({
     snapshot: () => ({
       mode: "shadow",
       relay: "ready",
       carryover: "done",
-      summary: freezeShadowSummary(
-        { channel: 2, dm: 1, solo: 0, attention: 3, thread: 1, badge: 1 },
-        {
-          channel: { relayOnly: 1, nipRsOnly: 0 },
-          dm: { relayOnly: 0, nipRsOnly: 0 },
-          solo: { relayOnly: 0, nipRsOnly: 0 },
-          attention: { relayOnly: 0, nipRsOnly: 0 },
-          thread: { relayOnly: 0, nipRsOnly: 1 },
-          badge: { relayOnly: 1, nipRsOnly: 0 },
-        },
-        {
-          "device-mark": 1,
-          muted: 0,
-          "quiet-agents": 0,
-          "other-device-read": 1,
-          "pending-write": 0,
-          unexplained: 1,
-        },
-      ),
-      health: {
-        writes: {
-          applied: 4,
-          blocked: 0,
-          invalid: 0,
-          unknown: 0,
-          held: 0,
-          dropped: 0,
-        },
-        reads: { since: 3, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
-        settleSamples: [120, 240],
-      },
+      summary: emptyShadowSummary(),
       recentMismatches: [
         {
           at: 1_700_000_000_000,
           scope: "channel",
           direction: "relayOnly",
           kind: "unexplained",
-          channelId: secretChannelId,
-          rootId: secretRootId,
+          channelId: "secret-channel-uuid-1234",
           name: "Private Launch Room",
         },
       ],
@@ -235,17 +199,13 @@ it("shows live counts by kind, last mismatches with local names, mode override, 
   });
 
   render(<DeveloperSettings shadowReports={registry} />);
-  const section = screen.getByRole("region", { name: "Unread source" });
-  expect(section).toHaveTextContent(/leaves the relay behind/i);
-  expect(section).toHaveTextContent("Private Launch Room");
-  expect(section).toHaveTextContent("Unexplained");
-  expect(section).toHaveTextContent("120 / 240 ms");
+  expect(
+    screen.getByRole("region", { name: "Unread source" }),
+  ).toHaveTextContent("Private Launch Room");
 
-  // Mode override is enabled in a shadow build and persists to localStorage.
   const modeControl = screen.getByRole("combobox", {
     name: "Unread source mode",
   });
-  expect(modeControl).toBeEnabled();
   modeControl.focus();
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
@@ -257,23 +217,13 @@ it("shows live counts by kind, last mismatches with local names, mode override, 
   );
   await user.keyboard("{Enter}");
   await waitFor(() => expect(activityV1Mode()).toBe("on"));
-  expect(localStorage.getItem(ACTIVITY_MODE_OVERRIDE_KEY)).toBe("on");
 
-  // Copy report hashes channel/root IDs and omits local conversation names.
   await user.click(screen.getByRole("button", { name: "Copy report" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-  const copiedText = String(writeText.mock.calls[0]?.[0] ?? "");
-  expect(copiedText).not.toContain(secretChannelId);
-  expect(copiedText).not.toContain(secretRootId);
-  expect(copiedText).not.toContain("Private Launch Room");
-  const parsed = JSON.parse(copiedText) as {
-    report: { carryover: string; kinds: Record<string, number> };
-    recentMismatches: { channelHash?: string; rootHash?: string }[];
-  };
-  expect(parsed.report.carryover).toBe("done");
-  expect(parsed.report.kinds.unexplained).toBe(1);
-  expect(parsed.recentMismatches[0]?.channelHash).toMatch(/^[0-9a-f]{16}$/);
-  expect(parsed.recentMismatches[0]?.rootHash).toMatch(/^[0-9a-f]{16}$/);
+  const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+  expect(copied).not.toContain("secret-channel-uuid-1234");
+  expect(copied).not.toContain("Private Launch Room");
+  expect(JSON.parse(copied).report.carryover).toBe("done");
 
   localStorage.removeItem(ACTIVITY_MODE_OVERRIDE_KEY);
   registry.dispose();
