@@ -678,7 +678,11 @@ function rowMarks(
       // list may be old), leaving rows that arrived after the click unread.
       const clicked = new Map(versions);
       const clickedAtSec = Math.floor(Date.now() / 1000);
-      const warm = rows.hasList() ? plan(intents.all(channelIds)) : undefined;
+      // A list only hydrated from cache may be old: treat it as cold.
+      const warm =
+        rows.hasList() && store.isRefreshed
+          ? plan(intents.all(channelIds))
+          : undefined;
       const sendUntouched = ({ all, captured }: ReturnType<typeof plan>) =>
         send(
           all.filter(
@@ -694,7 +698,7 @@ function rowMarks(
         void (async () => {
           await store.whenHydrated();
           await store.sync();
-          if (rows.hasList())
+          if (rows.hasList() && store.isRefreshed)
             sendUntouched(plan(intents.all(channelIds, clickedAtSec)));
         })().catch(() => {});
       return result;

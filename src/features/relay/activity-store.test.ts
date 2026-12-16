@@ -1500,6 +1500,35 @@ test("marks held behind the move retry past MAX_HELD_ATTEMPTS", async () => {
   expect(row(holdStore, `channel:${CHANNEL}`)?.unread).toBe(false);
 });
 
+test("a failed read is not retried over a newer change another device made meanwhile", async () => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+    random: () => 0,
+  });
+  await store.sync();
+  relay.write({}, { status: 429, headers: { "retry-after": "5" } });
+  await store.send([through(CHANNEL, hex("a"))]);
+  expect(relay.writes()).toHaveLength(1);
+  // Read and marked unread again on another device, seen by a `since` read.
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: true })],
+    totals: totals({ channel: 1 }),
+    marker: "100.6",
+  });
+  await store.sync();
+  await vi.advanceTimersByTimeAsync(10_000);
+  await store.whenFlushed();
+  expect(relay.writes()).toHaveLength(1);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(store.healthSnapshot().writes.dropped).toBe(1);
+});
+
 test("a POST echo never overwrites a newer since row", async () => {
   const echoRelay = scriptedRelay();
   echoRelay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));

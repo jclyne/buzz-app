@@ -224,6 +224,9 @@ type HeldIntent = Readonly<{
    * without the open-write attempt cap). */
   duringHold?: true | undefined;
   attempts?: number | undefined;
+  /** `readSeq` when a failed attempt was sent: a read started after it that
+   * changed this mark's row supersedes the retry. */
+  sentAtRead?: number | undefined;
 }>;
 
 /** The row an intent leaves until the relay answers. */
@@ -1036,6 +1039,8 @@ export class ActivityStore {
           this.writesOpen &&
           this.held.length
         ) {
+          this.dropSupersededRetries();
+          if (!this.held.length) break;
           const batch = this.held.splice(0, this.batchSize());
           this.heldInFlight = batch;
           const dispatchedAt = this.now();
@@ -1064,7 +1069,11 @@ export class ActivityStore {
                 !terminal &&
                 (entry.duringHold || attempts < MAX_HELD_ATTEMPTS)
               )
-                retry.push({ ...entry, attempts });
+                retry.push({
+                  ...entry,
+                  attempts,
+                  sentAtRead: readSeqAtDispatch,
+                });
               else this.heldDropped++;
               return;
             }
@@ -1117,6 +1126,21 @@ export class ActivityStore {
     };
     const result = this.writing.then(job);
     this.writing = result.catch(() => {});
+  }
+
+  /** Drops retries whose row a read started after the failed attempt changed
+   * (another device's mark, a new message): main sends such a mark once, and
+   * resending it would overwrite the newer state, so it fails toward unread. */
+  private dropSupersededRetries() {
+    this.held = this.held.filter((entry) => {
+      if (entry.sentAtRead === undefined) return true;
+      const row = this.list.rowFor(entry.intent);
+      const changed =
+        row !== undefined &&
+        (this.rowReadSeq.get(activityRowKey(row)) ?? 0) > entry.sentAtRead;
+      if (changed) this.heldDropped++;
+      return !changed;
+    });
   }
 
   /** Up to `ACTIVITY_MAX_INTENTS` held marks, stopping before an opposite-

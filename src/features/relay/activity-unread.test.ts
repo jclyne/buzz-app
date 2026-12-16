@@ -131,6 +131,7 @@ async function setup(
   events: RelayEvent[] = [],
   rows: unknown[] = ROWS,
   answer: Record<string, unknown>[] = [],
+  saved?: unknown,
 ) {
   const relay = scriptedRelay();
   relay.read({
@@ -153,7 +154,7 @@ async function setup(
   };
   const store = createTestStore({
     host: relay.host,
-    storage: memoryStorage(),
+    storage: memoryStorage(saved),
     carried: true,
     nipRsSettled: true,
   });
@@ -804,5 +805,22 @@ test("a cold Mark all as read leaves a row from the click's second unread", asyn
   await h.written(1);
   expect(h.sent[0]?.map((intent) => intent.target)).toEqual([
     { channelId: CHANNEL, rootId: ROOT_B },
+  ]);
+});
+
+test("a Mark all as read on a list only hydrated from cache waits for a fresh read", async () => {
+  // The cached list shows the DM read; the relay has it unread.
+  const savedDm = conversationRow(DM, { kind: "dm", unread: false });
+  const h = await setup(
+    [],
+    [conversationRow(DM, { kind: "dm", unread: true, preview: hex("d") })],
+    [],
+    { v: 1, marker: "0.9", rows: [savedDm], totals: totals({ dm: 0 }) },
+  );
+  expect(h.store.snapshot().status).toBe("ready");
+  await h.unread.markAllChannelsRead();
+  await h.written(1);
+  expect(h.sent[0]).toEqual([
+    { type: "mark_through", target: { channelId: DM }, messageId: hex("d") },
   ]);
 });
