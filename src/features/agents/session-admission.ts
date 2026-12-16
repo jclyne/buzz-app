@@ -1,5 +1,5 @@
 import {
-  directSessionRecipient,
+  verifiedSessionRecipient,
   sessionBoundary,
   subthreadAudience,
 } from "../relay/subthread-audience";
@@ -297,7 +297,9 @@ export function createSessionAdmissions(
       const audience = subthreadAudience(row);
       if (audience) {
         if (sessionBoundary(audience) !== "agents") return;
-        const direct = directSessionRecipient(row, input.source.channelId);
+        const direct =
+          thread.parentId === rootId &&
+          verifiedSessionRecipient(row, input.source.channelId);
         if (direct && direct !== pubkeyOf(input.agent)) return;
         const recipients = verifiedRecipients({
           ...input,
@@ -326,6 +328,7 @@ export function createSessionAdmissions(
       harness: string,
       source: AgentSessionSource & { sheetAnchor?: string | undefined },
       branch?: SessionBranch | null,
+      owner?: string,
     ) {
       // A plugin can own the sheet itself, independently of host quiet branches.
       if (source.sheetAnchor) {
@@ -353,6 +356,9 @@ export function createSessionAdmissions(
         return source;
       if (branch === null) return undefined;
       if (typeof branch !== "string") {
+        // Only the owner's nested request can override an enclosing session.
+        if (branch.nestedSigner !== undefined && branch.nestedSigner !== owner)
+          return undefined;
         if (branch.recipient !== pubkeyOf(agent)) return source;
         branch = branch.id;
       }

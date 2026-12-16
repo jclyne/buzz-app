@@ -1,6 +1,8 @@
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { SessionControls } from "../agent-harness/session-control";
+import { foldMessages } from "../relay/fold";
+import { replySessionPlace } from "../relay/subthread-audience";
 import { eventDto } from "../relay/events";
 import { keypair, message, signed } from "../relay/testing";
 import type { AgentKey } from "./membership";
@@ -549,6 +551,34 @@ it("keeps plugin placement separate from host quiet sessions", async () => {
       turn(nestedPeer.event.id, [], owner, source.channelId, second),
     ),
   ).rejects.toThrow(/verify/);
+  const nested = turn(secondAsk.event.id, quiet);
+  await host.admissions.route(nested);
+  const follow = turn(nested.event.id, [], owner, source.channelId, second);
+  expect(await host.admissions.route(follow)).toBeUndefined();
+  const rows = foldMessages(
+    source.channelId,
+    keypair().pubkey,
+    [...events.values()],
+    { includeReplies: true },
+  );
+  const controls = (parent: string) => {
+    const place = replySessionPlace(
+      rows,
+      source.channelId,
+      source.root,
+      undefined,
+      parent,
+    );
+    return host.admissions.controlSource(
+      second,
+      ask.harness,
+      place,
+      place.replyBranch,
+      owner.pubkey,
+    );
+  };
+  expect(controls(nested.event.id)?.root).toBe(source.root);
+  expect(controls(nestedPeer.event.id)).toBeUndefined();
   const plugin = turn(source.root, quiet);
   const task = { root: source.root, parent: plugin.event.id };
   const routed = await setup(

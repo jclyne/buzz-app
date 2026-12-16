@@ -54,12 +54,11 @@ export function sessionBoundary(
     : ("thread" as const);
 }
 
-/** Only a direct request can rule out an enclosing quiet session. */
-export function directSessionRecipient(event: EventData, channelId: string) {
+export function verifiedSessionRecipient(event: EventData, channelId: string) {
   const thread = threadReference(event);
   if (
     !thread ||
-    thread.parentId !== thread.rootId ||
+    thread.parentId === event.id ||
     thread.rootId === event.id ||
     !hasEventProof(event) ||
     event.tags.some(([name]) => name === "relayed-from")
@@ -89,7 +88,13 @@ export function replySessionBranch(
     if (row.sessionBoundary === "thread") return;
     if (row.sessionBoundary === "agents")
       return row.sessionRecipient
-        ? { id, recipient: row.sessionRecipient }
+        ? {
+            id,
+            recipient: row.sessionRecipient,
+            ...(row.replyParentId !== root
+              ? { nestedSigner: row.signerId ?? row.authorId }
+              : {}),
+          }
         : id;
     if (row.inheritedSessionBranch !== undefined)
       return row.inheritedSessionBranch ?? undefined;

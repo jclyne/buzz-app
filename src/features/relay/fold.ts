@@ -1,5 +1,5 @@
 import {
-  directSessionRecipient,
+  verifiedSessionRecipient,
   sessionBoundary,
   subthreadAudience,
 } from "./subthread-audience";
@@ -590,7 +590,7 @@ export function foldMessages(
     const boundary = sessionBoundary(branch);
     const sessionRecipient =
       boundary === "agents"
-        ? directSessionRecipient(event, channelId)
+        ? verifiedSessionRecipient(event, channelId)
         : undefined;
     const outlinedAudience =
       !audience &&

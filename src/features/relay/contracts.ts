@@ -131,7 +131,7 @@ export type MembershipChange = Readonly<{
 }>;
 export type SessionBranch =
   | string
-  | Readonly<{ id: string; recipient: string }>;
+  | Readonly<{ id: string; recipient: string; nestedSigner?: string }>;
 
 export type ChannelMessage = Readonly<{
   id: string;
@@ -164,7 +164,7 @@ export type ChannelMessage = Readonly<{
   sessionBoundary?: "agents" | "thread";
   /** A sheet anchor can inherit a session from outside the displayed rows. Null means the main thread. */
   inheritedSessionBranch?: SessionBranch | null;
-  /** Sole recipient of a verified quiet request directly under the root. */
+  /** Sole recipient of a verified quiet request. */
   sessionRecipient?: string;
   /** Signed `relayed-from` tag: the signer's claim that this agent wrote the
    * text in another chat. `verified` when the signer is the author and the
