@@ -299,9 +299,27 @@ export function createSessionAdmissions(
     controlSource(
       agent: AgentKey,
       harness: string,
-      source: AgentSessionSource,
+      source: AgentSessionSource & { sheetAnchor?: string | undefined },
       branch?: string | null,
     ) {
+      // A plugin can own the sheet itself, independently of host quiet branches.
+      if (source.sheetAnchor) {
+        const sheet = { channelId: source.channelId, root: source.sheetAnchor };
+        const receipt = storage.get(
+          routeConversationKey(agent, harness, sheet),
+        );
+        if (receipt) {
+          const saved = parse<InvocationSubthread & { quiet?: boolean }>(
+            receipt,
+          );
+          if (
+            !saved.quiet &&
+            saved.root === source.root &&
+            saved.parent === sheet.root
+          )
+            return sheet;
+        }
+      }
       if (
         branch === undefined ||
         !source.root ||

@@ -1,4 +1,4 @@
-import { replySessionBranch } from "../relay/subthread-audience";
+import { replySessionPlace } from "../relay/subthread-audience";
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
@@ -1399,18 +1399,22 @@ function Composer({
   const sessionPlace = useMemo(() => {
     if (solo || channelType === "dm" || channelType === "solo" || !threadRootId)
       return { channelId };
-    const place = { channelId, root: threadRootId };
-    if (!replyParentId || replyParentId === threadRootId) return place;
-    return {
-      ...place,
-      replyBranch: replySessionBranch(
-        editMessages,
-        channelId,
-        threadRootId,
-        replyParentId,
-      ),
-    };
-  }, [channelId, solo, channelType, threadRootId, replyParentId, editMessages]);
+    return replySessionPlace(
+      editMessages,
+      channelId,
+      threadRootId,
+      sourceRootId,
+      replyParentId,
+    );
+  }, [
+    channelId,
+    solo,
+    channelType,
+    threadRootId,
+    sourceRootId,
+    replyParentId,
+    editMessages,
+  ]);
   // A one-to-one DM wakes its other member without an explicit mention.
   // Include that session in both the rendered state and late send rechecks.
   const sessionTargets = (pubkeys: readonly string[]) =>

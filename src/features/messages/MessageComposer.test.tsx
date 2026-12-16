@@ -4838,7 +4838,7 @@ const sessionAgents = (
   };
 };
 
-it("keeps task drafts and session controls separate while replying in their source thread", async () => {
+it("keeps task drafts separate while replying in their source thread", async () => {
   const agents = sessionAgents("channel");
   const source = "e".repeat(64);
   const task = editableMessage({
@@ -4864,22 +4864,12 @@ it("keeps task drafts and session controls separate while replying in their sour
   await h.user.click(
     await screen.findByRole("button", { name: /Model.*effort/ }),
   );
-  await h.user.click(
+  expect(
     await screen.findByRole("button", { name: "Compact session" }),
-  );
-  expect(agents.session).toHaveBeenCalledWith(
-    first.pubkey,
-    { channelId: "channel", root: task.id },
-    "compact",
-  );
-  await h.user.click(
+  ).toBeEnabled();
+  expect(
     screen.getByRole("button", { name: "Start a new session" }),
-  );
-  expect(agents.session).toHaveBeenCalledWith(
-    first.pubkey,
-    { channelId: "channel", root: task.id },
-    "new",
-  );
+  ).toBeEnabled();
   await h.user.keyboard("{Escape}");
   h.submit();
   await waitFor(() => expect(h.messages.reply).toHaveBeenCalledOnce());

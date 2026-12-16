@@ -1034,6 +1034,7 @@ export type SessionControlAction = SessionAction | "interrupt";
 export type SessionPlace = Readonly<{
   /** Nearest agent request, or null when the reply ancestry is incomplete. */
   replyBranch?: string | null | undefined;
+  sheetAnchor?: string | undefined;
   channelId: string;
   root?: string;
   community?: true;

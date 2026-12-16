@@ -1,5 +1,6 @@
 import { foldMessages } from "../relay/fold";
-import { replySessionBranch } from "../relay/subthread-audience";
+import { subthreadMessages } from "../relay/subthread";
+import { replySessionPlace } from "../relay/subthread-audience";
 import { createHuddleVoices } from "../huddle/voice";
 import {
   createInstallSchedule,
@@ -6572,11 +6573,15 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
     [discussion, ask, answer, shared, nested],
     { includeReplies: true },
   );
-  const targetFor = (id: string) => ({
-    channelId: channel,
+  const targetFor = (id: string) =>
+    replySessionPlace(rows, channel, root, undefined, id);
+  const sheet = replySessionPlace(
+    subthreadMessages(rows, answer.id),
+    channel,
+    answer.id,
     root,
-    replyBranch: replySessionBranch(rows, channel, root, id),
-  });
+    answer.id,
+  );
   const { service, storage } = await setup({
     sessionAdmission: true,
     sessionControls: {
@@ -6593,19 +6598,15 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
   await storage.set(pointer(root), main);
   await storage.set(pointer(parent), JSON.stringify({ sessionKey: "branch" }));
   await service.create({ type: "example/echo", name: "Echo" });
-  await storage.set(
+  const receipt = (id: string) =>
     "buzz.agents.session-admission.v1:" +
-      JSON.stringify([
-        "route-conversation",
-        bot,
-        "example/echo",
-        channel,
-        parent,
-      ]),
+    JSON.stringify(["route-conversation", bot, "example/echo", channel, id]);
+  await storage.set(
+    receipt(parent),
     JSON.stringify({ root, parent, quiet: true }),
   );
   const place = { channelId: channel, root };
-  for (const target of [targetFor(parent), targetFor(answer.id)]) {
+  for (const target of [targetFor(parent), targetFor(answer.id), sheet]) {
     await vi.waitFor(() =>
       expect(service.sessionState(bot, target)).toBe("idle"),
     );
@@ -6616,6 +6617,21 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
     expect(current.sessionKey).not.toBe(prior.sessionKey);
     expect(storage.get(pointer(root))).toBe(main);
   }
+  // A plugin can route the sheet to its own task, even under a quiet branch.
+  const task = JSON.stringify({ sessionKey: "task" });
+  const before = storage.get(pointer(parent));
+  await storage.set(pointer(answer.id), task);
+  await storage.set(
+    receipt(answer.id),
+    JSON.stringify({ root, parent: answer.id }),
+  );
+  await service.session(bot, sheet, "new");
+  expect(JSON.parse(storage.get(pointer(answer.id)) ?? "null")).toEqual({
+    sessionKey: expect.any(String),
+  });
+  expect(storage.get(pointer(answer.id))).not.toBe(task);
+  expect(storage.get(pointer(parent))).toBe(before);
+  expect(storage.get(pointer(root))).toBe(main);
   expect(service.sessionState(bot, place)).toBe("compacting");
   const ordinary = targetFor(nested.id);
   expect(service.sessionState(bot, ordinary)).toBe("compacting");

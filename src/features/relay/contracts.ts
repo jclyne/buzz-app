@@ -158,6 +158,8 @@ export type ChannelMessage = Readonly<{
   outlinedAudience?: true;
   /** Nearest explicit audience stops session inheritance for replies. */
   sessionBoundary?: "agents" | "thread";
+  /** A sheet anchor can inherit a session from outside the displayed rows. Null means the main thread. */
+  inheritedSessionBranch?: string | null;
   /** Signed `relayed-from` tag: the signer's claim that this agent wrote the
    * text in another chat. `verified` when the signer is the author and the
    * agent's cryptographically verified owner; only then is it drawn as the agent's. */

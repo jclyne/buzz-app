@@ -68,7 +68,28 @@ export function replySessionBranch(
       return null;
     if (row.sessionBoundary)
       return row.sessionBoundary === "agents" ? id : undefined;
+    if (row.inheritedSessionBranch !== undefined)
+      return row.inheritedSessionBranch ?? undefined;
     id = row.replyParentId;
   }
   return id === root ? undefined : null;
+}
+
+export function replySessionPlace(
+  rows: readonly ChannelMessage[] | undefined,
+  channelId: string,
+  threadRootId: string,
+  sourceRootId?: string,
+  parent?: string,
+) {
+  const root = sourceRootId ?? threadRootId;
+  const anchor = parent ?? threadRootId;
+  return {
+    channelId,
+    root,
+    ...(sourceRootId ? { sheetAnchor: threadRootId } : {}),
+    ...(anchor !== root
+      ? { replyBranch: replySessionBranch(rows, channelId, root, anchor) }
+      : {}),
+  };
 }

@@ -1,5 +1,6 @@
 import type { ChannelMessage } from "./contracts";
 import type { ReadFilter } from "./events";
+import { replySessionBranch } from "./subthread-audience";
 import { threadReference } from "./thread-reference";
 
 /** Local proof on a reply template, kept out of its signed event. */
@@ -87,5 +88,21 @@ export function subthreadMessages(
     anchor,
     rows.some((row) => row.id === verifiedTarget) ? verifiedTarget : undefined,
   );
-  return rows.filter((row) => ids.has(row.id));
+  const visible = rows.filter((row) => ids.has(row.id));
+  const index = visible.findIndex((row) => row.id === anchor);
+  const row = visible[index];
+  if (row?.threadRootId && !row.sessionBoundary) {
+    const branch = replySessionBranch(
+      rows,
+      row.channelId,
+      row.threadRootId,
+      anchor,
+    );
+    if (branch !== null)
+      visible[index] = Object.freeze({
+        ...row,
+        inheritedSessionBranch: branch ?? null,
+      });
+  }
+  return visible;
 }
