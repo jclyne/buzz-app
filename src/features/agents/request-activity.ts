@@ -174,9 +174,9 @@ function indicatorKeys(snapshot: ActivitySnapshot) {
         const resolved = new Set(
           turn.requests.map((request) => request.messageId),
         );
-        const latest =
-          turn.triggeringEventIds?.filter((id) => resolved.has(id)).at(-1) ??
-          turn.requests.at(-1)?.messageId;
+        const latest = turn.triggeringEventIds
+          ?.filter((id) => resolved.has(id))
+          .at(-1);
         if (latest) claim(turn, flatLocal ? "" : turn.turnId, latest, 1);
       } else {
         for (const request of turn.requests)

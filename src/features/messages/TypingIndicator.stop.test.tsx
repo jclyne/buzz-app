@@ -188,6 +188,14 @@ it("keeps inline Stop on the active request while a follow-up queues in the same
     screen.getByRole("button", { name: "Reading file.ts" }),
   ).toHaveAttribute("aria-haspopup");
   expect(screen.queryByRole("button", { name: /^Stop Agent\b/ })).toBeNull();
+  // Live thread work alongside a queued flat non-owner still keeps the chooser.
+  f.update([], {
+    local: [active, queued, { ...localWork(agent, "threaded"), thread: true }],
+  });
+  expect(
+    screen.getByRole("button", { name: "Activity: Agent working" }),
+  ).toHaveAttribute("aria-haspopup");
+  expect(screen.queryByRole("button", { name: /^Stop Agent\b/ })).toBeNull();
 });
 
 it("keeps the chooser in the channel when the agent also works in a thread", () => {
