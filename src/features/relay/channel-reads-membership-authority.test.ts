@@ -6,7 +6,9 @@ import {
   createChannelLifecycle,
 } from "./channel-lifecycle";
 import type { ReadFilter, RelayEvent } from "./events";
-import { keypair, signed } from "./testing";
+import { matchesEvent } from "./projection";
+import { createRelaySession } from "./session";
+import { flush, keypair, metadata, signed } from "./testing";
 
 const viewer = keypair(),
   relay = keypair(),
@@ -76,7 +78,7 @@ const common = {
   reader,
   viewer: viewer.pubkey,
   relayAuthor: relay.pubkey,
-  rosterSigner: (channel: string) =>
+  rosterSigner: async (channel: string) =>
     channel === id ? authority.pubkey : relay.pubkey,
   canAccess: () => true,
   acceptDiscovery: () => {},
@@ -134,4 +136,114 @@ it("confirms a leave only from the authority's roster", async () => {
     ChannelLifecycleUnconfirmed,
   );
   expect(removed).not.toHaveBeenCalled();
+});
+
+it("joins when the next authority's list doesn't list the viewer, though the old authority's handoff still does", async () => {
+  const next = keypair();
+  const open = (key: ReturnType<typeof keypair>, created_at: number) =>
+    metadata(relay, id, "open", created_at, [
+      ["public"],
+      ["t", "stream"],
+      ["membership_authority", key.pubkey],
+    ]);
+  const roster = (
+    signer: ReturnType<typeof keypair>,
+    created_at: number,
+    withViewer: boolean,
+    extra: readonly string[][] = [],
+  ) =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ["d", id],
+        ["t", "stream"],
+        ["P", authority.pubkey],
+        ["p", authority.pubkey, "", "owner"],
+        ...(withViewer ? [["p", viewer.pubkey, "", "member"]] : []),
+        ...extra,
+      ],
+    });
+  let events: RelayEvent[] = [
+    open(authority, 1_700_000_050),
+    roster(authority, 1_700_000_100, true),
+  ];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let gated = false;
+  const sign = vi.fn(async (template: Parameters<typeof signed>[1]) =>
+    signed(viewer, template),
+  );
+  const publish = vi.fn(async () => {});
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    channelLifecycle: { sign, publish },
+    query: async (filters) => {
+      // The background follow of the old authority's handoff.
+      if (
+        gated &&
+        filters.some(
+          (filter) =>
+            filter.kinds?.includes(39002) &&
+            !filter["#p"] &&
+            filter.consistency !== "strong",
+        )
+      )
+        await gate;
+      return filters.flatMap((filter) =>
+        events
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      );
+    },
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    // The authority removed the viewer unseen (a viewer-scoped scan omits the
+    // channel), and handed off; the metadata says so before any list does.
+    events = [
+      open(next, 1_700_000_300),
+      roster(authority, 1_700_000_150, false),
+      roster(next, 1_700_000_400, false),
+    ];
+    channels.refreshList?.();
+    await vi.waitFor(() => expect(channels.list().channels).toEqual([]));
+    gated = true;
+    await channels.resolve?.([id], { consistency: "strong" });
+    expect(channels.membership?.(id)?.status).toBe("transition");
+    // Now the handoff is served, and it still names the viewer.
+    events = [
+      ...events.slice(0, 1),
+      roster(authority, 1_700_000_200, true, [
+        ["membership_authority", next.pubkey],
+      ]),
+      events[2] as RelayEvent,
+    ];
+    const joining = owner.session.channelLifecycle?.run("join", id).then(
+      () => "resolved",
+      () => "rejected",
+    );
+    for (let tick = 0; tick < 10; tick++) await flush();
+    release();
+    // Following the handoff can cancel the action it was waiting on; what
+    // it must never do is finish having found the viewer listed by the old
+    // authority's handoff, and send nothing.
+    const outcome = await joining;
+    if (outcome === "resolved") expect(sign).toHaveBeenCalled();
+    // The next authority's list is the roster: it doesn't list the viewer,
+    // so a retry has a join to send.
+    owner.session.channelLifecycle?.run("join", id).catch(() => {});
+    await vi.waitFor(() => expect(publish).toHaveBeenCalled());
+    expect(sign).toHaveBeenCalled();
+  } finally {
+    owner.dispose();
+  }
 });

@@ -4969,8 +4969,6 @@ export function createChannelStore(
         }
       );
     },
-    rosterSigner: (id: string) =>
-      discovery?.rosterSigner(id) ?? transport?.relayAuthor ?? "",
     start(channel: Parameters<NonNullable<ChannelQueries["start"]>>[0]) {
       if (disposed || !transport || !discovery) return;
       const createdAt = Math.floor(now() / 1000);

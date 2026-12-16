@@ -89,7 +89,7 @@ export function createChannelLifecycle({
   writer,
   viewer,
   relayAuthor,
-  rosterSigner = () => relayAuthor,
+  rosterSigner,
   canAccess,
   acceptDiscovery,
   removed,
@@ -99,9 +99,13 @@ export function createChannelLifecycle({
   writer?: RelayWriter | undefined;
   viewer: string;
   relayAuthor: string;
-  /** Who signs a channel's kind:39002: its membership authority (NIP-MA)
-   * where it has one, else the relay. */
-  rosterSigner?: ((id: string) => string) | undefined;
+  /** Who signs a channel's kind:39002 (its membership authority under NIP-MA,
+   * else the relay), once the channel's chain has caught up with the relay.
+   * Rejects while it hasn't, or can't be settled: membership is then unknown,
+   * and the caller reports the change as unconfirmed, to retry. */
+  rosterSigner?:
+    | ((id: string, signal?: AbortSignal) => Promise<string>)
+    | undefined;
   canAccess(id: string): boolean;
   acceptDiscovery(events: readonly RelayEvent[]): void;
   removed(id: string): void;
@@ -177,7 +181,7 @@ export function createChannelLifecycle({
     strong = false,
     /** The roster's signer, looked up once by the operation that validates
      * what this read returns. */
-    signer = rosterSigner(id),
+    signer = relayAuthor,
   ) {
     if (!reader)
       throw new Error("Channel actions are unavailable on this connection");
@@ -223,7 +227,7 @@ export function createChannelLifecycle({
     strong = false,
   ) {
     assertAccess(id);
-    const signer = rosterSigner(id);
+    const signer = rosterSigner ? await rosterSigner(id, signal) : relayAuthor;
     const events =
       records ??
       (await read([39000, 39001, 39002], id, signal, false, strong, signer));
@@ -475,12 +479,13 @@ export function createChannelLifecycle({
       const scope: Scope = { id, caller };
       try {
         await owned(scope, async (signal) => {
-          // One lookup: each read and its validation name the same signer.
-          const signer = rosterSigner(id);
           // Joining starts from a nonmember preview, so membership-based
           // settings cannot authorize it. Fresh signed metadata must still
           // say public; a current roster entry means there is nothing to send.
           const joined = async () => {
+            const signer = rosterSigner
+              ? await rosterSigner(id, signal)
+              : relayAuthor;
             const [metadata, roster] = await Promise.all([
               read([39000], id, signal),
               read([39002], id, signal, true, false, signer),
@@ -599,6 +604,9 @@ export function createChannelLifecycle({
               );
               if (hidden.includes(id)) return;
             } else if (action === "join") {
+              const signer = rosterSigner
+                ? await rosterSigner(id, signal)
+                : relayAuthor;
               const events = await reread(signal, () =>
                 read([39002], id, signal, true, true, signer),
               );
@@ -609,6 +617,12 @@ export function createChannelLifecycle({
               }
             } else {
               const kind = action === "leave" ? 39002 : 39000;
+              const signer =
+                action === "leave"
+                  ? rosterSigner
+                    ? await rosterSigner(id, signal)
+                    : relayAuthor
+                  : relayAuthor;
               const events = await reread(signal, () =>
                 read([kind], id, signal, action === "leave", true, signer),
               );

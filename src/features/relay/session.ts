@@ -1773,8 +1773,10 @@ export function createRelaySession(
     // NIP-34/NIP-MP metadata is global; channel tags are associations, not ACLs.
     return events;
   });
-  const rosterSigner = (id: string) =>
-    channels.queries.rosterSigner?.(id) ?? transport?.relayAuthor ?? "";
+  // Settled first, like the write check: a channel whose authority is changing
+  // has no signer yet, and these report the change as unconfirmed.
+  const rosterSigner = (id: string, signal?: AbortSignal) =>
+    settledSigner(id, signal, false);
   const details = createChannelDetails({
     reader: transport && !options.cachedOnly ? requests.reader : undefined,
     writer: transport?.channelDetails,

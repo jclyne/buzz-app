@@ -93,7 +93,7 @@ export function createChannelDetails({
   labels = false,
   viewer,
   relayAuthor,
-  rosterSigner = () => relayAuthor,
+  rosterSigner,
   canAccess,
   acceptDiscovery,
 }: {
@@ -103,9 +103,13 @@ export function createChannelDetails({
   labels?: boolean;
   viewer: string;
   relayAuthor: string;
-  /** Who signs a channel's kind:39002: its membership authority (NIP-MA)
-   * where it has one, else the relay. */
-  rosterSigner?: ((id: string) => string) | undefined;
+  /** Who signs a channel's kind:39002 (its membership authority under NIP-MA,
+   * else the relay), once the channel's chain has caught up with the relay.
+   * Rejects while it hasn't, or can't be settled: membership is then unknown,
+   * and the caller reports the change as unconfirmed, to retry. */
+  rosterSigner?:
+    | ((id: string, signal?: AbortSignal) => Promise<string>)
+    | undefined;
   canAccess(id: string): boolean;
   acceptDiscovery(events: readonly RelayEvent[]): void;
 }) {
@@ -181,7 +185,7 @@ export function createChannelDetails({
       throw new Error("Channel editing is unavailable on this connection.");
     assertAccess(id);
     // One lookup: the read and its validation must name the same signer.
-    const signer = rosterSigner(id);
+    const signer = rosterSigner ? await rosterSigner(id, signal) : relayAuthor;
     const events = await reader.read(
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
