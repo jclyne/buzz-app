@@ -320,10 +320,7 @@ it("moves focus off inline Stop when a remote flat turn hands over to the next t
       turns: turns.map((item) => item.turn),
       records: turns.flatMap((item) => item.records),
     });
-  update(
-    remoteTurn("turn-a", reqA, "working"),
-    remoteTurn("turn-b", reqB, "working"),
-  );
+  update(remoteTurn("turn-a", reqA, "working"));
   render(
     <AgentsContext.Provider value={remote}>
       <TypingIndicator
@@ -336,25 +333,36 @@ it("moves focus off inline Stop when a remote flat turn hands over to the next t
       />
     </AgentsContext.Provider>,
   );
-  const stop = screen.getByRole("button", { name: /^Stop Agent\b/ });
-  act(() => stop.focus());
-  expect(stop).toHaveFocus();
-  // First remote turn ends while the second keeps the identical "working" label
-  // and remote Stop shares the same channel key. Focus must return to the bubble.
+  const bubble = () =>
+    screen.getByRole("button", { name: "Activity: Agent working" });
+  const stop = () => screen.getByRole("button", { name: /^Stop Agent\b/ });
+  act(() => stop().focus());
+  expect(stop()).toHaveFocus();
+  // B starts before A's completion reaches the viewer. Even while A still owns
+  // the indicator, the remote Stop now covers B too, so focus returns to the
+  // bubble and Enter cannot interrupt B during the overlap.
+  update(
+    remoteTurn("turn-a", reqA, "working"),
+    remoteTurn("turn-b", reqB, "working"),
+  );
+  expect(bubble()).toHaveFocus();
+  expect(stop()).not.toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(interrupt).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(1);
+  // Focus Stop again during the overlap, then let A complete while B keeps
+  // the identical "working" label. Focus returns to the bubble again.
+  act(() => stop().focus());
+  expect(stop()).toHaveFocus();
   update(
     remoteTurn("turn-a", reqA, "ended"),
     remoteTurn("turn-b", reqB, "working"),
   );
-  const bubble = screen.getByRole("button", {
-    name: "Activity: Agent working",
-  });
-  expect(bubble).toHaveFocus();
-  expect(
-    screen.getByRole("button", { name: /^Stop Agent\b/ }),
-  ).not.toHaveFocus();
+  expect(bubble()).toHaveFocus();
+  expect(stop()).not.toHaveFocus();
   await user.keyboard("{Enter}");
   expect(interrupt).not.toHaveBeenCalled();
-  expect(open).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the chooser in the channel when the agent also works in a thread", () => {

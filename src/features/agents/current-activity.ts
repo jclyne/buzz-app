@@ -241,16 +241,17 @@ export function workingIndicators(...args: Parameters<typeof workingRequests>) {
   });
 }
 
-/** The turn ID of the single unpresented remote working turn owning an
- * indicator in this conversation, for keying inline Stop focus handoff. */
-export function remoteOwnerTurnId(
+/** Live unpresented remote turn IDs covered by a conversation's remote Stop,
+ * before indicator deduplication, so inline Stop moves focus whenever the set
+ * of turns Stop can interrupt changes. */
+export function remoteStopTurnsKey(
   snapshot: Snapshot | undefined,
   agent: string,
   channelId: string,
   threadRootId?: string,
   presentedRequests?: ReadonlySet<string>,
-): string | undefined {
-  if (snapshot?.status !== "listening") return undefined;
+): string {
+  if (snapshot?.status !== "listening") return "";
   if (
     (snapshot.local ?? []).some(
       (row) =>
@@ -259,21 +260,20 @@ export function remoteOwnerTurnId(
         (!threadRootId || localWorkMatchesThread(row, threadRootId)),
     )
   )
-    return undefined;
-  const matching = snapshot.turns.filter((turn) => {
-    if (
-      turn.agent !== agent ||
-      turn.state !== "working" ||
-      turn.channelId !== channelId ||
-      (threadRootId ? turn.threadRootId !== threadRootId : false)
-    )
-      return false;
-    const ids = turn.triggeringEventIds ?? [];
-    const visible = ids.filter((id) =>
-      ownsIndicator(snapshot, channelId, agent, id),
-    );
-    if (ids.length && !visible.length) return false;
-    return !visible.some((id) => presentedRequests?.has(`${agent}\n${id}`));
-  });
-  return matching.length === 1 ? matching[0]?.turnId : undefined;
+    return "";
+  return snapshot.turns
+    .filter((turn) => {
+      if (
+        turn.agent !== agent ||
+        turn.state !== "working" ||
+        turn.channelId !== channelId ||
+        (threadRootId ? turn.threadRootId !== threadRootId : false)
+      )
+        return false;
+      const ids = turn.triggeringEventIds ?? [];
+      return !ids.some((id) => presentedRequests?.has(`${agent}\n${id}`));
+    })
+    .map((turn) => turn.turnId)
+    .sort()
+    .join("\n");
 }
