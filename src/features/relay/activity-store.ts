@@ -450,6 +450,7 @@ export class ActivityStore {
   private readonly _pendingMutes: Map<string, "muted" | "default">;
   private readonly clearedPendingMutes = new Set<string>();
   private flagsOwed = false;
+  private flagsQueued = false;
   private nipRsSettled: boolean;
   private heldSeq = 0;
   private held: HeldIntent[] = [];
@@ -568,7 +569,7 @@ export class ActivityStore {
     this.clearedPendingMutes.delete(channelId);
     if (this._pendingMutes.get(channelId) === state) return;
     this._pendingMutes.set(channelId, state);
-    this.persistFlags();
+    this.persistFlagsSoon();
   }
 
   clearPendingMute(channelId: string, expectedState?: "muted" | "default") {
@@ -580,7 +581,7 @@ export class ActivityStore {
       return;
     if (!this._pendingMutes.delete(channelId)) return;
     this.clearedPendingMutes.add(channelId);
-    this.persistFlags();
+    this.persistFlagsSoon();
   }
 
   get writesOpen() {
@@ -721,7 +722,18 @@ export class ActivityStore {
     for (const listener of [...this.listeners]) listener();
   }
 
+  /** Saves the flags once per microtask, so a burst of mute changes (the move
+   * seeds one per muted channel) is one storage write. */
+  private persistFlagsSoon() {
+    if (this.flagsQueued) return;
+    this.flagsQueued = true;
+    queueMicrotask(() => {
+      if (this.flagsQueued) this.persistFlags();
+    });
+  }
+
   private persistFlags() {
+    this.flagsQueued = false;
     const storage = this.storage.flags;
     if (this.closed || !storage) return;
     // Merge with what another window saved: flags only turn on, and its
@@ -1274,6 +1286,7 @@ export class ActivityStore {
 
   dispose() {
     if (this.closed) return;
+    if (this.flagsQueued) this.persistFlags();
     this.closed = true;
     this.stopTimers();
     this.held = [];

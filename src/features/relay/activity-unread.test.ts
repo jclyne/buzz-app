@@ -23,7 +23,10 @@ import {
   type UnreadSnapshot,
 } from "./unread";
 
-afterEach(disposeStores);
+afterEach(() => {
+  disposeStores();
+  vi.useRealTimers();
+});
 
 const me = keypair();
 const peer = keypair();
@@ -783,10 +786,12 @@ test("a row marked unread while the cold list loads is not swept by Mark all as 
   ]);
 });
 
-test("a cold Mark all as read leaves a row that arrived after the click unread", async () => {
+test("a cold Mark all as read leaves a row from the click's second unread", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(1_800_000_000_500);
   const freshDmRow = {
     ...conversationRow(DM, { kind: "dm", unread: true, preview: hex("d") }),
-    at: Math.floor(Date.now() / 1000) + 60,
+    at: 1_800_000_000,
   };
   const h = await setup(
     [],

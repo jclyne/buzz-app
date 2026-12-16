@@ -398,15 +398,16 @@ class ActivityIntents {
   }
 
   /** Every unread row Mark all as read clears, read through its preview:
-   * those in `channelIds` when given, otherwise the whole community. When
-   * `maxAtSec` is provided (cold load after click), rows that arrived after the
-   * click are left unread. */
-  all(channelIds?: ReadonlySet<string>, maxAtSec?: number): ReadIntent[] {
+   * those in `channelIds` when given, otherwise the whole community. With
+   * `beforeSec` (a cold load after the click), only rows that arrived before
+   * the click's second: one from that second may be newer than anything shown,
+   * so it stays unread. */
+  all(channelIds?: ReadonlySet<string>, beforeSec?: number): ReadIntent[] {
     return this.rows
       .all()
       .filter((row) => !channelIds || channelIds.has(row.channelId))
       .filter((row) => row.unread)
-      .filter((row) => maxAtSec === undefined || row.at <= maxAtSec)
+      .filter((row) => beforeSec === undefined || row.at < beforeSec)
       .flatMap((row) => this.throughRow(rowTarget(row)));
   }
 
@@ -673,8 +674,8 @@ function rowMarks(
     async markAllChannelsRead(channelIds?: ReadonlySet<string>) {
       // The sweep is what the list holds at the click. On a cold list the local
       // sweep returns at once, so a confirmation never waits on the network,
-      // and the relay marks go out detached once the list loads, leaving rows
-      // that arrived after the click unread.
+      // and the relay marks go out detached after a fresh read (a hydrated
+      // list may be old), leaving rows that arrived after the click unread.
       const clicked = new Map(versions);
       const clickedAtSec = Math.floor(Date.now() / 1000);
       const warm = rows.hasList() ? plan(intents.all(channelIds)) : undefined;
@@ -687,18 +688,16 @@ function rowMarks(
           ),
           captured,
         );
-      try {
-        return await base.markAllChannelsRead(channelIds);
-      } finally {
-        if (warm) sendUntouched(warm);
-        else
-          void (async () => {
-            await store.whenHydrated();
-            if (!rows.hasList()) await store.sync();
-            if (rows.hasList())
-              sendUntouched(plan(intents.all(channelIds, clickedAtSec)));
-          })().catch(() => {});
-      }
+      const result = await base.markAllChannelsRead(channelIds);
+      if (warm) sendUntouched(warm);
+      else
+        void (async () => {
+          await store.whenHydrated();
+          await store.sync();
+          if (rows.hasList())
+            sendUntouched(plan(intents.all(channelIds, clickedAtSec)));
+        })().catch(() => {});
+      return result;
     },
     async markUnreadLocal(target: ReadTarget) {
       if (target.kind !== "message") touchScope(activityTarget(target));

@@ -203,6 +203,7 @@ it("keeps changes made while the list is stale and sends them after a restart", 
   h.setMuted([DM]);
   expect(h.relay.writes()).toHaveLength(0);
   h.mutes.dispose();
+  h.store.dispose();
 
   const next = await restart(storage, rows, [DM]);
   next.relay.write(applied(2));
