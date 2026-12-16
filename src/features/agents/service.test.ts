@@ -6553,15 +6553,21 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
   const root = "a".repeat(64);
   const parent = "b".repeat(64);
   const answer = "c".repeat(64);
-  const run = vi.fn<NonNullable<AgentType<Config>["sessionControls"]>["run"]>(
-    async () => {},
-  );
   const { service, storage } = await setup({
+    sessionAdmission: true,
     sessionControls: {
       state: (_, place) => (place.root === parent ? "idle" : "compacting"),
-      run,
+      async run(_, _place, action, reset) {
+        if (action === "new") await reset?.(async () => {});
+      },
     },
   });
+  const pointer = (id: string) =>
+    "buzz.agents.session-admission.v1:" +
+    JSON.stringify(["source", bot, "example/echo", channel, id]);
+  const main = JSON.stringify({ sessionKey: "main" });
+  await storage.set(pointer(root), main);
+  await storage.set(pointer(parent), JSON.stringify({ sessionKey: "branch" }));
   await service.create({ type: "example/echo", name: "Echo" });
   await storage.set(
     "buzz.agents.session-admission.v1:" +
@@ -6580,13 +6586,12 @@ it("keeps New and compaction checks on the saved quiet branch", async () => {
     await vi.waitFor(() =>
       expect(service.sessionState(bot, target)).toBe("idle"),
     );
+    const prior = JSON.parse(storage.get(pointer(parent)) ?? "null");
     await service.session(bot, target, "new");
-    expect(run).toHaveBeenLastCalledWith(
-      expect.anything(),
-      { channelId: channel, root: parent, isolated: true },
-      "new",
-      undefined,
-    );
+    const current = JSON.parse(storage.get(pointer(parent)) ?? "null");
+    expect(current).toEqual({ sessionKey: expect.any(String) });
+    expect(current.sessionKey).not.toBe(prior.sessionKey);
+    expect(storage.get(pointer(root))).toBe(main);
   }
   expect(service.sessionState(bot, place)).toBe("compacting");
   expect(service.sessionState(bot, { ...place, replyPath: [answer] })).toBe(

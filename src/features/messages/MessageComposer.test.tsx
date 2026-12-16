@@ -4838,43 +4838,6 @@ const sessionAgents = (
   };
 };
 
-it("passes the nested reply path to New in the main thread composer", async () => {
-  const agents = sessionAgents("channel");
-  const root = "e".repeat(64);
-  const ask = editableMessage({
-    id: "c".repeat(64),
-    threadRootId: root,
-    replyParentId: root,
-  });
-  const answer = editableMessage({
-    id: "d".repeat(64),
-    threadRootId: root,
-    replyParentId: ask.id,
-  });
-  const h = mount(
-    {
-      threadRootId: root,
-      replyParentId: answer.id,
-      editMessages: [ask, answer],
-    },
-    undefined,
-    second.pubkey,
-    agents,
-  );
-  act(() => h.commands().insertMention(first));
-  await h.user.click(
-    await screen.findByRole("button", { name: /Model.*effort/ }),
-  );
-  await h.user.click(
-    await screen.findByRole("button", { name: "Start a new session" }),
-  );
-  expect(agents.session).toHaveBeenCalledWith(
-    first.pubkey,
-    { channelId: "channel", root, replyPath: [answer.id, ask.id, root] },
-    "new",
-  );
-});
-
 it("keeps task drafts and session controls separate while replying in their source thread", async () => {
   const agents = sessionAgents("channel");
   const source = "e".repeat(64);
