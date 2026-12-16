@@ -248,7 +248,7 @@ it("opens Settings links, an agent type's setup included, without a community", 
     section: "agents",
     provider: "buzz.claude-code/claude-code",
   };
-  expect(buzzLinkKind(link)).toBe("buzz");
+  expect(buzzLinkKind(link)).toBe("settings");
   expect(buzzLinkTarget(link, scope)).toEqual(target);
   expect(deepLinkStep(link, { selected: null })).toEqual({ open: target });
   expect(buzzLinkTarget("buzz://settings", scope)).toEqual({
@@ -386,7 +386,7 @@ it("parses plugin page links into a plugin target bound to the receiving communi
     format: "plugin",
     pluginId: "com.example.catalog",
   });
-  expect(buzzLinkKind(plugin)).toBe("buzz");
+  expect(buzzLinkKind(plugin)).toBe("page");
   expect(buzzLinkTarget(plugin, scope)).toEqual({
     version: 1,
     kind: "plugin",

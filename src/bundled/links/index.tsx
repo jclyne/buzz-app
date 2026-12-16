@@ -2,7 +2,7 @@ import type { PluginModule } from "../../plugins/api";
 import { LinkLabel, linkKind, githubSkillLabel } from "./InlineLink";
 import styles from "../../shared/InlineReference.module.css";
 
-export const inject = ["conversation"];
+export const inject = ["conversation", "pluginStatus"];
 export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerLink({
     id: "links",
@@ -14,6 +14,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
     order: (url) =>
       githubSkillLabel(url) ? -20 : linkKind(url) === "web" ? 100 : 0,
     className: styles.link,
-    component: ({ url }) => <LinkLabel href={url} />,
+    component: ({ url }) => <LinkLabel href={url} plugins={ctx.pluginStatus} />,
   });
 };

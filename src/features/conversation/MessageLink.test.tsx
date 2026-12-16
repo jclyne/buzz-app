@@ -16,6 +16,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Contribution } from "../../plugins/contributions";
 import type { LinkRenderer } from "./contracts";
 import { MessageLink, resolveLink } from "./MessageLink";
+import { bundledContribution } from "../../plugins/provenance";
 import { createRelaySession } from "../relay/session";
 import { matchesEvent } from "../relay/projection";
 import { keypair, signed } from "../relay/testing";
@@ -96,6 +97,21 @@ it("skips throwing and unmatched renderers and resolves by order, then key", () 
     },
   };
   expect(resolveLink(url, [web, shaky])).toBe(shaky);
+});
+it("lets only the named plugin, or a host renderer after it, draw a plugin link", () => {
+  const plugin = "buzz://plugin?id=com.example.catalog&page=detail";
+  const host = { ...entry, key: "buzz.links/links", pluginId: "buzz.links" };
+  bundledContribution(host);
+  const owner = {
+    ...entry,
+    key: "com.example.catalog/a",
+    pluginId: "com.example.catalog",
+  };
+  const other = { ...entry, key: "a/spoof", pluginId: "a", order: -100 };
+  expect(resolveLink(plugin, [host, other])).toBe(host);
+  expect(resolveLink(plugin, [host, other, owner])).toBe(owner);
+  expect(resolveLink(plugin, [other])).toBeUndefined();
+  expect(resolveLink(url, [host, other])).toBe(other);
 });
 
 function mount(target = url, interactive = true) {

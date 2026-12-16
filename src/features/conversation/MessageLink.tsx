@@ -11,7 +11,8 @@ import {
   type ReactNode,
   type MouseEvent,
 } from "react";
-import { resolveMatch, type Contribution } from "../../plugins/contributions";
+import type { Contribution } from "../../plugins/contributions";
+import { resolveLink } from "./link-claims";
 import type {
   ContributionReader,
   LinkRenderer,
@@ -76,16 +77,11 @@ import { linkedSoloChatName } from "../solo/labels";
 import styles from "./LinkPreview.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
 
+export { resolveLink };
+
 const empty: readonly Contribution<LinkRenderer>[] = [];
 const snapshot = () => empty;
 const subscribe = () => () => {};
-
-/** Lowest `order` among active matches wins, like panels; a broken matcher
- * leaves other candidates eligible and never prevents opening a link. */
-export const resolveLink = (
-  url: string,
-  renderers: readonly Contribution<LinkRenderer>[],
-) => resolveMatch(renderers, url);
 
 const previewGap = 8;
 

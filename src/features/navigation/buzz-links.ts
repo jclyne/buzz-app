@@ -454,6 +454,8 @@ export function buzzLinkKind(href: string, communityOrigin?: string) {
   const link = parseBuzzLink(href, communityOrigin);
   if (!link) return null;
   if (link.format === "plugin-install") return "plugin";
+  if (link.format === "plugin") return "page";
+  if (link.format === "settings") return "settings";
   if (link.format !== "legacy") return "buzz";
   return link.threadRootId ? "thread" : link.messageId ? "message" : "channel";
 }

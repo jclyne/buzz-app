@@ -9,14 +9,15 @@ import { signed } from "../../features/relay/testing";
 import type { Contribution } from "../../plugins/contributions";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { DocLink } from "./DocLink";
+import { PLUGIN_ID } from "./links";
 import { DOC_KIND, docUrl } from "./model";
 import { advance, gate, workspaceFixture } from "./ui-testing";
 
 function docLinks(f: Awaited<ReturnType<typeof workspaceFixture>>) {
   const entries: readonly Contribution<LinkRenderer>[] = [
     {
-      key: "docs/doc",
-      pluginId: "docs",
+      key: `${PLUGIN_ID}/doc`,
+      pluginId: PLUGIN_ID,
       revision: "bundled",
       id: "doc",
       title: "Doc links",

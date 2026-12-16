@@ -219,7 +219,9 @@ export type InlineRenderer = Readonly<{
 /** How a link appeared in the message source. */
 export type LinkWritten = "bare" | "angle" | "labeled";
 
-/** Link presentation only. The host retains the anchor, destination and activation. */
+/** Link presentation only. The host retains the anchor, destination and activation.
+ * A `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then
+ * the host's, whatever another plugin's `order`. */
 export type LinkRenderer = Readonly<{
   id: string;
   title: string;
@@ -314,7 +316,11 @@ export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
  *
  * With `drafts`, the card also previews the link while it is still in the
  * composer, so the author can remove it before sending. A card for a link
- * whose winning renderer doesn't set it waits until the message is sent. */
+ * whose winning renderer doesn't set it waits until the message is sent.
+ *
+ * Besides HTTPS links, a renderer is offered `buzz://plugin?id=<id>` links,
+ * the same way as a `LinkRenderer`: only plugin `<id>` may claim them. Hosts
+ * that predate this offer only HTTPS links. */
 export type LinkPreviewRenderer = Readonly<{
   id: string;
   title: string;

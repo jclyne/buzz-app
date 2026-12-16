@@ -106,4 +106,14 @@ describe("previewCards", () => {
       `https://other.example/open/message?channel=general&id=${id}`,
     ]);
   });
+
+  it("keeps plugin page links, which only their plugin may draw, but no other Buzz link", () => {
+    const plugin =
+      "buzz://plugin?id=com.example.catalog&page=detail&route.slug=a";
+    expect(
+      previewCards(
+        `${plugin} buzz://channel/general buzz://settings?section=agents <${plugin}x>`,
+      ),
+    ).toEqual([{ url: plugin, at: 0 }]);
+  });
 });

@@ -41,10 +41,11 @@ export type PreviewLink = Readonly<{
   at?: number | undefined;
 }>;
 
-/** The HTTPS links a message's prose names, in order, once each: bare,
- * labeled and reference links, but not `<url>` or `[label](<url>)`, which ask
- * for no preview, nor links in code or spoilers, nor ones naming one of
- * `exclude`. */
+/** The HTTPS and `buzz://plugin` links a message's prose names, in order,
+ * once each: bare, labeled and reference links, but not `<url>` or
+ * `[label](<url>)`, which ask for no preview, nor links in code or spoilers,
+ * nor ones naming one of `exclude`. Other Buzz links never get a card; a
+ * plugin link gets one only from the plugin it names, as `resolveLink` decides. */
 export function previewLinks(
   content: string,
   exclude: readonly string[] = [],
@@ -60,7 +61,7 @@ export function previewCards(
   exclude: readonly string[] = [],
   communityOrigin?: string,
 ): readonly PreviewLink[] {
-  if (!/https:\/\//i.test(content)) return [];
+  if (!/https:\/\/|buzz:\/\/plugin/i.test(content)) return [];
   const key = JSON.stringify([content, exclude, communityOrigin ?? ""]);
   return recentLinks(key, () =>
     findPreviewLinks(content, exclude, communityOrigin),
@@ -91,14 +92,14 @@ function findPreviewLinks(
   const delimiters = prepared.spoilerDelimiters;
   const excluded = new Set(exclude.map((url) => httpsUrl(url) ?? url));
   const found: PreviewLink[] = [];
+  const previewable = (raw: string) => {
+    const url = httpsUrl(raw);
+    if (url) return parseBuzzLink(url, communityOrigin) ? undefined : url;
+    return parseBuzzLink(raw)?.format === "plugin" ? raw : undefined;
+  };
   const add = (raw: string | undefined, at?: number) => {
-    const url = raw && httpsUrl(raw);
-    if (
-      url &&
-      !excluded.has(url) &&
-      !parseBuzzLink(url, communityOrigin) &&
-      !found.some((link) => link.url === url)
-    )
+    const url = raw && previewable(raw);
+    if (url && !excluded.has(url) && !found.some((link) => link.url === url))
       found.push({ url, at: source === content ? at : undefined });
   };
   const span = (node: Node) => [

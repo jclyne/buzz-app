@@ -22,8 +22,15 @@ import {
   CircleNotchIcon,
   HashIcon,
   LockIcon,
+  GearIcon,
 } from "../../shared/design-system/icons/index";
-import { useContext, useEffect, type ReactNode } from "react";
+import type { Context } from "@deepseek-ai/cordis";
+import {
+  useContext,
+  useEffect,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   LinkLabelContext,
   LinkContentContext,
@@ -31,7 +38,10 @@ import {
   LinkAccessibleNameContext,
   LinkCommunityOriginContext,
 } from "../../features/conversation/LinkLabelContext";
-import { buzzLinkKind } from "../../features/navigation/buzz-links";
+import {
+  buzzLinkKind,
+  parseBuzzLink,
+} from "../../features/navigation/buzz-links";
 import styles from "../../shared/InlineReference.module.css";
 import { channelIconClass } from "../../shared/inline-reference";
 import { parseDocLink } from "../docs/links";
@@ -155,6 +165,8 @@ const icons = {
   spreadsheet: TableIcon,
   presentation: PresentationIcon,
   plugin: SquaresFourIcon,
+  page: SquaresFourIcon,
+  settings: GearIcon,
   doc: NoteIcon,
   buzz: ChatCircleIcon,
   chat: ChatCircleIcon,
@@ -163,15 +175,29 @@ const icons = {
   thread: ThreadIcon,
 };
 
+type PluginNames = Pick<Context["pluginStatus"], "name" | "subscribe">;
+const noSubscribe = () => () => {};
+
+/** The plugin a plugin page or plugin settings link names. */
+function linkedPluginId(href: string) {
+  const link = parseBuzzLink(href);
+  return link?.format === "plugin" || link?.format === "settings"
+    ? link.pluginId
+    : undefined;
+}
+
 export function LinkLabel({
   href,
   label = href,
   icon,
+  plugins,
 }: {
   href: string;
   label?: string;
   /** In place of the service's icon, for a renderer that knows more. */
   icon?: ReactNode;
+  /** Names the plugin a plugin link opens while that plugin is on. */
+  plugins?: PluginNames | undefined;
 }) {
   const contextualLabel = useContext(LinkLabelContext);
   const content = useContext(LinkContentContext);
@@ -180,6 +206,14 @@ export function LinkLabel({
   const destination = linkKind(href, communityOrigin);
   const kind =
     destination === "channel" && channelKind === "chat" ? "chat" : destination;
+  const pluginId =
+    kind === "page" || kind === "settings" ? linkedPluginId(href) : undefined;
+  const readName = () => (pluginId ? plugins?.name?.(pluginId) : undefined);
+  const pluginName = useSyncExternalStore(
+    plugins?.subscribe ?? noSubscribe,
+    readName,
+    readName,
+  );
   if (kind && label === href && contextualLabel) label = contextualLabel;
   if (label === href) {
     if (kind === "channel") label = "Channel";
@@ -187,6 +221,9 @@ export function LinkLabel({
     else if (kind === "message") label = "Message";
     else if (kind === "thread") label = "Thread";
     else if (kind === "plugin") label = "Plugin";
+    else if (kind === "page") label = pluginName ?? "Plugin";
+    else if (kind === "settings")
+      label = pluginId ? `${pluginName ?? "Plugin"} settings` : "Settings";
     else if (kind === "doc") label = "Docs";
     else if (kind === "buzz") label = "Buzz";
   }
