@@ -302,6 +302,12 @@ it("restores a reopened message's chips from their text only where it is unambig
   act(() => l.input.restoreChips([issue]));
   expect(chips(l.draft()).map((c) => c.token)).toEqual([issue]);
 
+  // A one-character label repeated through pasted text stays text.
+  const x = notes("x", "x");
+  const r = mount(Array.from({ length: 2_000 }, () => "x").join(" "));
+  act(() => r.input.restoreChips([x]));
+  expect(chips(r.draft())).toEqual([]);
+
   // Text inside a longer word never becomes the chip.
   const g = mount("See 13 comments");
   act(() => g.input.restoreChips([a]));

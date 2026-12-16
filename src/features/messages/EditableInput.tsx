@@ -1900,20 +1900,26 @@ export function EditableInput({
               end: at + form.length,
             });
         // One form can hold another, as an escaped one holds its unescaped
-        // rest: that is one place, not two.
-        const places = [...found.values()].filter(
-          (place) =>
-            ![...found.values()].some(
-              (other) =>
-                other !== place &&
-                other.start <= place.start &&
-                other.end >= place.end,
-            ),
-        );
+        // rest: that is one place, not two. The text names one place only
+        // when the widest match that starts first holds every other match.
         // Ambiguous or absent text stays text, and so does its context.
-        const [only, ...more] = places;
-        if (!only || more.length) continue;
-        const { start, end } = only;
+        let only: { start: number; end: number } | undefined;
+        for (const place of found.values())
+          if (
+            !only ||
+            place.start < only.start ||
+            (place.start === only.start && place.end > only.end)
+          )
+            only = place;
+        if (!only) continue;
+        const outer = only;
+        if (
+          [...found.values()].some(
+            (place) => place.start < outer.start || place.end > outer.end,
+          )
+        )
+          continue;
+        const { start, end } = outer;
         const word = /[\p{L}\p{N}_]/u;
         if (word.test(text[start - 1] ?? "") || word.test(text[end] ?? ""))
           continue;
