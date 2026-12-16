@@ -1253,7 +1253,12 @@ export function createUnread({
     `${conversationKey(channel, id)}:ancestry`;
   // Resolve the same nearest branch for the viewer's replies and incoming
   // messages. A nested reply joins siblings too, up to a delivery override.
-  function branchAncestry(event: RelayEvent, channel: string, rootId: string) {
+  function branchAncestry(
+    event: RelayEvent,
+    channel: string,
+    rootId: string,
+    resolve = structural,
+  ) {
     let current: RelayEvent | undefined = event;
     for (let depth = 0; current && depth < 32; depth++) {
       const reference = threadReference(current);
@@ -1267,7 +1272,7 @@ export function createUnread({
       if (audience)
         return audience.delivery === "participants" ? current : undefined;
       if (reference.parentId === reference.rootId) break;
-      current = structural(reference.parentId);
+      current = resolve(reference.parentId);
       // A missing intermediate parent may carry a delivery override. Only
       // fall back to ordinary delivery after an unsuccessful parent read.
       if (
@@ -3210,6 +3215,64 @@ export function createUnread({
       ...(await viewerReplies(channelId, parents, signal, oldest, pages + 1)),
     ];
   }
+  // A viewer's reply can name a different parent than the incoming reply.
+  // Recover those paths together before caching a miss for a quiet branch.
+  async function recoverReplyParents(
+    channel: string,
+    targets: readonly Target[],
+    fetched: readonly RelayEvent[],
+    replies: readonly RelayEvent[],
+    signal: AbortSignal,
+  ) {
+    const roots = new Set(
+      targets.filter((t) => t.branchId).map((t) => t.rootId),
+    );
+    for (const row of fetched) {
+      if (subthreadAudience(row)?.delivery === "participants")
+        roots.add(threadReference(row)?.rootId);
+    }
+    if (!roots.size) return fetched;
+    const candidates = replies.flatMap((row) => {
+      const root = threadReference(row)?.rootId;
+      return row.pubkey === viewer && root && roots.has(root)
+        ? [{ row, root }]
+        : [];
+    });
+    const known = new Map(fetched.map((row) => [row.id, row]));
+    const resolve = (id: string) => known.get(id) ?? structural(id);
+    const asked = new Set<string>();
+    const result = [...fetched];
+    for (let depth = 0; depth < 32; depth++) {
+      const missing = new Set<string>();
+      for (const { row, root } of candidates) {
+        const branch = branchAncestry(row, channel, root, resolve);
+        if (branch && "missing" in branch && !asked.has(branch.missing))
+          missing.add(branch.missing);
+      }
+      if (!missing.size) break;
+      const ids = [...missing];
+      for (const id of ids) asked.add(id);
+      for (let i = 0; i < ids.length; i += 50) {
+        const batch = ids.slice(i, i + 50);
+        const rows = await reader.read(
+          [
+            {
+              kinds: contentKinds,
+              ids: batch,
+              include_aux: true,
+              limit: batch.length,
+            },
+          ],
+          { signal, priority: "background" },
+        );
+        for (const row of rows) {
+          if (batch.includes(row.id)) known.set(row.id, row);
+          result.push(row);
+        }
+      }
+    }
+    return result;
+  }
   let resolving = false;
   async function resolveConversations() {
     if (closed || resolving || !queued.size) return;
@@ -3263,6 +3326,13 @@ export function createUnread({
                 )
               : Promise.resolve([]),
           ]);
+          fetched = await recoverReplyParents(
+            channelId,
+            parents,
+            fetched,
+            replies,
+            signal,
+          );
         } catch {
           if (closed) return;
           requeue();

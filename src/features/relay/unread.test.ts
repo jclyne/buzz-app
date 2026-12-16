@@ -8973,26 +8973,22 @@ it.each([true, false])(
       ["e", parent.id, "", "reply"],
     ];
     const answer = message(h.alice, "room", "Answer", 14, under(branch));
-    const joined = message(
-      h.viewer,
-      "room",
-      "Follow up",
-      15,
-      under(retained ? answer : branch),
-    );
+    const joined = message(h.viewer, "room", "Follow up", 15, under(answer));
     const ordinary = message(h.viewer, "room", "Main thread", 16, under(root));
     const update = message(h.alice, "room", "Update", 17, under(branch));
     const unrelated = message(h.alice, "room", "Other", 18, under(other));
     h.query.mockImplementation(async (filters) =>
       filters.some((filter) => filter.ids?.includes(root.id))
         ? [root, branch]
-        : filters.some(
-              (filter) =>
-                filter.authors?.includes(h.viewer.pubkey) &&
-                filter["#e"]?.includes(root.id),
-            )
-          ? [ordinary, joined]
-          : [],
+        : filters.some((filter) => filter.ids?.includes(answer.id))
+          ? [answer]
+          : filters.some(
+                (filter) =>
+                  filter.authors?.includes(h.viewer.pubkey) &&
+                  filter["#e"]?.includes(root.id),
+              )
+            ? [ordinary, joined]
+            : [],
     );
     h.emit([...(retained ? [branch, answer] : []), other, update, unrelated]);
     const attention = (event: RelayEvent) =>
