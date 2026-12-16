@@ -11,8 +11,11 @@ import {
   totals,
 } from "./activity-relay-fixture";
 import {
+  aggregateShadowHealth,
   compareUnread,
   createShadowComparer,
+  createShadowReportRegistry,
+  emptyShadowSummary,
   SHADOW_DEBOUNCE_MS,
   SHADOW_PERSISTENCE_MS,
   type ShadowBase,
@@ -934,6 +937,70 @@ describe("createShadowComparer", () => {
     expect(summary.kinds.muted).toBe(1);
     expect(summary.kinds.unexplained).toBe(1);
     expect(summary.kinds["quiet-agents"]).toBe(0);
+
+    // Registry banks departing session counters so active totals stay monotonic.
+    const registry = createShadowReportRegistry();
+    let healthB = {
+      writes: {
+        applied: 100,
+        blocked: 0,
+        invalid: 0,
+        unknown: 0,
+        held: 0,
+        dropped: 0,
+      },
+      reads: { since: 1, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
+      settleSamples: [] as readonly number[],
+    };
+    const listenersB = new Set<() => void>();
+    const stopA = registry.register({
+      snapshot: () => ({
+        mode: "shadow",
+        relay: "ready",
+        carryover: "done",
+        summary: emptyShadowSummary(),
+        health: {
+          writes: {
+            applied: 1_000,
+            blocked: 0,
+            invalid: 0,
+            unknown: 0,
+            held: 0,
+            dropped: 0,
+          },
+          reads: { since: 5, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
+          settleSamples: [],
+        },
+      }),
+      subscribe: () => () => {},
+    });
+    const stopB = registry.register({
+      snapshot: () => ({
+        mode: "shadow",
+        relay: "ready",
+        carryover: "done",
+        summary: emptyShadowSummary(),
+        health: healthB,
+      }),
+      subscribe: (fn) => {
+        listenersB.add(fn);
+        return () => void listenersB.delete(fn);
+      },
+    });
+    expect(registry.snapshot()?.health.writes.applied).toBe(1_100);
+
+    // Disconnect session A and record 10 failures on session B: applied stays 1,100 (monotonic), unknown rises to 10.
+    stopA();
+    healthB = {
+      ...healthB,
+      writes: { ...healthB.writes, unknown: 10 },
+    };
+    for (const fn of listenersB) fn();
+    expect(registry.snapshot()?.health.writes.applied).toBe(1_100);
+    expect(registry.snapshot()?.health.writes.unknown).toBe(10);
+
+    stopB();
+    registry.dispose();
   });
 
   it("attributes device-mark only when removing marks resolves the mismatch for that scope", () => {
@@ -1033,4 +1100,46 @@ describe("createShadowComparer", () => {
     expect(unionSummary.kinds["device-mark"]).toBe(3);
     expect(unionSummary.kinds.unexplained).toBe(0);
   });
+});
+
+it("aggregateShadowHealth sums write/read counters and computes p50/p95 settle_ms across sessions", () => {
+  const health = aggregateShadowHealth([
+    {
+      writes: {
+        applied: 3,
+        blocked: 1,
+        invalid: 0,
+        unknown: 1,
+        held: 2,
+        dropped: 0,
+      },
+      reads: { since: 4, fill: 1, reset: 0, failures: 1, retryAfter: 1 },
+      settleSamples: [100, 200, 300, 400, 500],
+    },
+    {
+      writes: {
+        applied: 7,
+        blocked: 0,
+        invalid: 2,
+        unknown: 0,
+        held: 1,
+        dropped: 3,
+      },
+      reads: { since: 6, fill: 2, reset: 1, failures: 0, retryAfter: 0 },
+      settleSamples: [600, 700, 800, 900, 1000],
+    },
+  ]);
+  expect(health).toEqual({
+    writes: {
+      applied: 10,
+      blocked: 1,
+      invalid: 2,
+      unknown: 1,
+      held: 3,
+      dropped: 3,
+    },
+    reads: { since: 10, fill: 3, reset: 1, failures: 1, retryAfter: 1 },
+    settleMs: { count: 10, p50: 500, p95: 1000 },
+  });
+  expect(Object.isFrozen(health)).toBe(true);
 });

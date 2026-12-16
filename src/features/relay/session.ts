@@ -5255,21 +5255,26 @@ export function createRelaySession(
                   relay: relayActivity.relayStatus,
                   carryover: relayActivity.isCarried ? "done" : "held",
                   summary: shadowComparer.snapshot(),
+                  health: relayActivity.healthSnapshot(),
                   recentMismatches: shadowComparer.recentMismatches(),
                 }),
                 subscribe: (listener) => {
                   let lastStatus = relayActivity.relayStatus;
                   let lastCarried = relayActivity.isCarried;
+                  let lastHealth = relayActivity.healthVersion;
                   const stopStore = relayActivity.subscribe(() => {
                     const nextStatus = relayActivity.relayStatus;
                     const nextCarried = relayActivity.isCarried;
+                    const nextHealth = relayActivity.healthVersion;
                     if (
                       nextStatus === lastStatus &&
-                      nextCarried === lastCarried
+                      nextCarried === lastCarried &&
+                      nextHealth === lastHealth
                     )
                       return;
                     lastStatus = nextStatus;
                     lastCarried = nextCarried;
+                    lastHealth = nextHealth;
                     listener();
                   });
                   const stopComparer = shadowComparer.subscribe(listener);

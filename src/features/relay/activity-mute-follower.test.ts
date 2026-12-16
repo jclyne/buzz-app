@@ -319,14 +319,23 @@ it("honours 429 Retry-After on mute follower writes", async () => {
   await vi.advanceTimersByTimeAsync(59_000);
   expect(h.relay.writes()).toHaveLength(1);
 
-  // At 60 s, retries and applies.
+  // At 60 s, hits a second 429 before succeeding at 120 s; writes.unknown must
+  // increment only ONCE for the same unsettled mute across retries.
+  h.relay.write({}, { status: 429, headers: { "retry-after": "60" } });
+  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.relay.writes()).toHaveLength(2);
+  expect(h.store.healthSnapshot().writes.unknown).toBe(1);
+
   h.relay.write(
     applied(1, [conversationRow(CHANNEL, { unread: false, muted: true })]),
   );
   h.relay.read({ rows: [], totals: null, marker: "100.6" });
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(60_000);
   await vi.advanceTimersByTimeAsync(0);
-  expect(h.relay.writes()).toHaveLength(2);
+  expect(h.relay.writes()).toHaveLength(3);
+  expect(h.store.healthSnapshot().writes.unknown).toBe(1);
+  expect(h.store.healthSnapshot().writes.applied).toBe(1);
   h.follow.dispose();
 });
 

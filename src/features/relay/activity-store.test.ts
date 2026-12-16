@@ -1441,3 +1441,327 @@ test("forgetActivityList and purgeActivityStorage propagate removeItem errors", 
   expect(() => forgetActivityList("partition")).toThrow("storage blocked");
   expect(() => purgeActivityStorage("partition")).toThrow("storage blocked");
 });
+
+test("healthSnapshot tracks write outcomes, read counts, Retry-After, and settle_ms latency", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync(); // fill = 1
+
+  // Failed read with Retry-After -> failures = 1, retryAfter = 1.
+  relay.read({}, { status: 429, headers: { "retry-after": "5" } });
+  await store.sync();
+  // Retry timer fires after 5 s and receives a reset on since -> reset = 1, fill = 2.
+  relay.read({ rows: [], reset: true, marker: null });
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  await vi.advanceTimersByTimeAsync(5_000);
+
+  // Write outcomes: 1 applied + 1 blocked + 1 invalid + 1 unknown (failed), plus settle_ms from read mark to echoed read row.
+  const originalRequest = relay.host.request;
+  const held = holdWrites(relay);
+  relay.write({
+    outcomes: ["applied", "blocked", "invalid"],
+    rows: [conversationRow(CHANNEL, { unread: false })],
+  });
+  relay.read({ rows: [], totals: null, marker: "101.0" });
+  const sending = store.send([
+    through(CHANNEL, hex("a")),
+    through(DM, hex("b")),
+    through("bad", hex("c")),
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(held.waiting()).toBe(true);
+  vi.advanceTimersByTime(250);
+  held.release();
+  await sending;
+
+  // One failed write (no scripted answer -> 500 -> unknown = 1).
+  relay.host.request = originalRequest;
+  await store.send([through(DM, hex("d"))]);
+
+  const health = store.healthSnapshot();
+  expect(health.writes).toEqual({
+    applied: 1,
+    blocked: 1,
+    invalid: 1,
+    unknown: 1,
+    held: 0,
+    dropped: 0,
+  });
+  expect(health.reads).toMatchObject({
+    fill: 2,
+    reset: 1,
+    failures: 1,
+    retryAfter: 1,
+  });
+  expect(health.settleSamples).toEqual([250]);
+});
+
+test("settle_ms ignores mark_read and uses the latest mark_through start time", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync();
+
+  // Dwell mark_read does not mark the row read and must not start the settle timer.
+  relay.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  await store.send([
+    { type: "mark_read", target: { channelId: CHANNEL }, messageId: hex("a") },
+  ]);
+
+  // 10 minutes later, a real mark_through settles in 180 ms.
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  const realRequest = relay.host.request;
+  let holdNext = true;
+  const releases: (() => void)[] = [];
+  relay.host.request = async (path, body, signal) => {
+    if (body !== undefined && holdNext) {
+      holdNext = false;
+      await new Promise<void>((resolve) => {
+        releases.push(resolve);
+      });
+    }
+    return realRequest(path, body, signal);
+  };
+  relay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  relay.read({ rows: [], totals: null, marker: "100.7" });
+  const sending = store.send([through(CHANNEL, hex("b"))]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(releases).toHaveLength(1);
+  vi.advanceTimersByTime(180);
+  releases.shift()?.();
+  await sending;
+
+  expect(store.healthSnapshot().settleSamples).toEqual([180]);
+
+  // A blocked mark_through must retire from the settle queue so a successful
+  // mark 10 minutes later records only its own latency, not 10 minutes.
+  relay.write({ outcomes: ["blocked"], rows: [] });
+  relay.read({ rows: [], totals: null, marker: "100.8" });
+  await store.send([through(CHANNEL, hex("c"))]);
+
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  holdNext = true;
+  relay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  relay.read({ rows: [], totals: null, marker: "100.9" });
+  const sending2 = store.send([through(CHANNEL, hex("d"))]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(releases).toHaveLength(1);
+  vi.advanceTimersByTime(120);
+  releases.shift()?.();
+  await sending2;
+
+  expect(store.healthSnapshot().settleSamples).toEqual([180, 120]);
+
+  // A concurrent read returning an already-read row while a blocked POST is in
+  // flight must NOT record a sample (non-applied marks never enter settleStarted).
+  const blockedWrite = new Promise<void>((resolve) => {
+    releases.push(resolve);
+  });
+  let holdBlocked = true;
+  relay.host.request = async (path, body, signal) => {
+    if (body !== undefined && holdBlocked) {
+      holdBlocked = false;
+      await blockedWrite;
+    }
+    return realRequest(path, body, signal);
+  };
+  relay.write({ outcomes: ["blocked"], rows: [] });
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false })],
+    totals: totals(),
+    marker: "101.0",
+  });
+  const blockedSend = store.send([through(CHANNEL, hex("e"))]);
+  await vi.advanceTimersByTimeAsync(0);
+  // Focus sync lands with unread: false BEFORE the blocked POST finishes.
+  await store.sync();
+  releases.shift()?.();
+  await blockedSend;
+  expect(store.healthSnapshot().settleSamples).toEqual([180, 120]);
+
+  // Retrying the same held intents across multiple 500 outages counts each
+  // intent's unknown outcome at most once (never multiplying unknown per retry).
+  store.setCarried(false);
+  await store.send([through(CHANNEL, hex("f")), through(DM, hex("0"))]);
+  const unknownBefore = store.healthSnapshot().writes.unknown;
+  for (let attempt = 0; attempt < 4; attempt++)
+    relay.write({}, { status: 500 });
+  relay.write(
+    applied(2, [
+      conversationRow(CHANNEL, { unread: false }),
+      conversationRow(DM, { kind: "dm", unread: false }),
+    ]),
+  );
+  relay.read({ rows: [], totals: null, marker: "101.1" });
+  store.setCarried(true);
+  await store.whenFlushed();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await vi.advanceTimersByTimeAsync(60_000);
+    await store.whenFlushed();
+  }
+  expect(store.heldCount).toBe(0);
+  expect(store.healthSnapshot().writes.unknown - unknownBefore).toBe(2);
+
+  // A held mark overtaken by a newer message before flush does not enter
+  // settleStarted, so a read 10 minutes later records only its own latency.
+  store.setCarried(false);
+  await store.send([through(CHANNEL, hex("a"))]);
+  store.observe(message); // newer live message hex("c") overtakes hex("a")
+  relay.write(applied(1)); // no echoed row
+  relay.read({ rows: [], totals: null, marker: "101.2" });
+  store.setCarried(true);
+  await store.whenFlushed();
+
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  const samplesBefore = store.healthSnapshot().settleSamples.length;
+  const holdLater = new Promise<void>((resolve) => {
+    releases.push(resolve);
+  });
+  let holdOnce = true;
+  relay.host.request = async (path, body, signal) => {
+    if (body !== undefined && holdOnce) {
+      holdOnce = false;
+      await holdLater;
+    }
+    return realRequest(path, body, signal);
+  };
+  relay.write(
+    applied(1, [
+      conversationRow(CHANNEL, { unread: false, preview: hex("c") }),
+    ]),
+  );
+  relay.read({ rows: [], totals: null, marker: "101.3" });
+  const laterSend = store.send([through(CHANNEL, hex("c"))]);
+  await vi.advanceTimersByTimeAsync(0);
+  vi.advanceTimersByTime(95);
+  releases.shift()?.();
+  await laterSend;
+  expect(store.healthSnapshot().settleSamples.slice(samplesBefore)).toEqual([
+    95,
+  ]);
+
+  // An ordinary in-flight mark_through for A superseded by unread B (shown in
+  // the write echo / refresh) retires A's start time so reading B 10 minutes
+  // later records only B's own latency.
+  const samplesBeforeOrdinary = store.healthSnapshot().settleSamples.length;
+  relay.write(
+    applied(1, [conversationRow(CHANNEL, { unread: true, preview: hex("d") })]),
+  );
+  await store.send([through(CHANNEL, hex("c"))]);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+  const holdB = new Promise<void>((resolve) => {
+    releases.push(resolve);
+  });
+  let holdBOnce = true;
+  relay.host.request = async (path, body, signal) => {
+    if (body !== undefined && holdBOnce) {
+      holdBOnce = false;
+      await holdB;
+    }
+    return realRequest(path, body, signal);
+  };
+  relay.write(
+    applied(1, [
+      conversationRow(CHANNEL, { unread: false, preview: hex("d") }),
+    ]),
+  );
+  const sendB = store.send([through(CHANNEL, hex("d"))]);
+  await vi.advanceTimersByTimeAsync(0);
+  vi.advanceTimersByTime(40);
+  releases.shift()?.();
+  await sendB;
+  expect(
+    store.healthSnapshot().settleSamples.slice(samplesBeforeOrdinary),
+  ).toEqual([40]);
+});
+
+test("settle_ms ignores a pre-write GET when confirming a post-write mark_through", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  const relay = scriptedRelay();
+  relay.read(
+    firstPage([conversationRow(CHANNEL, { unread: true, preview: hex("a") })]),
+  );
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync();
+
+  const realRequest = relay.host.request;
+  const getReleases: (() => void)[] = [];
+  let onSecondGet: (() => void) | undefined;
+  const secondGetStarted = new Promise<void>((resolve) => {
+    onSecondGet = resolve;
+  });
+  let getCount = 0;
+  relay.host.request = async (path, body, signal) => {
+    if (body === undefined) {
+      const n = ++getCount;
+      await new Promise<void>((resolve) => {
+        getReleases.push(resolve);
+        if (n === 2) onSecondGet?.();
+      });
+    }
+    return realRequest(path, body, signal);
+  };
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false, preview: hex("a") })],
+    totals: totals(),
+    marker: "100.6",
+  });
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false, preview: hex("b") })],
+    totals: totals(),
+    marker: "100.7",
+  });
+  const oldGet = store.sync();
+  await Promise.resolve();
+  expect(getReleases).toHaveLength(1);
+
+  // Live message B arrives; user reads B; POST returns applied with no echoed rows
+  // (and queues the post-write follow-up GET behind `oldGet`).
+  store.observe({
+    channelId: CHANNEL,
+    id: hex("b"),
+    pubkey: OTHER,
+    createdAt: 300,
+    own: false,
+    broadcast: false,
+    agents: false,
+  });
+  relay.write(applied(1));
+  await store.send([through(CHANNEL, hex("b"))]);
+
+  // Releasing the pre-write GET (reporting A read) must NOT consume B's start.
+  vi.advanceTimersByTime(15);
+  getReleases.shift()?.();
+  await secondGetStarted;
+  expect(store.healthSnapshot().settleSamples).toEqual([]);
+
+  // Releasing the post-write follow-up GET records B's true latency (15 + 110 = 125).
+  vi.advanceTimersByTime(110);
+  getReleases.shift()?.();
+  await oldGet;
+  expect(store.healthSnapshot().settleSamples).toEqual([125]);
+  store.dispose();
+});
