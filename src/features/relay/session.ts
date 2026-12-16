@@ -104,6 +104,7 @@ import {
 } from "./activity-storage";
 import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
+import { nipRsSettled } from "./activity-carryover";
 import {
   createShadowComparer,
   emptyShadowSummary,
@@ -2025,9 +2026,7 @@ export function createRelaySession(
       : undefined;
   if (relayActivity) {
     const syncNipRsSettled = () => {
-      const sync = reads.snapshot();
-      if (sync.capability === "unsupported" || sync.completeness !== "unknown")
-        relayActivity.setNipRsSettled(true);
+      if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
     };
     syncNipRsSettled();
     const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
@@ -5090,15 +5089,64 @@ export function createRelaySession(
     }
   };
   const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
+  const mutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    // A relay without sidebar preferences has no mutes to move.
+    if (preferences.status === "unsupported") return new Set<string>();
+    return preferences.status === "ready" && !preferences.cached
+      ? new Set(preferences.data?.muted ?? [])
+      : undefined;
+  };
   relayBinding =
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
-      viewer: transport?.viewer ?? "",
-      channels: () =>
-        channels.queries.list().channels.map((channel) => channel.id),
+      source: {
+        viewer: transport?.viewer ?? "",
+        base: unread.capability,
+        sampled: unread.sampled,
+        cutOff: unread.cutOff,
+        sharedChannelUnread: unread.sharedChannelUnread,
+        sharedPreviewUnread: unread.sharedPreviewUnread,
+        resolvePreviews: unread.resolvePreviews,
+        hasUnreadAfter: unread.hasUnreadAfter,
+        hasChannelReceipt: unread.hasChannelReceipt,
+        sharedUnreadThreads: unread.sharedUnreadThreads,
+        manualThreads: unread.manualThreads,
+        lookupState: unread.lookupState,
+        subscribeEvidence: unread.subscribeEvidence,
+        readState: () => reads.state(),
+        readFloor: () => reads.floor(),
+        muted: mutedPreference,
+        channels: () =>
+          channels.queries
+            .list()
+            .channels.filter(
+              (channel) =>
+                !channel.huddle &&
+                !channel.metadataPending &&
+                !channel.archived &&
+                (channel.channelType === "dm" || !channel.hidden) &&
+                viewerMember(channel, transport?.viewer ?? ""),
+            )
+            .map((channel) => ({
+              id: channel.id,
+              dm: channel.channelType === "dm",
+            })),
+        // Wait for a complete roster AND all channel metadata so archived/hidden
+        // status is known before carryover commits.
+        confirmed: () => {
+          const list = channels.queries.list();
+          return (
+            list.rosterAsOf !== undefined &&
+            !list.channels.some((channel) => channel.metadataPending)
+          );
+        },
+      },
       subscribeRoster: (listener) =>
         channels.queries.subscribeList(listener, { traffic: false }),
+      subscribeMuted: (listener) =>
+        sidebarPreferences.queries.subscribe(listener),
     });
   const shadowComparer =
     relayActivity && activityMode !== "off"

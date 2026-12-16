@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { MAX_HELD_INTENTS } from "./activity-store";
+import { HELD_MAX_AGE_MS, MAX_HELD_INTENTS } from "./activity-store";
 import { browserActivityStorage } from "./activity-storage";
 import { relayPartition } from "./partition";
 import { purgeRelayCache, purgeRelayPartition } from "./partition-purge";
@@ -616,16 +616,227 @@ test("held marks never overwrite persisted relay state across a since read and r
   await store.sync();
   expect(relay.writes()).toEqual([]);
 
-  // Restarting from storage still sees the channel unread with total 1.
-  const restarted = createTestStore({
+  // Persisted relay list itself is untouched by optimistic held overlays.
+  const listOnly = createTestStore({
     host: scriptedRelay().host,
-    storage,
+    storage: { ...storage, flags: undefined },
     carried: true,
     nipRsSettled: true,
   });
-  expect(row(restarted, `channel:${CHANNEL}`)?.unread).toBe(true);
-  expect(restarted.snapshot().totals?.channel).toBe(1);
+  expect(row(listOnly, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(listOnly.snapshot().totals?.channel).toBe(1);
+  expect(listOnly.heldCount).toBe(0);
+
+  // Restarting with persisted flags keeps held marks across a quit and flushes
+  // them to the relay once carryover settles.
+  const restartedRelay = scriptedRelay();
+  restartedRelay.read({ rows: [], totals: null, marker: "100.7" });
+  restartedRelay.write(
+    applied(1, [conversationRow(CHANNEL, { unread: false })]),
+  );
+  restartedRelay.read({ rows: [], totals: null, marker: "100.8" });
+  const restarted = createTestStore({
+    host: restartedRelay.host,
+    storage,
+    carried: false,
+    nipRsSettled: false,
+  });
+  expect(restarted.heldCount).toBe(1);
+  expect(row(restarted, `channel:${CHANNEL}`)?.unread).toBe(false);
+  await restarted.sync();
+  restarted.setNipRsSettled(true);
+  restarted.settleCarryover();
+  await restarted.whenFlushed();
   expect(restarted.heldCount).toBe(0);
+  expect(restartedRelay.writes()).toHaveLength(1);
+  expect(
+    (
+      restartedRelay.writes()[0]?.body as
+        | { intents: { type: string }[] }
+        | undefined
+    )?.intents,
+  ).toEqual([
+    {
+      type: "mark_through",
+      target: { channel_id: CHANNEL },
+      message_id: hex("a"),
+    },
+  ]);
+});
+
+test("persisted held marks keep only monotonic reads, coalesce writes, preserve peer pendingMutes, expire only at startup, and drop restored reads for carried scopes", async () => {
+  let clock = 1_000_000;
+  let flagSaves = 0;
+  const baseStorage = memoryStorage();
+  const storage = {
+    ...baseStorage,
+    flags: {
+      load: () => baseStorage.flags.load(),
+      save: (value: unknown) => {
+        flagSaves++;
+        return baseStorage.flags.save(value);
+      },
+    },
+  };
+  const relayA = scriptedRelay();
+  relayA.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const storeA = createTestStore({
+    host: relayA.host,
+    storage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await storeA.sync();
+
+  // Burst of held sends coalesces into one flag-storage save, and `mark_unread`
+  // is kept in memory only (never persisted across restart).
+  flagSaves = 0;
+  void storeA.send([through(CHANNEL, hex("a"))]);
+  void storeA.send([through(DM, hex("b"))]);
+  void storeA.send([{ type: "mark_unread", target: { channelId: CHANNEL } }]);
+  await Promise.resolve();
+  expect(flagSaves).toBe(1);
+
+  // Window A records a pending mute; Window B saves a held read on the same
+  // shared flag storage and MUST preserve Window A's pending mute (r4944506792).
+  storeA.setPendingMute(CHANNEL, "muted");
+  const storeB = createTestStore({
+    host: scriptedRelay().host,
+    storage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  expect(storeB.heldCount).toBe(2);
+  await storeB.send([through(DM, hex("c"))]);
+  const reloaded = createTestStore({
+    host: scriptedRelay().host,
+    storage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  expect(reloaded.pendingMutes.get(CHANNEL)).toBe("muted");
+  expect(reloaded.heldCount).toBe(3);
+
+  // Replay-after-carry P2: while held, mark channel read then unread, restart ->
+  // carryover carries CHANNEL as unread and passes its scope to settleCarryover(),
+  // dropping the startup-restored mark_through so the row ends unread.
+  const carryStorage = memoryStorage();
+  const rCarry1 = scriptedRelay();
+  rCarry1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sCarry1 = createTestStore({
+    host: rCarry1.host,
+    storage: carryStorage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sCarry1.sync();
+  await sCarry1.send([through(CHANNEL, hex("a"))]);
+  await sCarry1.send([{ type: "mark_unread", target: { channelId: CHANNEL } }]);
+  sCarry1.dispose();
+
+  const rCarry2 = scriptedRelay();
+  rCarry2.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sCarry2 = createTestStore({
+    host: rCarry2.host,
+    storage: carryStorage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sCarry2.sync();
+  expect(sCarry2.heldCount).toBe(1);
+  sCarry2.setNipRsSettled(true);
+  sCarry2.settleCarryover(new Set([`${CHANNEL}/`]));
+  await sCarry2.whenFlushed();
+  expect(sCarry2.heldCount).toBe(0);
+  expect(rCarry2.writes()).toEqual([]);
+  expect(row(sCarry2, `channel:${CHANNEL}`)?.unread).toBe(true);
+
+  // In-session mark held > 24 h is NOT dropped (flushes when carryover opens),
+  // whereas a startup-restored mark > 24 h old (or > 5 min in the future) is
+  // dropped on load and counted in droppedHeldCount.
+  const ageStorage = memoryStorage();
+  const rAge = scriptedRelay();
+  rAge.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const inSession = createTestStore({
+    host: rAge.host,
+    storage: ageStorage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await inSession.sync();
+  await inSession.send([through(CHANNEL, hex("a"))]);
+  clock += HELD_MAX_AGE_MS + 60_000;
+  // Another write in-session after 24 h must NOT drop the earlier in-session mark.
+  await inSession.send([through(DM, hex("b"))]);
+  rAge.write(applied(2, [conversationRow(CHANNEL, { unread: false })]));
+  rAge.read({ rows: [], totals: null, marker: "100.7" });
+  inSession.setNipRsSettled(true);
+  inSession.settleCarryover();
+  await inSession.whenFlushed();
+  expect(inSession.droppedHeldCount).toBe(0);
+  expect(
+    (rAge.writes()[0]?.body as { intents: unknown[] } | undefined)?.intents,
+  ).toHaveLength(2);
+
+  // Startup expiry counts expired and future-dated (> 5 min) entries in droppedHeldCount,
+  // and rejects IDs longer than 128 characters.
+  const expiredStorage = memoryStorage(undefined, {
+    v: 1,
+    carried: false,
+    mutesMoved: false,
+    held: [
+      {
+        id: "old-1",
+        intent: through(CHANNEL, hex("a")),
+        at: 100,
+        previewId: hex("a"),
+        queuedAt: clock - HELD_MAX_AGE_MS - 1,
+      },
+      {
+        id: "future-1",
+        intent: through(CHANNEL, hex("a")),
+        at: 100,
+        previewId: hex("a"),
+        queuedAt: clock + 10 * 60_000,
+      },
+      {
+        id: "x".repeat(129),
+        intent: through(CHANNEL, hex("a")),
+        at: 100,
+        previewId: hex("a"),
+        queuedAt: clock,
+      },
+    ],
+  });
+  const expiredRestart = createTestStore({
+    host: scriptedRelay().host,
+    storage: expiredStorage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  expect(expiredRestart.heldCount).toBe(0);
+  expect(expiredRestart.droppedHeldCount).toBe(2);
+  // Expired/future entries were pruned from flag storage so a second restart
+  // does not re-count them.
+  expect(
+    (expiredStorage.flagValue as { held?: unknown[] } | undefined)?.held,
+  ).toBeUndefined();
+  const secondRestart = createTestStore({
+    host: scriptedRelay().host,
+    storage: expiredStorage,
+    now: () => clock,
+    carried: false,
+    nipRsSettled: false,
+  });
+  expect(secondRestart.heldCount).toBe(0);
+  expect(secondRestart.droppedHeldCount).toBe(0);
 });
 
 test("clear drops held intents without sending them", async () => {
@@ -1121,12 +1332,33 @@ test("suppresses a held mark_unread once a later mark_through clears it even aft
   });
   expect(store.snapshot().rows.get(`dm:${DM}`)?.unread).toBe(true);
 
-  // Send order is still preserved when writes open (mark_unread before mark_through).
-  relay.write(applied(1)); // CHANNEL mark_unread
-  relay.write(applied(2)); // CHANNEL mark_through(A) + DM mark_unread
+  // Send order is still preserved when writes open (mark_unread before mark_through),
+  // AND row + totals stay read across both acknowledgements even with no echoed rows.
+  relay.write(applied(1)); // CHANNEL mark_unread (no rows)
+  relay.write(applied(2)); // CHANNEL mark_through(A) + DM mark_unread (no rows)
   relay.read({ rows: [], totals: null, marker: "100.7" });
+  const observedSnapshots: {
+    channelUnread: boolean | undefined;
+    channelTotal: number | undefined;
+  }[] = [];
+  const stopObs = store.subscribe(() => {
+    const s = store.snapshot();
+    observedSnapshots.push({
+      channelUnread: s.rows.get(`channel:${CHANNEL}`)?.unread,
+      channelTotal: s.totals?.channel,
+    });
+  });
   store.setCarried(true);
   await store.whenFlushed();
+  stopObs();
+  expect(
+    observedSnapshots.every(
+      (s) => s.channelUnread === false && s.channelTotal === 0,
+    ),
+  ).toBe(true);
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(store.snapshot().totals?.channel).toBe(0);
+  expect(store.snapshot().rows.get(`dm:${DM}`)?.unread).toBe(true);
   expect(
     relay.writes().map((w) =>
       (

@@ -7,7 +7,7 @@ import {
   type ActivityStore,
   type ActivityStoreOptions,
 } from "./activity-store";
-import type { ActivityStorage } from "./activity-storage";
+import type { ActivityFlagStorage, ActivityStorage } from "./activity-storage";
 
 export const CHANNEL = "a5f83450-f4a9-41a6-8190-73d99d534a8e";
 export const DM = "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -116,15 +116,29 @@ export const applied = (count: number, rows: WireRow[] = []) => ({
 
 export function memoryStorage(
   initial?: unknown,
-): ActivityStorage & { value: unknown } {
+  initialFlags?: unknown,
+): ActivityStorage & {
+  value: unknown;
+  flagValue: unknown;
+  flags: ActivityFlagStorage;
+} {
   const storage = {
     value: initial,
+    flagValue: initialFlags,
     load: () => storage.value,
     save: (value: unknown) => {
       storage.value = JSON.parse(JSON.stringify(value));
+      return true;
     },
     clear: () => {
       storage.value = undefined;
+    },
+    flags: {
+      load: () => storage.flagValue,
+      save: (value: unknown) => {
+        storage.flagValue = JSON.parse(JSON.stringify(value));
+        return true;
+      },
     },
   };
   return storage;

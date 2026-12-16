@@ -1,6 +1,15 @@
 import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import { getPublicKey } from "nostr-tools";
 import { createRelaySession } from "./session";
+import { createRelayReader } from "./reader";
+import { carryIntents } from "./activity-carryover";
+import {
+  conversationRow,
+  firstPage,
+  memoryStorage,
+  scriptedRelay,
+} from "./activity-relay-fixture";
+import { createActivityStore } from "./activity-store";
 import { CapturedReadWouldWidenError, createReadState } from "./read-state";
 import { deletionApplies, foldMessages } from "./fold";
 import {
@@ -8886,6 +8895,1065 @@ it("subscribeShadowDirty invalidates only cached channels whose messages cross t
     expect(unread.shadowState("room-b")?.snapshot.observedCount).toBe(0);
     expect(unread.shadowState("room-c")?.snapshot.observedCount).toBe(1);
     stop();
+  } finally {
+    unread.dispose();
+  }
+});
+
+it("sharedChannelUnread, shadowState.sharedRow, manualThreads, and lookupState cover mark-only unions, Inbox mentions, read-past marks, and failed lookups", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+  let journal: ReadJournal | undefined;
+  let failReads = false;
+  const reads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async (events) => decodeReadState(events, viewer.secret),
+      sign: async (intent) => signReadState(intent, viewer.secret),
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => journal,
+      close() {},
+      async update(change) {
+        journal = readJournal(change(journal), viewer.pubkey);
+        return journal;
+      },
+    },
+    floor: () => 0,
+    now: () => Math.floor(Date.now() / 1000),
+    debounceMs: 60_000,
+  });
+  const channels = {
+    list: () => ({
+      status: "ready" as const,
+      channels: [
+        {
+          id: "room",
+          channelType: "stream" as const,
+          members: [viewer.pubkey],
+        },
+      ],
+    }),
+    subscribeList: () => () => {},
+  };
+  const unread = createUnread({
+    viewer: viewer.pubkey,
+    reader: {
+      read: async () => {
+        if (failReads) throw new Error("relay lookup down");
+        return [];
+      },
+    } as never,
+    reads,
+    channels: channels as never,
+  });
+  try {
+    await reads.ready;
+    // 1. Mark-only union: a device-marked already-read mention PLUS a device-marked
+    //    ordinary post above the read frontier but under the sidebar `seen:` cut
+    //    must yield sharedRow = { 0, 0 } and sharedChannelUnread = false.
+    const seenMention = message(peer, "room", "ping", 10, [
+      ["p", viewer.pubkey],
+    ]);
+    const seenPlain = message(peer, "room", "ordinary", 15);
+    unread.accept([seenMention, seenPlain]);
+    await reads.read("room", 12, () => true); // mention is read, ordinary (15) is unread in conversation
+    await reads.read("seen:room", 20, () => true); // sidebar row has seen both
+    await unread.capability.markUnreadLocal({
+      kind: "message",
+      channelId: "room",
+      messageId: seenMention.id,
+    });
+    await unread.capability.markUnreadLocal({
+      kind: "message",
+      channelId: "room",
+      messageId: seenPlain.id,
+    });
+    expect(unread.sharedChannelUnread("room", false, false)).toBe(false);
+    expect(unread.sharedPreviewUnread("room", seenPlain.id)).toBe(false);
+    expect(unread.shadowState("room")?.sharedRow).toEqual({
+      observedCount: 0,
+      attentionCount: 0,
+    });
+    // A `seen:` timestamp must never silence an unreceipted unread mention preview.
+    const unseenMention = message(peer, "room", "urgent", 18, [
+      ["p", viewer.pubkey],
+    ]);
+    unread.accept([unseenMention]);
+    expect(unread.sharedPreviewUnread("room", unseenMention.id)).toBe(true);
+
+    // 2. manualThreads: unfollowed thread with a mention stays carried; unfollowed
+    //    thread without a mention is dropped; read-past thread mark is dropped.
+    const mentionRoot = message(peer, "room", "root with mention", 25);
+    const mentionReply = message(peer, "room", "hey", 26, [
+      ["e", mentionRoot.id, "", "reply"],
+      ["p", viewer.pubkey],
+    ]);
+    const plainRoot = message(peer, "room", "plain root", 27);
+    const plainReply = message(peer, "room", "plain reply", 28, [
+      ["e", plainRoot.id, "", "reply"],
+    ]);
+    const readPastRoot = message(peer, "room", "read past root", 29);
+    const readPastReply = message(peer, "room", "read past reply", 30, [
+      ["e", readPastRoot.id, "", "reply"],
+    ]);
+    unread.accept([
+      mentionRoot,
+      mentionReply,
+      plainRoot,
+      plainReply,
+      readPastRoot,
+      readPastReply,
+    ]);
+    await reads.read(`thread:${mentionRoot.id}`, 26, () => true);
+    await reads.read(`thread:${plainRoot.id}`, 28, () => true);
+    await reads.read(`thread:${readPastRoot.id}`, 30, () => true);
+    await unread.capability.markUnreadLocal({
+      kind: "thread",
+      channelId: "room",
+      rootId: mentionRoot.id,
+    });
+    await unread.capability.markUnreadLocal({
+      kind: "thread",
+      channelId: "room",
+      rootId: plainRoot.id,
+    });
+    await unread.capability.markUnreadLocal({
+      kind: "thread",
+      channelId: "room",
+      rootId: readPastRoot.id,
+    });
+    await unread.capability.follow("room", mentionRoot.id, false);
+    await unread.capability.follow("room", plainRoot.id, false);
+    // Simulate a peer advancing the frontier past readPastRoot's mark base (30 -> 35).
+    await reads.read(`thread:${readPastRoot.id}`, 35, () => true);
+    const manual = unread.manualThreads("room");
+    expect(manual.has(mentionRoot.id)).toBe(true);
+    expect(manual.has(plainRoot.id)).toBe(false);
+    expect(manual.has(readPastRoot.id)).toBe(false);
+
+    // 3. lookupState + subscribeEvidence: marks only an actually-failed chunk
+    //    `failed` while keeping it queued for serial retry.
+    vi.useFakeTimers();
+    failReads = true;
+    const orphanRootId = "f".repeat(64);
+    const orphanReply = message(peer, "room", "reply to missing parent", 40, [
+      ["e", orphanRootId, "", "reply"],
+    ]);
+    unread.accept([orphanReply]);
+    const evidenceEvents = vi.fn();
+    const stopEvidence = unread.subscribeEvidence(evidenceEvents);
+    const before = unread.lookupState(["room"]);
+    expect(before.pending.has("room")).toBe(true);
+    expect(before.failed.has("room")).toBe(false);
+    // Attempt 1 fails -> marks this attempted chunk failed & fires evidence.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(evidenceEvents).toHaveBeenCalled();
+    const after = unread.lookupState(["room"]);
+    expect(after.pending.has("room")).toBe(false);
+    expect(after.failed.has("room")).toBe(true);
+    // Undecided membership on the retained reply returns undefined (allows preview fallback).
+    expect(
+      unread.sharedPreviewUnread("room", orphanReply.id, orphanRootId),
+    ).toBeUndefined();
+    // Matched relay root read position applies to BOTH thread preview,
+    // broadcast channel preview, AND sharedChannelUnread when local root recovery failed.
+    const orphanMentionRoot = "e".repeat(64);
+    const orphanMention = message(peer, "room", "already read mention", 42, [
+      ["e", orphanMentionRoot, "", "reply"],
+      ["broadcast", "1"],
+      ["p", viewer.pubkey],
+    ]);
+    unread.accept([orphanMention]);
+    await reads.read("room", 41, () => true);
+    await reads.read(`thread:${orphanMentionRoot}`, 45, () => true);
+    expect(
+      unread.sharedPreviewUnread("room", orphanMention.id, orphanMentionRoot),
+    ).toBe(false);
+    expect(unread.sharedPreviewUnread("room", orphanMention.id)).toBe(false);
+    expect(unread.sharedChannelUnread("room", false, false)).toBe(false);
+    stopEvidence();
+    failReads = false;
+    vi.useRealTimers();
+    // An active channel unread override forces that reply unread even when the
+    // fallback thread frontier covers its timestamp.
+    const nowSec = Math.floor(Date.now() / 1000);
+    await reads.accept([
+      await signReadState(
+        {
+          slot: "a".repeat(32),
+          createdAt: nowSec,
+          blob: {
+            v: 2,
+            client_id: "peer",
+            contexts: {
+              room: 41,
+              "ov_s:room": nowSec,
+              "ov_c:room": 0,
+              "ov_b:room": 41,
+            },
+          },
+        },
+        viewer.secret,
+      ),
+    ]);
+    await vi.waitFor(() => expect(reads.state().overrides.room).toBeDefined());
+    expect(
+      unread.sharedPreviewUnread("room", orphanMention.id, orphanMentionRoot),
+    ).toBe(true);
+    await reads.read("room", 42, () => true);
+
+    // 4. Retained thread preview eligibility: an `audience=agents` reply in a
+    //    thread the viewer participated in must return false, while a genuinely
+    //    evicted reply (absent from local evidence) returns undefined so carryover
+    //    falls back to the relay preview.
+    const quietThreadRoot = message(viewer, "room", "my thread root", 50);
+    const agentsReply = message(peer, "room", "agent coordination", 55, [
+      ["e", quietThreadRoot.id, "", "reply"],
+      ["audience", "agents"],
+    ]);
+    unread.accept([quietThreadRoot, agentsReply]);
+    await reads.read(`thread:${quietThreadRoot.id}`, 50, () => true);
+    expect(
+      unread.sharedPreviewUnread("room", agentsReply.id, quietThreadRoot.id),
+    ).toBe(false);
+    expect(
+      unread.sharedPreviewUnread("room", "d".repeat(64), quietThreadRoot.id),
+    ).toBeUndefined();
+
+    // 5. Local capacity eviction (`narrowed`) makes cutOff() return true so
+    //    carryover consults relay previews for evicted thread replies.
+    expect(unread.cutOff("room")).toBe(false);
+    unread.accept(
+      Array.from({ length: 19 }, (_, i) =>
+        message(peer, "room", "x".repeat(450000), 1000 + i),
+      ),
+    );
+    expect(unread.cutOff("room")).toBe(true);
+  } finally {
+    unread.dispose();
+  }
+});
+
+it("resolvePreviews batch-reads unretained seen-cut channel posts and quiet thread replies without mutating UI state", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+  let journal: ReadJournal | undefined;
+  const seenOrdinary = message(peer, "room", "seen ordinary", 15);
+  const unreceiptedMention = message(peer, "room", "mention under seen", 16, [
+    ["p", viewer.pubkey],
+  ]);
+  const myRoot = message(viewer, "room", "my root", 10);
+  const quietAgents = message(peer, "room", "agents only", 25, [
+    ["e", myRoot.id, "", "reply"],
+    ["audience", "agents"],
+  ]);
+  const realReply = message(peer, "room", "human reply", 26, [
+    ["e", myRoot.id, "", "reply"],
+  ]);
+  const byEventId = new Map(
+    [seenOrdinary, unreceiptedMention, quietAgents, realReply].map((e) => [
+      e.id,
+      e,
+    ]),
+  );
+  const readCalls: unknown[] = [];
+  const reads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async () => [],
+      sign: async () => {
+        throw new Error("Not signed here");
+      },
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => journal,
+      close() {},
+      async update(change) {
+        journal = readJournal(change(journal), viewer.pubkey);
+        return journal;
+      },
+    },
+    floor: () => 0,
+    now: () => 100,
+    debounceMs: 60_000,
+  });
+  const channels = {
+    list: () => ({
+      status: "ready" as const,
+      channels: [
+        {
+          id: "room",
+          channelType: "stream" as const,
+          members: [viewer.pubkey],
+        },
+      ],
+    }),
+    subscribeList: () => () => {},
+  };
+  const unread = createUnread({
+    viewer: viewer.pubkey,
+    reader: {
+      read: async (filters: readonly { ids?: readonly string[] }[]) => {
+        readCalls.push(filters);
+        const ids = filters.flatMap((f) => f.ids ?? []);
+        return ids
+          .map((id) => byEventId.get(id))
+          .filter((e): e is NonNullable<typeof e> => !!e);
+      },
+    } as never,
+    reads,
+    channels: channels as never,
+  });
+  try {
+    await reads.ready;
+    // Retain only `myRoot` (the other 4 messages are unretained / evicted).
+    unread.accept([myRoot]);
+    await reads.read("room", 12, () => true);
+    await reads.read("seen:room", 20, () => true);
+    await reads.read(`thread:${myRoot.id}`, 20, () => true);
+
+    const beforeUi = unread.capability.snapshot({
+      kind: "channel",
+      channelId: "room",
+    });
+    await unread.resolvePreviews([
+      { channelId: "room", messageId: seenOrdinary.id },
+      { channelId: "room", messageId: unreceiptedMention.id },
+      { channelId: "room", messageId: quietAgents.id },
+      { channelId: "room", messageId: realReply.id },
+    ]);
+    // One single batch read for all 4 unretained previews; UI snapshot untouched.
+    expect(readCalls).toHaveLength(1);
+    expect(
+      unread.capability.snapshot({ kind: "channel", channelId: "room" }),
+    ).toBe(beforeUi);
+    expect(unread.sharedPreviewUnread("room", seenOrdinary.id)).toBe(false);
+    expect(unread.sharedPreviewUnread("room", unreceiptedMention.id)).toBe(
+      true,
+    );
+    // In a muted non-DM channel, an unread mention preview still counts (true)
+    // while an ordinary post returns false.
+    expect(
+      unread.sharedPreviewUnread(
+        "room",
+        unreceiptedMention.id,
+        undefined,
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      unread.sharedPreviewUnread("room", seenOrdinary.id, undefined, true),
+    ).toBe(false);
+    expect(unread.sharedPreviewUnread("room", quietAgents.id, myRoot.id)).toBe(
+      false,
+    );
+    expect(unread.sharedPreviewUnread("room", realReply.id, myRoot.id)).toBe(
+      true,
+    );
+  } finally {
+    unread.dispose();
+  }
+});
+
+it("lookupState waits for retry after a first transient lookup failure and carries once retry succeeds", async () => {
+  vi.useFakeTimers();
+  const viewer = keypair();
+  const peer = keypair();
+  let journal: ReadJournal | undefined;
+  const ownParent = message(viewer, "room", "my older root", 10);
+  const peerReply = message(peer, "room", "reply to my older root", 25, [
+    ["e", ownParent.id, "", "reply"],
+  ]);
+  let readAttempts = 0;
+  const reads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async () => [],
+      sign: async () => {
+        throw new Error("Not signed here");
+      },
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => journal,
+      close() {},
+      async update(change) {
+        journal = readJournal(change(journal), viewer.pubkey);
+        return journal;
+      },
+    },
+    floor: () => 0,
+    now: () => 100,
+    debounceMs: 60_000,
+  });
+  const channels = {
+    list: () => ({
+      status: "ready" as const,
+      channels: [
+        {
+          id: "room",
+          channelType: "stream" as const,
+          members: [viewer.pubkey],
+        },
+      ],
+    }),
+    subscribeList: () => () => {},
+  };
+  const unread = createUnread({
+    viewer: viewer.pubkey,
+    reader: {
+      read: async (filters: readonly { ids?: readonly string[] }[]) => {
+        readAttempts++;
+        if (readAttempts <= 2) throw new Error("transient relay error");
+        const asksParent = filters.some((f) => f.ids?.includes(ownParent.id));
+        return asksParent ? [ownParent] : [];
+      },
+    } as never,
+    reads,
+    channels: channels as never,
+  });
+  try {
+    await reads.ready;
+    // Only the reply is retained initially; ownParent must be fetched by lookup.
+    unread.accept([peerReply]);
+    await reads.read("room", 20, () => true);
+    const woke = vi.fn();
+    const stop = unread.subscribeEvidence(woke);
+
+    expect(unread.lookupState(["room"]).pending.has("room")).toBe(true);
+    // First attempt fails -> marks only this chunk failed (evidenceReady still
+    // waits on failed lookups until retry succeeds).
+    await vi.advanceTimersByTimeAsync(0);
+    expect(unread.lookupState(["room"]).pending.has("room")).toBe(false);
+    expect(unread.lookupState(["room"]).failed.has("room")).toBe(true);
+
+    // Retry at 1 s succeeds -> clears failed, wakes carryover, and reports the thread.
+    woke.mockClear();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(woke).toHaveBeenCalled();
+    expect(unread.lookupState(["room"]).pending.has("room")).toBe(false);
+    expect(unread.lookupState(["room"]).failed.has("room")).toBe(false);
+    expect(unread.sharedUnreadThreads("room").has(ownParent.id)).toBe(true);
+    stop();
+  } finally {
+    unread.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("resolves 10 slow channels serially through createRelayReader without timing out or dropping carries", async () => {
+  vi.useFakeTimers();
+  const viewer = keypair();
+  const peer = keypair();
+  let journal: ReadJournal | undefined;
+  const channelIds = Array.from(
+    { length: 10 },
+    (_, i) => `11111111-1111-1111-1111-11111111110${i}`,
+  );
+  const ownParents = new Map(
+    channelIds.map((id, i) => [id, message(viewer, id, `my root ${i}`, 10)]),
+  );
+  const parentsById = new Map(
+    [...ownParents.values()].map((event) => [event.id, event]),
+  );
+  const reads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async () => [],
+      sign: async () => {
+        throw new Error("Not signed here");
+      },
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => journal,
+      close() {},
+      async update(change) {
+        journal = readJournal(change(journal), viewer.pubkey);
+        return journal;
+      },
+    },
+    floor: () => 0,
+    now: () => 100,
+    debounceMs: 60_000,
+  });
+  const channels = {
+    list: () => ({
+      status: "ready" as const,
+      channels: channelIds.map((id) => ({
+        id,
+        channelType: "stream" as const,
+        members: [viewer.pubkey],
+      })),
+    }),
+    subscribeList: () => () => {},
+  };
+  let aborts = 0;
+  const relayReader = createRelayReader({
+    viewer: viewer.pubkey,
+    relayAuthor: peer.pubkey,
+    media: () => undefined,
+    query: (filters, signal) =>
+      new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          settled = true;
+          const ids = filters.flatMap((f) => f.ids ?? []);
+          resolve(
+            ids
+              .map((id) => parentsById.get(id))
+              .filter((e): e is NonNullable<typeof e> => !!e),
+          );
+        }, 2_200);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            if (settled) return;
+            aborts++;
+            clearTimeout(timer);
+            reject(new Error("aborted"));
+          },
+          { once: true },
+        );
+      }),
+  });
+  const unread = createUnread({
+    viewer: viewer.pubkey,
+    reader: relayReader.reader,
+    reads,
+    channels: channels as never,
+  });
+  const relay = scriptedRelay();
+  relay.read(
+    firstPage(
+      channelIds.map((id) =>
+        conversationRow(id, { unread: false, createdAt: 15 }),
+      ),
+    ),
+  );
+  const store = createActivityStore({
+    host: relay.host,
+    storage: memoryStorage(),
+  });
+  try {
+    await reads.ready;
+    await store.sync();
+    unread.accept(
+      channelIds.map((id, i) =>
+        message(peer, id, `reply ${i}`, 25, [
+          ["e", (ownParents.get(id) as RelayEvent).id, "", "reply"],
+        ]),
+      ),
+    );
+    for (const id of channelIds) await reads.read(id, 20, () => true);
+    expect(unread.lookupState(channelIds).pending.size).toBe(10);
+
+    // At 15 s (old premature cutoff), remaining channels stay pending -- never
+    // flipped to failed while healthy serial reads are progressing.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(unread.lookupState(channelIds).failed.size).toBe(0);
+    expect(aborts).toBe(0);
+
+    // All 10 channels (2 background reads each at 2.2 s = 44 s total) finish
+    // cleanly with zero queue timeouts and carry all 10 channels + threads.
+    await vi.advanceTimersByTimeAsync(35_000);
+    const state = unread.lookupState(channelIds);
+    expect(state.pending.size).toBe(0);
+    expect(state.failed.size).toBe(0);
+    expect(aborts).toBe(0);
+    const intents = carryIntents(
+      {
+        viewer: viewer.pubkey,
+        base: unread.capability,
+        sampled: () => true,
+        cutOff: unread.cutOff,
+        readState: () => reads.state(),
+        readFloor: () => reads.floor(),
+        sharedChannelUnread: unread.sharedChannelUnread,
+        sharedPreviewUnread: unread.sharedPreviewUnread,
+        resolvePreviews: unread.resolvePreviews,
+        hasUnreadAfter: unread.hasUnreadAfter,
+        hasChannelReceipt: unread.hasChannelReceipt,
+        sharedUnreadThreads: unread.sharedUnreadThreads,
+        manualThreads: unread.manualThreads,
+        lookupState: unread.lookupState,
+        subscribeEvidence: unread.subscribeEvidence,
+        channels: () => channelIds.map((id) => ({ id, dm: false })),
+        confirmed: () => true,
+        muted: () => new Set(),
+      },
+      store,
+    );
+    for (const id of channelIds) {
+      expect(intents).toContainEqual({
+        type: "carry_unread",
+        target: { channelId: id },
+      });
+      expect(intents).toContainEqual({
+        type: "carry_unread",
+        target: {
+          channelId: id,
+          rootId: (ownParents.get(id) as RelayEvent).id,
+        },
+      });
+    }
+  } finally {
+    store.dispose();
+    relayReader.dispose();
+    unread.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps serial exponential backoff on failing lookups through createRelayReader without marking un-attempted channels failed", async () => {
+  vi.useFakeTimers();
+  const viewer = keypair();
+  const peer = keypair();
+  let journal: ReadJournal | undefined;
+  const channelIds = [
+    "22222222-1111-1111-1111-111111111101",
+    "22222222-1111-1111-1111-111111111102",
+    "22222222-1111-1111-1111-111111111103",
+  ];
+  const reads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async () => [],
+      sign: async () => {
+        throw new Error("Not signed here");
+      },
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => journal,
+      close() {},
+      async update(change) {
+        journal = readJournal(change(journal), viewer.pubkey);
+        return journal;
+      },
+    },
+    floor: () => 0,
+    now: () => 100,
+    debounceMs: 60_000,
+  });
+  const channels = {
+    list: () => ({
+      status: "ready" as const,
+      channels: channelIds.map((id) => ({
+        id,
+        channelType: "stream" as const,
+        members: [viewer.pubkey],
+      })),
+    }),
+    subscribeList: () => () => {},
+  };
+  let queryCalls = 0;
+  const relayReader = createRelayReader({
+    viewer: viewer.pubkey,
+    relayAuthor: peer.pubkey,
+    media: () => undefined,
+    query: async () => {
+      queryCalls++;
+      throw new Error("relay down");
+    },
+  });
+  const unread = createUnread({
+    viewer: viewer.pubkey,
+    reader: relayReader.reader,
+    reads,
+    channels: channels as never,
+  });
+  try {
+    await reads.ready;
+    unread.accept(
+      channelIds.map((id, i) =>
+        message(peer, id, `orphan ${i}`, 25, [
+          ["e", `${i}`.padStart(64, "c"), "", "reply"],
+        ]),
+      ),
+    );
+    for (const id of channelIds)
+      unread.capability.snapshot({ kind: "channel", channelId: id });
+    await vi.advanceTimersByTimeAsync(50);
+    // Only the first channel ran and failed; the other 2 remain pending.
+    const state = unread.lookupState(channelIds);
+    expect(state.failed.size).toBe(1);
+    expect(state.pending.size).toBe(2);
+    // Exponential backoff over 5 minutes stays bounded to serial schedule
+    // (1 s, 2 s, 4 s, 8 s, 16 s, 32 s, 60 s, ... -> <= 24 queries total).
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(queryCalls).toBeGreaterThan(0);
+    expect(queryCalls).toBeLessThanOrEqual(24);
+  } finally {
+    relayReader.dispose();
+    unread.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("resolves DM unretained viewer-authored roots under mark-unread override and checks hasUnreadAfter behind read broadcasts", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+  const dmId = "33333333-1111-1111-1111-111111111101";
+  const streamId = "33333333-1111-1111-1111-111111111102";
+  let journal: ReadJournal | undefined = {
+    ...newReadJournal(),
+    state: {
+      frontiers: { [dmId]: 50 },
+      overrides: { [dmId]: { set: 100, clear: 0, baseline: 50 } },
+    },
+  };
+  const dmRoot = message(viewer, dmId, "my dm root", 10);
+  const dmReply = message(peer, dmId, "plain reply in dm", 25, [
+    ["e", dmRoot.id, "", "reply"],
+  ]);
+  const olderUnread = message(peer, streamId, "older unread post", 41);
+  const olderMention = message(peer, streamId, "older mention", 41, [
+    ["p", viewer.pubkey],
+  ]);
+  const readBroadcast = message(peer, streamId, "read broadcast", 42, [
+    ["e", "b".repeat(64), "", "root"],
+    ["broadcast", "1"],
+  ]);
+  const reads = createReadState({
+    viewer: viewer.pubkey,
+    reader: { read: async () => [] },
+    host: {
+      decode: async () => [],
+      sign: async () => {
+        throw new Error("Not signed here");
+      },
+      publish: async () => {},
+    },
+    lock: async (_signal, work) => work(),
+    storage: {
+      capture: async () => journal,
+      close() {},
+      async update(change) {
+        journal = readJournal(change(journal), viewer.pubkey);
+        return journal;
+      },
+    },
+    floor: () => 0,
+    now: () => 100_000,
+    debounceMs: 60_000,
+  });
+  const channels = {
+    list: () => ({
+      status: "ready" as const,
+      channels: [
+        { id: dmId, channelType: "dm" as const, members: [viewer.pubkey] },
+        {
+          id: streamId,
+          channelType: "stream" as const,
+          members: [viewer.pubkey],
+        },
+      ],
+    }),
+    subscribeList: () => () => {},
+  };
+  const unfollowedRoot = message(viewer, streamId, "unfollowed root", 10);
+  const unfollowedMention = message(
+    peer,
+    streamId,
+    "mention in unfollowed thread",
+    45,
+    [
+      ["e", unfollowedRoot.id, "", "reply"],
+      ["p", viewer.pubkey],
+    ],
+  );
+  const unfollowedPlain = message(
+    peer,
+    streamId,
+    "plain reply in unfollowed thread",
+    46,
+    [["e", unfollowedRoot.id, "", "reply"]],
+  );
+  const fastNoise = (
+    pubkey: string,
+    seq: number,
+    created_at: number,
+  ): RelayEvent =>
+    ({
+      id: seq.toString(16).padStart(64, "0"),
+      pubkey,
+      created_at,
+      kind: 9,
+      tags: [["h", streamId]],
+      content: "",
+      sig: "0".repeat(128),
+    }) as unknown as RelayEvent;
+  const page1Noise = Array.from({ length: 200 }, (_, i) =>
+    fastNoise(viewer.pubkey, 10_000 + i, 100 + i),
+  );
+  const extraPreviews = new Map<string, RelayEvent>();
+  const viewerThreadReplies = new Map<string, RelayEvent[]>();
+  let afterMode:
+    | "plain"
+    | "mention"
+    | "paged"
+    | "paged11"
+    | "stuck"
+    | "none"
+    | "fail" = "plain";
+  let paged11Calls = 0;
+  const unread = createUnread({
+    viewer: viewer.pubkey,
+    follows: {
+      read: () => new Map([[`${streamId}:${unfollowedRoot.id}`, false]]),
+      subscribe: () => () => {},
+    } as never,
+    reader: {
+      read: async (
+        filters: readonly {
+          ids?: readonly string[];
+          "#h"?: readonly string[];
+          "#e"?: readonly string[];
+          authors?: readonly string[];
+          until?: number;
+          before_id?: string;
+        }[],
+      ) => {
+        const ids = filters.flatMap((f) => f.ids ?? []);
+        if (ids.length) {
+          return [
+            dmRoot,
+            unfollowedRoot,
+            unfollowedMention,
+            unfollowedPlain,
+            ...extraPreviews.values(),
+          ].filter((e) => ids.includes(e.id));
+        }
+        const eRefs = filters.flatMap((f) => f["#e"] ?? []);
+        if (eRefs.length && filters[0]?.authors?.includes(viewer.pubkey)) {
+          return eRefs.flatMap((id) => viewerThreadReplies.get(id) ?? []);
+        }
+        if (afterMode === "fail") throw new Error("relay error");
+        if (afterMode === "plain") return [readBroadcast, olderUnread];
+        if (afterMode === "mention") return [readBroadcast, olderMention];
+        if (afterMode === "paged") {
+          const until = filters[0]?.until;
+          return until === undefined ? page1Noise : [olderUnread];
+        }
+        if (afterMode === "stuck") {
+          paged11Calls++;
+          return page1Noise;
+        }
+        if (afterMode === "paged11") {
+          const pageIdx = paged11Calls++;
+          if (pageIdx < 10) {
+            const baseTs = 3_000 - pageIdx * 200;
+            return Array.from({ length: 200 }, (_, i) =>
+              fastNoise(peer.pubkey, 20_000 + pageIdx * 200 + i, baseTs - i),
+            );
+          }
+          // Page 11 resumes from (until, before_id) and finds the older mention.
+          expect(filters[0]?.until).toBeDefined();
+          expect(filters[0]?.before_id).toBeDefined();
+          return [olderMention];
+        }
+        return [readBroadcast];
+      },
+    } as never,
+    reads,
+    channels: channels as never,
+  });
+  try {
+    await reads.ready;
+    // 1. DM with active mark-unread override: reply is retained, viewer own
+    //    root is NOT retained. sharedPreviewUnread returns undefined until
+    //    resolvePreviews fetches the root, then returns true.
+    unread.accept([dmReply]);
+    expect(
+      unread.sharedPreviewUnread(dmId, dmReply.id, dmRoot.id),
+    ).toBeUndefined();
+    expect(
+      await unread.resolvePreviews([
+        { channelId: dmId, messageId: dmReply.id, rootId: dmRoot.id },
+      ]),
+    ).toBe(true);
+    expect(unread.sharedPreviewUnread(dmId, dmReply.id, dmRoot.id)).toBe(true);
+
+    // 2. hasUnreadAfter: detects an older unread post after frontier 40 behind
+    //    a read broadcast at 42, skips plain posts when muted, catches mentions
+    //    when muted, returns false when only the excluded broadcast exists, and
+    //    returns undefined on read failure.
+    await reads.read(streamId, 40, () => true);
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, false),
+    ).toBe(true);
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, true),
+    ).toBe(false);
+    afterMode = "mention";
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, true),
+    ).toBe(true);
+    afterMode = "none";
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, false),
+    ).toBe(false);
+    afterMode = "fail";
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, false),
+    ).toBeUndefined();
+    afterMode = "paged";
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, false),
+    ).toBe(true);
+    // Bounded 10-page muted channel scan: settles conservatively as false at
+    // the 10-page cap (and stops immediately if a relay repeats a page without
+    // advancing the cursor).
+    afterMode = "paged11";
+    paged11Calls = 0;
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, true),
+    ).toBe(false);
+    expect(paged11Calls).toBe(10);
+    afterMode = "stuck";
+    paged11Calls = 0;
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, false),
+    ).toBe(false);
+    expect(paged11Calls).toBe(2);
+
+    // Unfollowed thread: an unretained mention preview still counts (true),
+    // while a non-mention reply stays suppressed (false).
+    expect(
+      await unread.resolvePreviews([
+        {
+          channelId: streamId,
+          messageId: unfollowedMention.id,
+          rootId: unfollowedRoot.id,
+        },
+        {
+          channelId: streamId,
+          messageId: unfollowedPlain.id,
+          rootId: unfollowedRoot.id,
+        },
+      ]),
+    ).toBe(true);
+    expect(
+      unread.sharedPreviewUnread(
+        streamId,
+        unfollowedMention.id,
+        unfollowedRoot.id,
+      ),
+    ).toBe(true);
+    expect(
+      unread.sharedPreviewUnread(
+        streamId,
+        unfollowedPlain.id,
+        unfollowedRoot.id,
+      ),
+    ).toBe(false);
+
+    // 3. hasChannelReceipt: recognizes both `msg:<id>` (retained via byId or
+    //    saved via reads.home) and `seen:msg:<id>` receipts while returning
+    //    false for channels without receipts.
+    const seenMention = message(peer, streamId, "seen mention", 45, [
+      ["p", viewer.pubkey],
+    ]);
+    const readMsg = message(peer, dmId, "read msg in dm", 46);
+    unread.accept([seenMention, readMsg]);
+    expect(unread.hasChannelReceipt(streamId)).toBe(false);
+    expect(unread.hasChannelReceipt(dmId)).toBe(false);
+    await reads.read(`seen:msg:${seenMention.id}`, 45, () => true);
+    await reads.readMessages(
+      [{ key: `msg:${readMsg.id}`, timestamp: 46, channelId: dmId }],
+      undefined,
+      () => true,
+      false,
+      undefined,
+      [],
+      { explicit: true },
+    );
+    expect(unread.hasChannelReceipt(streamId)).toBe(true);
+    expect(unread.hasChannelReceipt(dmId)).toBe(true);
+
+    // 4. Listed thread with a deleted root omitted by the relay ID read where
+    //    the viewer replied earlier: resolvePreviews verifies participation via
+    //    viewerReplies and settles true instead of spinning undecided forever.
+    const deletedRootId = "a".repeat(64);
+    const liveReplyToDeletedRoot = message(
+      peer,
+      streamId,
+      "reply to deleted root",
+      50,
+      [["e", deletedRootId, "", "reply"]],
+    );
+    const myEarlierReply = message(viewer, streamId, "my earlier reply", 45, [
+      ["e", deletedRootId, "", "reply"],
+    ]);
+    extraPreviews.set(liveReplyToDeletedRoot.id, liveReplyToDeletedRoot);
+    viewerThreadReplies.set(deletedRootId, [myEarlierReply]);
+    expect(
+      await unread.resolvePreviews([
+        {
+          channelId: streamId,
+          messageId: liveReplyToDeletedRoot.id,
+          rootId: deletedRootId,
+        },
+      ]),
+    ).toBe(true);
+    expect(
+      unread.sharedPreviewUnread(
+        streamId,
+        liveReplyToDeletedRoot.id,
+        deletedRootId,
+      ),
+    ).toBe(true);
+
+    // 4b. Listed stream thread whose root is peer-authored and viewer never
+    //     participated: viewerReplies returns [] -> sharedPreviewUnread returns false.
+    const peerRoot = message(peer, streamId, "peer root", 10);
+    const peerUnjoinedReply = message(peer, streamId, "peer reply", 51, [
+      ["e", peerRoot.id, "", "reply"],
+    ]);
+    extraPreviews.set(peerRoot.id, peerRoot);
+    extraPreviews.set(peerUnjoinedReply.id, peerUnjoinedReply);
+    expect(
+      await unread.resolvePreviews([
+        {
+          channelId: streamId,
+          messageId: peerUnjoinedReply.id,
+          rootId: peerRoot.id,
+        },
+      ]),
+    ).toBe(true);
+    expect(
+      unread.sharedPreviewUnread(streamId, peerUnjoinedReply.id, peerRoot.id),
+    ).toBe(false);
+
+    // 5. Cached parent in `lookupEvents` (fetched for a retained non-broadcast
+    //    reply) is reused by `sharedPreviewUnread` for a muted channel preview.
+    const cachedTopLevel = message(peer, streamId, "plain top-level post", 52);
+    const nonBroadcastReply = message(peer, streamId, "nested reply", 53, [
+      ["e", cachedTopLevel.id, "", "reply"],
+    ]);
+    extraPreviews.set(cachedTopLevel.id, cachedTopLevel);
+    unread.accept([nonBroadcastReply]);
+    unread.capability.snapshot({ kind: "channel", channelId: streamId });
+    await vi.waitFor(() =>
+      expect(unread.lookupState([streamId]).pending.size).toBe(0),
+    );
+    expect(
+      unread.sharedPreviewUnread(streamId, cachedTopLevel.id, undefined, true),
+    ).toBe(false);
   } finally {
     unread.dispose();
   }

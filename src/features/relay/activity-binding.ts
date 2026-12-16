@@ -2,9 +2,11 @@
  * When a session's relay activity list reads `since`, per
  * `docs/buzz-v1-activity.md` "What a client does": on start, on reconnect
  * after a random 0–10 s, when the window gains focus, and after joining a
- * channel. Live messages change rows in between.
+ * channel. Live messages change rows in between, and the NIP-RS carryover runs
+ * as soon as it can.
  */
 
+import { createCarryover, type CarryoverSource } from "./activity-carryover";
 import type { ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
@@ -18,10 +20,9 @@ const SEEN_LIMIT = 4096;
 
 export type RelayActivityBinding = Readonly<{
   store: ActivityStore;
-  viewer: string;
-  /** The ids of the channels this viewer is in. */
-  channels(): readonly string[];
+  source: CarryoverSource;
   subscribeRoster(listener: () => void): () => void;
+  subscribeMuted(listener: () => void): () => void;
   random?: () => number;
   target?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
 }>;
@@ -42,33 +43,49 @@ function liveObserver(store: ActivityStore, viewer: string) {
 }
 
 /** Calls `joined` when the member channels gain one. */
-function joinWatcher(channels: () => readonly string[], joined: () => void) {
-  let members = new Set(channels());
+function joinWatcher(source: CarryoverSource, joined: () => void) {
+  const ids = () => new Set(source.channels().map((channel) => channel.id));
+  let members = ids();
   return () => {
-    const next = new Set(channels());
+    const next = ids();
     const grew = [...next].some((id) => !members.has(id));
     members = next;
     if (grew) joined();
   };
 }
 
-/** Starts the list's reads. `dispose` also disposes the store. */
+/** Starts the list's reads and the one-time carryover from NIP-RS. `dispose`
+ * also disposes the store. */
 export function bindRelayActivity({
   store,
-  viewer,
-  channels,
+  source,
   subscribeRoster,
+  subscribeMuted,
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
 }: RelayActivityBinding) {
+  const carryover = createCarryover(source, store, random);
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   const sync = () => void store.sync();
-  const stopRoster = subscribeRoster(joinWatcher(channels, sync));
+  const carry = () => void carryover.run();
+  const joined = joinWatcher(source, sync);
+  const stops = [
+    store.subscribe(carry),
+    source.base.subscribeSync(carry),
+    subscribeRoster(() => {
+      joined();
+      carry();
+    }),
+    subscribeMuted(carry),
+    source.subscribeEvidence(() => {
+      if (!store.isCarried) carry();
+    }),
+  ];
   target?.addEventListener("focus", sync);
   sync();
   return {
     /** New live events only, never replay or history. */
-    live: liveObserver(store, viewer),
+    live: liveObserver(store, source.viewer),
     reconnect() {
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(sync, random() * RECONNECT_JITTER_MS);
@@ -76,7 +93,8 @@ export function bindRelayActivity({
     dispose() {
       clearTimeout(reconnectTimer);
       target?.removeEventListener("focus", sync);
-      stopRoster();
+      for (const stop of stops) stop();
+      carryover.dispose();
       store.dispose();
     },
   };

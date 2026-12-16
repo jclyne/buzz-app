@@ -68,6 +68,9 @@ export type ActivityPage = Readonly<{
 
 const HEX = /^[0-9a-f]{64}$/;
 const CHANNEL = /^[a-zA-Z0-9_-]{1,128}$/;
+/** Whether `id` matches the relay `/buzz/v1` activity channel ID grammar
+ * enforced by both the broker and native host. */
+export const isValidActivityChannelId = (id: string) => CHANNEL.test(id);
 /** A list cursor and a `since` marker, as the relay sends them. The broker
  * checks the query it signs with these same patterns; native `activity_param`
  * (src-tauri/src/relay.rs) keeps its own copy, which must change with them. */

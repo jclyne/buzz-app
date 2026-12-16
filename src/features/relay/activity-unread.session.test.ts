@@ -7,6 +7,7 @@ import { hasUnread } from "./inbox";
 import type { ReadStateSigning } from "./read-state-host";
 import { rowUnread } from "./unread";
 import {
+  applied,
   conversationRow,
   hex,
   memoryStorage,
@@ -14,6 +15,7 @@ import {
   threadRow,
   totals,
 } from "./activity-relay-fixture";
+import { createShadowReportRegistry } from "./activity-shadow";
 import { keypair, message, metadata, roster, signed } from "./testing";
 import {
   decodeReadState,
@@ -138,7 +140,7 @@ it("marking a channel read shows at once, and the mark waits for the NIP-RS carr
   expect(h.relay.writes()).toEqual([]);
 });
 
-it("a held mark followed by an empty since read does not persist as read across a session restart", async () => {
+it("a held mark followed by an empty since read does not overwrite the persisted relay list, and preserves the held mark across restart", async () => {
   const storage = memoryStorage(saved(true));
   const first = setup(storage, "1");
   first.relay.read({ rows: [], totals: null, marker: "100.6" });
@@ -148,10 +150,17 @@ it("a held mark followed by an empty since read does not persist as read across 
   expect(first.relay.writes()).toEqual([]);
   first.dispose();
 
-  // Restart from the same storage: the relay never received the mark, so it stays unread.
+  // The persisted relay list itself was never overwritten as read.
+  const listOnly = setup(memoryStorage(storage.value), "1");
+  expect(rowUnread(listOnly.snapshot(), false, false)).toBe(true);
+  expect(listOnly.session.relayActivity?.snapshot().totals?.channel).toBe(1);
+  listOnly.dispose();
+
+  // Restarting from full storage (with flags) preserves the held mark so a
+  // quit while carryover waits never loses the user's read.
   const second = setup(storage, "1");
-  expect(rowUnread(second.snapshot(), false, false)).toBe(true);
-  expect(second.session.relayActivity?.snapshot().totals?.channel).toBe(1);
+  expect(rowUnread(second.snapshot(), false, false)).toBe(false);
+  expect(second.session.relayActivity?.snapshot().totals?.channel).toBe(0);
 });
 
 it.each(["shadow", "on"] as const)(
@@ -653,4 +662,95 @@ it("a reconnect reads the relay list `since`, even when the stream resumed", asy
   await vi.advanceTimersByTimeAsync(10_000);
   expect(h.relay.reads()).toHaveLength(reads + 1);
   expect(h.relay.reads().at(-1)?.path).toBe("/me/activity?since=100.5");
+});
+
+it("a session runs one-time NIP-RS carryover, opens the hold, persists carried, and sends later marks", async () => {
+  vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "shadow");
+  const viewer = keypair();
+  const peer = keypair();
+  const relayKey = keypair();
+  const relay = scriptedRelay();
+  for (let i = 0; i < 6; i++)
+    relay.read({ rows: [], totals: null, marker: `100.${6 + i}` });
+  relay.write(applied(1)); // carry_unread
+  relay.write(applied(1)); // post-carryover mark_through
+
+  const unreadMsg = message(peer, CHANNEL, "unread before switch", 20);
+  const rosterEvents = [
+    roster(relayKey, CHANNEL, [viewer.pubkey], 10),
+    metadata(relayKey, CHANNEL, CHANNEL, 10),
+  ];
+  const nipRsEvent = await signReadState(
+    {
+      slot: "a".repeat(32),
+      createdAt: 15,
+      blob: { v: 1, client_id: "device-1", contexts: { [CHANNEL]: 12 } },
+    },
+    viewer.secret,
+    15,
+  );
+  const storage = memoryStorage(saved(false));
+  const shadowReports = createShadowReportRegistry();
+  let journal: ReadJournal | undefined;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relayKey.pubkey,
+      query: async (filters) => {
+        const kinds = filters.flatMap((f) => f.kinds ?? []);
+        if (kinds.includes(30078)) return [nipRsEvent];
+        if (kinds.includes(39002) || kinds.includes(39000)) return rosterEvents;
+        if (kinds.includes(9)) return [unreadMsg];
+        return [];
+      },
+      media: () => undefined,
+      activityApi: relay.host,
+      readState: {
+        decode: async (events: readonly RelayEvent[]) =>
+          decodeReadState(events, viewer.secret),
+        sign: async (intent: ReadStateSigning) =>
+          signReadState(intent, viewer.secret),
+        publish: async () => {},
+      },
+      subscribe: () => ({ update() {}, retry() {}, dispose() {} }),
+    },
+    {
+      readStateFloor: () => 0,
+      activityStorage: storage,
+      shadowReports,
+      readPublisherLock: async (_signal, work) => work(),
+      readStateStorage: {
+        capture: async () => structuredClone(journal),
+        async update(change) {
+          journal = readJournal(change(journal), viewer.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+    },
+  );
+  owners.push(owner);
+  owner.session.channels.ensureList();
+  await owner.session.unread.ensure();
+
+  // Carryover runs end-to-end: sends carry_unread, persists carried, opens the hold.
+  await vi.waitFor(() =>
+    expect(shadowReports.snapshot()?.carryover).toBe("done"),
+  );
+  expect(storage.flagValue).toEqual({
+    v: 1,
+    carried: true,
+    mutesMoved: true,
+  });
+  expect(relay.writes()[0]?.body).toEqual({
+    intents: [{ type: "carry_unread", target: { channel_id: CHANNEL } }],
+  });
+
+  // With carryover settled and the hold open, a local read now POSTs mark_through.
+  await owner.session.unread.markChannelRead(CHANNEL);
+  await vi.waitFor(() => expect(relay.writes()).toHaveLength(2));
+  expect(relay.writes()[1]?.body).toMatchObject({
+    intents: [{ type: "mark_through", target: { channel_id: CHANNEL } }],
+  });
+  shadowReports.dispose();
 });

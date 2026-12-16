@@ -201,7 +201,7 @@ it("aggregates two sessions, removes disposed sessions, and exposes only enums a
   expect(combined).toBeDefined();
   expect(combined.mode).toBe("shadow");
   expect(combined.relay).toBe("ready");
-  expect(combined.carryover).toBe("held");
+  expect(combined.carryover).toBe("done");
   expect(combined.compared).toEqual({
     channel: 1,
     dm: 1,
@@ -679,32 +679,33 @@ it("ignores display-only cached mutes in shadow row comparison when preference r
       shadowReports,
       persistence: {
         readStartup: async () => ({
-          sidebarPreferences: {
-            version: 1,
-            sections: [],
-            assignments: {},
-            sectionOrder: [],
-            legacyTemplates: [],
-            starred: [],
-            muted: [CHANNEL],
+          preferences: {
+            savedAt: Date.now(),
+            data: {
+              sections: [],
+              assignments: {},
+              starred: [],
+              muted: [CHANNEL],
+            },
           },
         }),
-        writeSidebarPreferences: async () => {},
-        readChannelWindow: async () => undefined,
-        writeChannelWindow: async () => {},
-        readThreadWindow: async () => undefined,
-        writeThreadWindow: async () => {},
-        readChannelSummaries: async () => undefined,
-        writeChannelSummaries: async () => {},
+        writeStartup: async () => {},
+        read: async () => [],
+        write: async () => {},
+        remove: async () => {},
         retain: async () => {},
         clear: async () => {},
         close: () => {},
-      } as never,
+      },
     },
   );
   owners.push(owner);
   owner.session.channels.ensureList();
-  await vi.advanceTimersByTimeAsync(0);
+  await owner.session.sidebarPreferences.refresh();
+  const prefAfterRefresh = owner.session.sidebarPreferences.snapshot();
+  expect(prefAfterRefresh.cached).toBe(true);
+  expect(prefAfterRefresh.status).toBe("error");
+  expect(prefAfterRefresh.data?.muted).toContain(CHANNEL);
   receive(channelEvents);
   // Ordinary unread post from peer in the unmuted relay channel.
   receive([

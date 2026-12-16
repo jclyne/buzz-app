@@ -5,7 +5,7 @@ import { relayPartition } from "./partition";
 import { clearNativeMedia, nativeMediaUsage } from "./native";
 import { createHeadPersistence } from "./persistence";
 import { purgeReadStateStorage } from "./read-state-storage";
-import { purgeActivityStorage } from "./activity-storage";
+import { forgetActivityList, purgeActivityStorage } from "./activity-storage";
 import { purgeSoloModelPicks } from "../messages/solo-model-picks-storage";
 
 type Attempt = (store: string, work: () => Promise<void>) => Promise<void>;
@@ -32,7 +32,7 @@ export async function purgeRelayCache(
   await attempt("saved images", () => clearNativeMedia(origin));
   await attempt("usage", () => purgeUsageCache(relayPartition(origin, viewer)));
   await attempt("relay activity list", async () =>
-    purgeActivityStorage(relayPartition(origin, viewer)),
+    forgetActivityList(relayPartition(origin, viewer)),
   );
 }
 
@@ -62,6 +62,9 @@ export async function purgeRelayPartition(
   const partition = relayPartition(origin, viewer);
   await purgeRelayCache(origin, viewer, attempt);
   await attempt("read state", () => purgeReadStateStorage(partition));
+  await attempt("relay read state", async () =>
+    purgeActivityStorage(partition),
+  );
   await attempt("outbox", () => purgeOutboxStorage(partition));
   await attempt("artifacts", () => purgeArtifactStorage(viewer, origin));
   await attempt("model and effort choices", () =>
