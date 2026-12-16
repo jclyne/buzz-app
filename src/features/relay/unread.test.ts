@@ -9704,12 +9704,26 @@ it("resolves DM unretained viewer-authored roots under mark-unread override and 
   const viewerThreadReplies = new Map<string, RelayEvent[]>();
   let afterMode:
     | "plain"
+    | "modDeleted"
     | "mention"
     | "paged"
     | "paged11"
     | "stuck"
     | "none"
     | "fail" = "plain";
+  const modDeletion = {
+    id: "d".repeat(64),
+    pubkey: "f".repeat(64),
+    created_at: 43,
+    kind: 5,
+    tags: [
+      ["h", streamId],
+      ["e", olderUnread.id],
+      ["k", "9"],
+    ],
+    content: "",
+    sig: "0".repeat(128),
+  } as RelayEvent;
   let paged11Calls = 0;
   const unread = createUnread({
     viewer: viewer.pubkey,
@@ -9744,6 +9758,8 @@ it("resolves DM unretained viewer-authored roots under mark-unread override and 
         }
         if (afterMode === "fail") throw new Error("relay error");
         if (afterMode === "plain") return [readBroadcast, olderUnread];
+        if (afterMode === "modDeleted")
+          return [readBroadcast, olderUnread, modDeletion];
         if (afterMode === "mention") return [readBroadcast, olderMention];
         if (afterMode === "paged") {
           const until = filters[0]?.until;
@@ -9953,6 +9969,12 @@ it("resolves DM unretained viewer-authored roots under mark-unread override and 
     );
     expect(
       unread.sharedPreviewUnread(streamId, cachedTopLevel.id, undefined, true),
+    ).toBe(false);
+
+    // 6. hasUnreadAfter honors moderator kind-5 k-tag deletions via deletionApplies.
+    afterMode = "modDeleted";
+    expect(
+      await unread.hasUnreadAfter(streamId, 40, readBroadcast.id, false),
     ).toBe(false);
   } finally {
     unread.dispose();

@@ -96,8 +96,8 @@ function nipRs() {
     subscribeActivity: () => () => {},
     reading: () => ({
       view() {},
-      observe: async () => {},
-      catchUp: async () => {},
+      observe: async (ids: readonly string[]) => ids,
+      catchUp: async () => true,
       dispose() {},
     }),
     markChannelRead: vi.fn(ok),
@@ -644,4 +644,51 @@ test("ordinary non-broadcast DM thread reply stays unread in Activity when the D
   const dmItem = h.unread.inbox().items.find((item) => item.channelId === DM);
   expect(dmItem).toBeDefined();
   expect(dmItem?.unreadCount).toBeGreaterThan(0);
+});
+
+test("reading lease defaults fail closed when base returns undefined", async () => {
+  const mention = message(peer, CHANNEL, "ping", 1796742805, [
+    ["p", me.pubkey],
+  ]);
+  const h = await setup([mention]);
+  await h.loaded();
+  vi.spyOn(h.base, "reading").mockReturnValue({
+    view() {},
+    observe: async () => undefined,
+    catchUp: async () => undefined,
+    dispose() {},
+  } as unknown as ReturnType<UnreadCapability["reading"]>);
+
+  const handle = h.unread.reading(CHANNEL);
+  expect(await handle.observe([mention.id])).toEqual([]);
+  expect(await handle.catchUp(mention.id)).toBe(false);
+  expect(h.sent).toEqual([]);
+});
+
+test("markTimelineRead sends every distinct known anchor so future-dated created_at cannot hide a later arrival", async () => {
+  const futureSkewed = message(peer, CHANNEL, "future clock", 1796743400);
+  const laterArrival = message(peer, CHANNEL, "honest clock", 1796742805);
+  const h = await setup([futureSkewed, laterArrival]);
+  await h.loaded();
+
+  await h.unread.markTimelineRead(CHANNEL, [
+    futureSkewed.id,
+    laterArrival.id,
+    futureSkewed.id,
+  ]);
+
+  expect(h.sent).toEqual([
+    [
+      {
+        type: "mark_through",
+        target: { channelId: CHANNEL },
+        messageId: futureSkewed.id,
+      },
+      {
+        type: "mark_through",
+        target: { channelId: CHANNEL },
+        messageId: laterArrival.id,
+      },
+    ],
+  ]);
 });

@@ -26,7 +26,6 @@ import type {
 import { agentAudience } from "./audience";
 import type { RelayEvent } from "./events";
 import type { InboxItem, InboxSnapshot } from "./inbox";
-import { compareIds } from "./message-order";
 import type { ReadMutationResult } from "./read-state";
 import type { ReadTarget } from "./read-state-model";
 import { threadReference } from "./thread-reference";
@@ -330,13 +329,18 @@ class ActivityIntents {
     private readonly event: EventLookup,
   ) {}
 
-  /** The newest of these messages by their own time, for a prefix mark. */
-  newest(ids: readonly string[]) {
-    return ids
-      .map((id) => this.event(id))
-      .filter((found): found is RelayEvent => !!found)
-      .sort((a, b) => b.created_at - a.created_at || compareIds(b.id, a.id))[0]
-      ?.id;
+  /** Anchors for a timeline batch mark: sends one `mark_through` per distinct
+   * known message so the relay picks the greatest arrival time rather than
+   * trusting sender-chosen `created_at` clock skew. */
+  timeline(channelId: string, ids: readonly string[]): ReadIntent[] {
+    const seen = new Set<string>();
+    const out: ReadIntent[] = [];
+    for (const id of ids) {
+      if (seen.has(id) || !this.event(id)) continue;
+      seen.add(id);
+      out.push({ type: "mark_through", target: { channelId }, messageId: id });
+    }
+    return out;
   }
 
   /** A row read through what it shows: the relay's preview, otherwise the
@@ -489,12 +493,12 @@ function relayReading(
       // Only what the lease read goes to the relay: a dwell a newer Mark as
       // unread invalidated must not clear it on every device.
       async observe(messageIds: readonly string[]) {
-        const read = (await handle.observe(messageIds)) ?? messageIds;
+        const read = (await handle.observe(messageIds)) ?? [];
         send(intents.messages(read.filter(tagsYou)));
         return read;
       },
       async catchUp(messageId: string, replyRoot?: string) {
-        const read = (await handle.catchUp(messageId, replyRoot)) ?? true;
+        const read = (await handle.catchUp(messageId, replyRoot)) ?? false;
         if (!read) return false;
         const root = replyRoot ?? rootId;
         const target: ReadTarget = root
@@ -542,9 +546,7 @@ function readMarks(
     },
     async markTimelineRead(channelId: string, messageIds: readonly string[]) {
       const result = await base.markTimelineRead(channelId, messageIds);
-      const messageId = intents.newest(messageIds);
-      if (messageId)
-        send([{ type: "mark_through", target: { channelId }, messageId }]);
+      send(intents.timeline(channelId, messageIds));
       return result;
     },
     async markMessageRead(channelId: string, messageId: string) {

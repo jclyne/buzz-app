@@ -5109,11 +5109,16 @@ export function createUnread({
           return false;
         }
         if (closed || generation !== epoch) return false;
-        const deleted = new Set<string>();
+        const deletions = new Map<string, RelayEvent[]>();
         for (const event of fetched) {
           if (event.kind === 5 || event.kind === 9005) {
-            for (const [name, id] of event.tags)
-              if (name === "e" && id) deleted.add(`${event.pubkey}:${id}`);
+            for (const [name, id] of event.tags) {
+              if (name === "e" && id) {
+                const list = deletions.get(id);
+                if (list) list.push(event);
+                else deletions.set(id, [event]);
+              }
+            }
           }
         }
         for (const event of fetched) {
@@ -5121,7 +5126,11 @@ export function createUnread({
           const expectedChannel = wanted.get(event.id);
           if (!expectedChannel || channelOf(event) !== expectedChannel)
             continue;
-          if (deleted.has(`${event.pubkey}:${event.id}`)) {
+          if (
+            deletions
+              .get(event.id)
+              ?.some((del) => deletionApplies(del, event, signingAuthority))
+          ) {
             tombstones.add(event.id);
             continue;
           }
@@ -5203,17 +5212,30 @@ export function createUnread({
           return false;
         }
         if (closed || generation !== epoch) return false;
-        const removed = new Set<string>();
-        for (const event of replies)
-          if (event.kind === 5 || event.kind === 9005)
-            for (const [name, id] of event.tags)
-              if (name === "e" && id) removed.add(`${event.pubkey}:${id}`);
+        const replyDeletions = new Map<string, RelayEvent[]>();
+        for (const event of replies) {
+          if (event.kind === 5 || event.kind === 9005) {
+            for (const [name, id] of event.tags) {
+              if (name === "e" && id) {
+                const list = replyDeletions.get(id);
+                if (list) list.push(event);
+                else replyDeletions.set(id, [event]);
+              }
+            }
+          }
+        }
         const participated = replies.some(
           (event) =>
             event.pubkey === viewer &&
             contentKind(event) &&
             channelOf(event) === channelId &&
-            !removed.has(`${event.pubkey}:${event.id}`) &&
+            !(
+              replyDeletions
+                .get(event.id)
+                ?.some((del) =>
+                  deletionApplies(del, event, signingAuthority),
+                ) ?? false
+            ) &&
             !retracted.has(event.id) &&
             decides(event, target),
         );
@@ -5326,7 +5348,8 @@ export function createUnread({
       const MAX_PAGES = 10;
       const MAX_DELETED = 4_096;
       const generation = epoch;
-      const deleted = new Set<string>();
+      const deletions = new Map<string, RelayEvent[]>();
+      let deletionCount = 0;
       const seenIds = new Set<string>();
       let cursor: { until: number; before_id: string } | undefined;
       for (let page = 0; page < MAX_PAGES; page++) {
@@ -5357,9 +5380,14 @@ export function createUnread({
         if (closed || generation !== epoch) return undefined;
         for (const event of fetched) {
           if (event.kind === 5 || event.kind === 9005) {
-            for (const [name, id] of event.tags)
-              if (name === "e" && id && deleted.size < MAX_DELETED)
-                deleted.add(`${event.pubkey}:${id}`);
+            for (const [name, id] of event.tags) {
+              if (name === "e" && id && deletionCount < MAX_DELETED) {
+                deletionCount++;
+                const list = deletions.get(id);
+                if (list) list.push(event);
+                else deletions.set(id, [event]);
+              }
+            }
           }
         }
         const state = reads.state();
@@ -5381,7 +5409,9 @@ export function createUnread({
           if (
             seenIds.has(event.id) ||
             event.id === excludeMessageId ||
-            deleted.has(`${event.pubkey}:${event.id}`) ||
+            deletions
+              .get(event.id)
+              ?.some((del) => deletionApplies(del, event, signingAuthority)) ||
             tombstones.has(event.id)
           )
             continue;
