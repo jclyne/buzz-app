@@ -197,7 +197,11 @@ const routeConversationKey = (
   ]);
 
 /** Logical lifetimes survive harness reconnects. Each invocation keeps its own key. */
-export function createSessionAdmissions(root: Context, storage: AgentStore) {
+export function createSessionAdmissions(
+  root: Context,
+  storage: AgentStore,
+  ancestor?: (agent: AgentKey, id: string) => Promise<RelayEvent | undefined>,
+) {
   const routers = createContributions<AgentSessionRouter>(root);
   const pending = new Map<string, Promise<Saved | undefined>>();
   let stopped = false;
@@ -208,6 +212,48 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
     signal?.throwIfAborted();
     if (stopped) throw new Error("Agent session admission is stopped");
   };
+  async function quietAncestor(
+    input: AdmissionRequest,
+    event: RelayEvent,
+    rootId: string,
+  ) {
+    if (!ancestor || !verifiedInvocation(input)) return;
+    let parent = threadReference(event)?.parentId;
+    for (let depth = 0; parent && parent !== rootId && depth < 32; depth++) {
+      const row = await ancestor(input.agent, parent);
+      check(input.signal);
+      if (!row || row.id !== parent || row.kind !== 9 || !hasEventProof(row))
+        return;
+      const channels = row.tags.filter(([name]) => name === "h");
+      const thread = threadReference(row);
+      if (
+        channels.length !== 1 ||
+        channels[0]?.[1] !== input.source.channelId ||
+        thread?.rootId !== rootId
+      )
+        return;
+      const audience = subthreadAudience(row);
+      if (audience) {
+        if (
+          audience.name !== "agents" ||
+          audience.delivery !== "participants" ||
+          !verifiedInvocation({ ...input, event: row, invocationId: parent })
+        )
+          return;
+        const saved = await storage.read(
+          routeConversationKey(input.agent, input.harness, {
+            channelId: input.source.channelId,
+            root: parent,
+          }),
+        );
+        if (!saved) return;
+        const route = checkedRoute(parse<unknown>(saved));
+        if (route.root === rootId && route.parent === parent) return route;
+        return;
+      }
+      parent = thread.parentId;
+    }
+  }
   return {
     routed(agent: AgentKey, harness: string, source: AgentSessionSource) {
       return (
@@ -255,7 +301,7 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
       // A signed request can start its own branch without an installed router.
       // Keep the existing opt-in path for plugins recording the same invocation.
       const audience = input.event && subthreadAudience(input.event);
-      const quiet =
+      let quiet =
         input.source.root &&
         input.event &&
         audience?.name === "agents" &&
@@ -292,6 +338,17 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
         prior === null || ordinary
           ? undefined
           : checkedRoute(parse<unknown>(prior));
+      if (
+        !marked &&
+        !audience &&
+        !nativePlacement &&
+        !savedRoute &&
+        input.event &&
+        input.source.root
+      ) {
+        quiet = await quietAncestor(input, input.event, input.source.root);
+        check(input.signal);
+      }
       if (nativePlacement && !savedRoute && !marked && !quiet) return;
       const candidates = routers
         .snapshot()

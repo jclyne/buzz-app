@@ -39,6 +39,7 @@ function gate() {
 async function setup(
   callbacks: Partial<AgentSessionRouter> = {},
   storage = memoryStorage(),
+  ancestor?: Parameters<typeof createSessionAdmissions>[2],
 ) {
   const root = new Context();
   roots.push(root);
@@ -46,7 +47,7 @@ async function setup(
     isActive: () => true,
     subscribe: () => () => {},
   });
-  const admissions = createSessionAdmissions(root, storage);
+  const admissions = createSessionAdmissions(root, storage, ancestor);
   const prepare = vi.fn(async (input: AgentSessionAdmission) => ({
     association: input.association ?? { task: input.sessionKey },
     context: "Session context",
@@ -387,6 +388,47 @@ it("routes an owner's quiet request under itself with a prepare-only router, inc
   await expect(
     next.admissions.route({ ...input, resumed: true }),
   ).resolves.toEqual(route);
+});
+
+it("restores a quiet session for verified owner mentions under the request and its reply", async () => {
+  const owner = keypair();
+  const reply = (parent: string, time: number, tags: string[][] = []) =>
+    eventDto(
+      message(owner, source.channelId, "Check this", time, [
+        ["e", source.root, "", "root"],
+        ["e", parent, "", "reply"],
+        ["p", agent],
+        ...tags,
+      ]),
+    );
+  const ask = reply(source.root, 11, [
+    ["buzz:subthread-audience", "agents", "participants"],
+  ]);
+  const answer = eventDto(
+    message(keypair(), source.channelId, "Answer", 12, [
+      ["e", source.root, "", "root"],
+      ["e", ask.id, "", "reply"],
+    ]),
+  );
+  const input = (event: typeof ask) => ({
+    ...request(event.id),
+    owner: owner.pubkey,
+    event,
+  });
+  const first = await setup();
+  const route = { root: source.root, parent: ask.id };
+  expect(await first.admissions.route(input(ask))).toEqual(route);
+  const next = await setup({}, first.storage, async (_, id) =>
+    [ask, answer].find((e) => e.id === id),
+  );
+  expect(await next.admissions.route(input(reply(ask.id, 13)))).toEqual(route);
+  expect(await next.admissions.route(input(reply(answer.id, 14)))).toEqual(
+    route,
+  );
+  const forged = await setup({}, first.storage, async () => ({ ...answer }));
+  expect(
+    await forged.admissions.route(input(reply(answer.id, 15))),
+  ).toBeUndefined();
 });
 
 it.each([
