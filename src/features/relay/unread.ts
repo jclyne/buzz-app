@@ -3286,33 +3286,25 @@ export function createUnread({
     const resolve = (id: string) => known.get(id) ?? structural(id);
     const asked = new Set<string>();
     const result = [...fetched];
-    for (let depth = 0; depth < 32; depth++) {
+    // Share the subthread reader’s round and ID budget across all replies.
+    for (let depth = 0; depth < 4 && asked.size < 32; depth++) {
       const missing = new Set<string>();
       for (const { row, root } of candidates) {
         const branch = branchAncestry(row, channel, root, resolve);
         if (branch && "missing" in branch && !asked.has(branch.missing))
           missing.add(branch.missing);
+        if (missing.size + asked.size >= 32) break;
       }
       if (!missing.size) break;
       const ids = [...missing];
       for (const id of ids) asked.add(id);
-      for (let i = 0; i < ids.length; i += 50) {
-        const batch = ids.slice(i, i + 50);
-        const rows = await reader.read(
-          [
-            {
-              kinds: contentKinds,
-              ids: batch,
-              include_aux: true,
-              limit: batch.length,
-            },
-          ],
-          { signal, priority: "background" },
-        );
-        for (const row of rows) {
-          if (batch.includes(row.id)) known.set(row.id, row);
-          result.push(row);
-        }
+      const rows = await reader.read(
+        [{ kinds: contentKinds, ids, include_aux: true, limit: ids.length }],
+        { signal, priority: "background" },
+      );
+      for (const row of rows) {
+        if (ids.includes(row.id)) known.set(row.id, row);
+        result.push(row);
       }
     }
     return result;
@@ -3410,13 +3402,21 @@ export function createUnread({
           !(event.pubkey === viewer && retracted.has(event.id));
         // Once per batch, before the cache can drop a root a held reply needs.
         if (lookupEvents.size + fetched.length > 1024) verifyHeldRoots();
+        // Capture target links before recovery rows can evict their bodies.
+        const links = new Map(
+          fetched
+            .filter(live)
+            .map((row) => [row.id, parentLink(row, channelId)]),
+        );
         for (const event of fetched) if (live(event)) keep(event);
         const mine = replies.filter(
           (event) => event.pubkey === viewer && live(event),
         );
         for (const [key, target] of chunk) {
           const parent = structural(target.parentId);
-          const link = parent && parentLink(parent, channelId);
+          const link =
+            links.get(target.parentId) ??
+            (parent && parentLink(parent, channelId));
           if (target.structuralOnly) {
             remember(key, {
               link,

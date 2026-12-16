@@ -585,3 +585,36 @@ it("keeps quiet branch participation when unrelated lookups evict fetched parent
     expect(attention(sibling).unread).toBe(false);
   });
 });
+
+it("bounds ancestor recovery across a wide thread without alerting a parent-only follower", async () => {
+  const { owner, store, reader } = await setup();
+  const root = event(viewer, 9, 1, []);
+  const ask = event(peer, 9, 2, [
+    ["e", root.id, "", "reply"],
+    ["buzz:subthread-audience", "agents", "participants"],
+  ]);
+  const under = (parent: RelayEvent, author: string, time: number) =>
+    event(author, 9, time, [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ]);
+
+  const parents = new Set<string>();
+  for (let i = 0; i < 50; i++) {
+    const parent = under(root, peer, 3 + i);
+    parents.add(parent.id);
+    store.push(parent, under(parent, viewer, 60 + i));
+  }
+  const update = under(ask, peer, 120);
+  owner.accept([root, ask, update]);
+  await vi.waitFor(() => {
+    const state = owner.capability.attention("c0", update.id);
+    expect(state.pending).toBeUndefined();
+    expect(state.unread).toBe(false);
+  });
+  const reads = reader.read.mock.calls.flatMap(([filters]) =>
+    filters.flatMap((f) => f.ids ?? []),
+  );
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.filter((id) => parents.has(id)).length).toBeLessThanOrEqual(32);
+});
