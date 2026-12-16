@@ -86,6 +86,8 @@ import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
+import { createSessionAdmissions } from "../agents/session-admission";
+import { memoryStorage } from "../agents/test-fakes";
 import { AgentsContext } from "../agents/react";
 import type { Agents, Models } from "../agents/service";
 import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
@@ -4841,10 +4843,43 @@ const sessionAgents = (
 it("keeps task drafts separate while replying in their source thread", async () => {
   const agents = sessionAgents("channel");
   const source = "e".repeat(64);
+  const branch = "b".repeat(64);
   const task = editableMessage({
     id: "c".repeat(64),
     threadRootId: source,
+    inheritedSessionBranch: branch,
     mentions: [],
+  });
+  const ctx = new Context();
+  onTestFinished(async () => {
+    await ctx.fiber.dispose();
+  });
+  ctx.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const storage = memoryStorage();
+  const admissions = createSessionAdmissions(ctx, storage);
+  const key = (kind: string, id: string) =>
+    "buzz.agents.session-admission.v1:" +
+    JSON.stringify([kind, first.pubkey, "test/agent", "channel", id]);
+  const main = JSON.stringify({ sessionKey: "main" });
+  const savedTask = JSON.stringify({ sessionKey: "task" });
+  await storage.set(key("source", source), main);
+  await storage.set(key("source", branch), savedTask);
+  await storage.set(
+    key("route-conversation", branch),
+    JSON.stringify({ root: source, parent: branch, quiet: true }),
+  );
+  agents.session.mockImplementation(async (agent, place, action) => {
+    const target = admissions.controlSource(
+      agent,
+      "test/agent",
+      place,
+      place.replyBranch,
+    );
+    if (target && action === "new")
+      await admissions.reset(agent, "test/agent", target, async () => {});
   });
   const h = mount(
     { threadRootId: task.id },
@@ -4867,9 +4902,13 @@ it("keeps task drafts separate while replying in their source thread", async () 
   expect(
     await screen.findByRole("button", { name: "Compact session" }),
   ).toBeEnabled();
-  expect(
+  await h.user.click(
     screen.getByRole("button", { name: "Start a new session" }),
-  ).toBeEnabled();
+  );
+  await waitFor(() =>
+    expect(storage.get(key("source", branch))).not.toBe(savedTask),
+  );
+  expect(storage.get(key("source", source))).toBe(main);
   await h.user.keyboard("{Escape}");
   h.submit();
   await waitFor(() => expect(h.messages.reply).toHaveBeenCalledOnce());
@@ -22672,7 +22711,10 @@ it.each(["no history that way", "a rebound Back"])(
   },
 );
 
-async function quietDraft(members = [first.pubkey, second.pubkey]) {
+async function quietDraft(
+  members = [first.pubkey, second.pubkey],
+  eligibility: "supported" | "other owner" | "unsupported" = "supported",
+) {
   const agents = sessionAgents("thread");
   Object.assign(agents, { portable: async () => ({ agents: [] }) });
   const h = await mountUploadComposer({
@@ -22685,11 +22727,33 @@ async function quietDraft(members = [first.pubkey, second.pubkey]) {
   const agent = agents.find(first.pubkey);
   const type = agents.types()[0];
   if (!agent || !type) throw new Error("Missing agent fixture");
-  Object.assign(agent, { owner: h.owner.session.viewer });
-  Object.assign(type, { invocationRouting: true });
+  Object.assign(agent, {
+    owner:
+      eligibility === "other owner" ? second.pubkey : h.owner.session.viewer,
+  });
+  Object.assign(type, { invocationRouting: eligibility !== "unsupported" });
   await userEvent.type(h.input(), "Check coverage");
   return h;
 }
+
+it.each(["other owner", "unsupported"] as const)(
+  "sends ordinary mentions for %s",
+  async (eligibility) => {
+    const h = await quietDraft(undefined, eligibility);
+    expect(
+      screen.queryByRole("checkbox", { name: "Ask in a quiet subthread" }),
+    ).toBeNull();
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const tags = h.publish.mock.calls[0]?.[0].tags;
+    expect(tags).toContainEqual(["p", first.pubkey]);
+    expect(tags).not.toContainEqual([
+      "buzz:subthread-audience",
+      "agents",
+      "participants",
+    ]);
+  },
+);
 
 it("keeps a prefilled outside agent reference out of quiet delivery", async () => {
   const h = await quietDraft([second.pubkey]);
