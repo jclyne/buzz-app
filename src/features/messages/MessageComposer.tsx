@@ -5620,7 +5620,9 @@ function Composer({
                     saveDraft(next, "editor");
                     return;
                   }
-                  if (!editing.target) {
+                  // An edit of a sent or scheduled message isn't the draft, so
+                  // it leaves the draft's seed alone for when it is cancelled.
+                  if (!editing.target && !replacingRef.current) {
                     // The user's edit settles the seed on screen, as settled
                     // evidence does: clearing it lasts until the composer is
                     // shown again, while a newer message of the viewer's, sent

@@ -10735,7 +10735,7 @@ it("keeps a plugin's later answers out of a scheduled message being edited", () 
   expect(h.input()).toHaveValue(scheduled);
 });
 
-it("keeps following a plugin's default after a scheduled edit restores a chip and is cancelled", () => {
+it("keeps following a plugin's default after a scheduled edit is changed and cancelled", () => {
   const defaults = pluginDefault(second.pubkey);
   const h = mount({ extensions: defaults.extensions });
   h.setProfiles(
@@ -10772,9 +10772,12 @@ it("keeps following a plugin's default after a scheduled edit restores a chip an
     }),
   );
   expect(h.input()).toHaveValue("See #123: Draft now");
+  // Changing the scheduled message, as a plugin's chip update or the viewer
+  // does, edits it, not the draft.
+  h.fill("See #123: Draft now, revised");
   fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
   expect(h.input()).toHaveValue("@Bea ");
-  // Restoring the chip wasn't the viewer's edit, so the prefill still follows.
+  // So the draft's prefill still follows the plugin.
   defaults.answer(first.pubkey);
   expect(h.input()).toHaveValue("@Honey ");
 });
