@@ -16,7 +16,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Contribution } from "../../plugins/contributions";
 import type { LinkRenderer } from "./contracts";
 import { MessageLink, resolveLink } from "./MessageLink";
-import { bundledContribution } from "../../plugins/provenance";
+import {
+  bundledContribution,
+  issuedContribution,
+} from "../../plugins/provenance";
 import { createRelaySession } from "../relay/session";
 import { matchesEvent } from "../relay/projection";
 import { keypair, signed } from "../relay/testing";
@@ -107,9 +110,12 @@ it("lets only the named plugin, or a host renderer after it, draw a plugin link"
     key: "com.example.catalog/a",
     pluginId: "com.example.catalog",
   };
+  issuedContribution(owner);
   const other = { ...entry, key: "a/spoof", pluginId: "a", order: -100 };
-  expect(resolveLink(plugin, [host, other])).toBe(host);
-  expect(resolveLink(plugin, [host, other, owner])).toBe(owner);
+  // An entry whose owner the runtime didn't issue only claims the id.
+  const claimed = { ...owner, key: "com.example.catalog/b", order: -100 };
+  expect(resolveLink(plugin, [host, other, claimed])).toBe(host);
+  expect(resolveLink(plugin, [host, other, claimed, owner])).toBe(owner);
   expect(resolveLink(plugin, [other])).toBeUndefined();
   expect(resolveLink(url, [host, other])).toBe(other);
 });

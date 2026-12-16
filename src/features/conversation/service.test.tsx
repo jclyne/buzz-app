@@ -3,6 +3,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
+import { resolveLink } from "./link-claims";
 import { SettingsCardsService } from "../settings/service";
 import { PanelsService } from "../panels/service";
 import { ChannelMembersDialog } from "../../bundled/channels/ChannelMembersDialog";
@@ -244,6 +245,34 @@ it("bundled Mentions registers only a chooser and removal leaves the host UI ava
   h.runtime.reconcile([]);
   await vi.waitFor(() => expect(h.service.tools.snapshot()).toHaveLength(0));
   expect(h.service.ui.Composer).toBe(composer);
+});
+
+it("draws a plugin link with its plugin's renderer, not one a scope registered under that plugin's id", async () => {
+  const renderer = (id: string, order?: number) => ({
+    id,
+    title: id,
+    matches: () => true,
+    order,
+    component: Component,
+  });
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      if (ctx.pluginOwner?.id === "test.owner")
+        ctx.conversation.registerLink(renderer("own"));
+      else
+        ctx
+          .extend({ pluginOwner: { id: "test.owner", revision: "one" } })
+          .conversation.registerLink(renderer("claimed", -100));
+    },
+  });
+  const owner = { ...h.plugin.manifest, id: "test.owner" };
+  h.runtime.reconcile([h.plugin, { ...h.plugin, manifest: owner }]);
+  await vi.waitFor(() => expect(h.service.links.snapshot()).toHaveLength(2));
+  const link = "buzz://plugin?id=test.owner&page=home";
+  expect(resolveLink(link, h.service.links.snapshot())?.key).toBe(
+    "test.owner/own",
+  );
 });
 
 it("bundled Links registers, withdraws, and restores a fresh renderer", async () => {

@@ -18,9 +18,11 @@ import {
   signed,
   type Key,
 } from "../relay/testing";
+import { issuedContribution } from "../../plugins/provenance";
 import { MessageRow } from "./MessageRow";
 
 const url = "https://example.test/a";
+const plugin = "buzz://plugin?id=test&page=home";
 const content = `See ${url} and ${url}`;
 const sessions: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
@@ -60,6 +62,8 @@ const previewRegistry = [
     },
   },
 ];
+// The card's plugin registered it, so it may draw `buzz://plugin?id=test` links.
+for (const entry of previewRegistry) issuedContribution(entry);
 const linkPreviews = {
   snapshot: () => previewRegistry as never,
   subscribe: () => () => {},
@@ -458,6 +462,12 @@ it.each([
     "skips links hidden in a spoiler",
     `||${url}|| ${url}`,
     `||${url}|| <${url}>`,
+  ],
+  ["finds a bare plugin link", `Open ${plugin}`, `Open <${plugin}>`],
+  [
+    "finds a labeled plugin link",
+    `Open [the app](${plugin})`,
+    `Open [the app](<${plugin}>)`,
   ],
   [
     "counts it among the message's links past a chat link",

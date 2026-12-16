@@ -33,6 +33,15 @@ export const httpsUrl = (value: string) => {
   }
 };
 
+/** The address a link's card gets: its HTTPS URL, or a `buzz://plugin` link
+ * as written. Dismissing a card finds its link by this address. */
+export const previewUrl = (raw: string) =>
+  httpsUrl(raw) ?? (parseBuzzLink(raw)?.format === "plugin" ? raw : undefined);
+
+/** Whether `text` may name a link that gets a card; false skips parsing it. */
+export const mayHavePreviewLinks = (text: string) =>
+  /https:\/\/|buzz:\/\/plugin/i.test(text);
+
 export type PreviewLink = Readonly<{
   url: string;
   /** Where in `content` the link that earned the card begins, when it is
@@ -61,7 +70,7 @@ export function previewCards(
   exclude: readonly string[] = [],
   communityOrigin?: string,
 ): readonly PreviewLink[] {
-  if (!/https:\/\/|buzz:\/\/plugin/i.test(content)) return [];
+  if (!mayHavePreviewLinks(content)) return [];
   const key = JSON.stringify([content, exclude, communityOrigin ?? ""]);
   return recentLinks(key, () =>
     findPreviewLinks(content, exclude, communityOrigin),
@@ -92,10 +101,12 @@ function findPreviewLinks(
   const delimiters = prepared.spoilerDelimiters;
   const excluded = new Set(exclude.map((url) => httpsUrl(url) ?? url));
   const found: PreviewLink[] = [];
+  // A web address of this community's own pages is a Buzz link: no card.
   const previewable = (raw: string) => {
-    const url = httpsUrl(raw);
-    if (url) return parseBuzzLink(url, communityOrigin) ? undefined : url;
-    return parseBuzzLink(raw)?.format === "plugin" ? raw : undefined;
+    const url = previewUrl(raw);
+    return url?.startsWith("https:") && parseBuzzLink(url, communityOrigin)
+      ? undefined
+      : url;
   };
   const add = (raw: string | undefined, at?: number) => {
     const url = raw && previewable(raw);

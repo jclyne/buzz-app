@@ -3,6 +3,7 @@
 // scope could claim through ctx.extend, establishes bundled provenance.
 const owners = new WeakSet<object>();
 const entries = new WeakSet<object>();
+const issuedEntries = new WeakSet<object>();
 
 export function bundledOwner<T extends object>(owner: T): T {
   owners.add(owner);
@@ -24,6 +25,12 @@ export function bundledContribution(entry: object) {
   entries.add(entry);
 }
 export const isBundledContribution = (entry: object) => entries.has(entry);
+/** Contribution registries mark an entry an issued owner registered, so its
+ * `pluginId` is the plugin that registered it. */
+export function issuedContribution(entry: object) {
+  issuedEntries.add(entry);
+}
+export const isIssuedContribution = (entry: object) => issuedEntries.has(entry);
 /** Marks a renderer component only the host may read. The conversation's
  * message registry leaves a bundled entry with this component out of what it
  * gives non-bundled callers. A plugin holding a bundled feature's context

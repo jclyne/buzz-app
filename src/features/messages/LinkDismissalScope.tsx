@@ -12,7 +12,7 @@ import type { RelaySession } from "../relay/session";
 import { angleLink, linkAt } from "./link-forms";
 import { parseMediaTimeReply } from "./media-timecode";
 import { validateMessageEdit } from "./message-edit";
-import { httpsUrl } from "./preview-links";
+import { previewUrl } from "./preview-links";
 import { lastEditableMessage } from "./useMessageEdit";
 
 const sourceOf = (row: ChannelMessage) => row.sourceContent ?? row.content;
@@ -104,7 +104,7 @@ function Dismissable({
                   ? linkAt(
                       drawnText(latest, latest.content),
                       link.at,
-                      (url) => httpsUrl(url) === link.url,
+                      (url) => previewUrl(url) === link.url,
                     )
                   : link;
               const next = target && angleLink(base, target);

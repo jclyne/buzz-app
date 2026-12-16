@@ -69,7 +69,10 @@ import type {
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
-import { bundledContribution } from "../../plugins/provenance";
+import {
+  bundledContribution,
+  issuedContribution,
+} from "../../plugins/provenance";
 import { mentionQuery } from "../../bundled/mentions/mention-query";
 import { MentionCompletion } from "../../bundled/mentions/MentionCompletion";
 import { MentionPicker } from "../../bundled/mentions/MentionPicker";
@@ -16211,10 +16214,11 @@ it("leads the attachments row with a draft's link cards, and a blank card alone 
     title: "Web",
     order: 100,
     drafts: true,
-    matches: (url: string) => url.startsWith("https://"),
+    matches: (url: string) => /^(https|buzz):\/\//.test(url),
     component: ({ url }) =>
       url.includes("blank") ? <span hidden /> : <a href={url}>Card {url}</a>,
   } as Contribution<LinkPreviewRenderer>;
+  issuedContribution(web);
   const previews = [web];
   const none: readonly never[] = [];
   const h = await mountUploadComposer({
@@ -16248,6 +16252,10 @@ it("leads the attachments row with a draft's link cards, and a blank card alone 
     "Card https://pages.example/1",
     expect.stringContaining("pending.txt"),
   ]);
+  // A draft whose only link is a plugin's gets that plugin's card too.
+  const plugin = "buzz://plugin?id=test&page=home";
+  h.fill(`open ${plugin}`);
+  await screen.findByRole("link", { name: `Card ${plugin}` });
 });
 
 it("drops the attachments mark while a row-requested edit holds pending items, and a cancel restores the draft's own link card at once", async () => {

@@ -10,7 +10,7 @@ import {
 } from "../conversation/LinkLabelContext";
 import { angleLinkEdit, linkAt } from "./link-forms";
 import { LinkPreviews } from "./LinkPreviews";
-import { httpsUrl, previewCards } from "./preview-links";
+import { mayHavePreviewLinks, previewCards, previewUrl } from "./preview-links";
 
 /** Previews wait for typing to pause, so a half-typed address is never read. */
 export const SETTLE_MS = 600;
@@ -21,7 +21,7 @@ type Edit = Readonly<{ start: number; end: number; text: string }>;
  * `undefined` while the composer holds something else, such as an edit. A
  * draft that opens or comes back with links settles at once. */
 export function useSettledLinks(text: string | undefined) {
-  const linked = text && /https:\/\//i.test(text) ? text : "";
+  const linked = text && mayHavePreviewLinks(text) ? text : "";
   const [settled, setSettled] = useState(linked);
   const shown = text !== undefined;
   const [wasShown, setWasShown] = useState(shown);
@@ -71,7 +71,7 @@ export function ComposerLinkPreviews({
   const dismiss = async (link: LinkDismissal) => {
     const target =
       "at" in link
-        ? linkAt(settled, link.at, (url) => httpsUrl(url) === link.url)
+        ? linkAt(settled, link.at, (url) => previewUrl(url) === link.url)
         : link;
     const latest = current();
     const edit = target && angleLinkEdit(latest, target);
