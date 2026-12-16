@@ -12,6 +12,7 @@ export function subthreadAudienceTag(name: string, delivery: Delivery) {
   if (
     typeof name !== "string" ||
     !validName.test(name) ||
+    (name === "everyone" && delivery === "participants") ||
     (delivery !== "thread" && delivery !== "participants")
   )
     throw new Error("Invalid subthread audience");
@@ -36,6 +37,7 @@ export function subthreadAudience(event: Pick<EventData, "kind" | "tags">) {
   if (
     !name ||
     !validName.test(name) ||
+    (name === "everyone" && delivery === "participants") ||
     extra.length ||
     (delivery !== "thread" && delivery !== "participants")
   )

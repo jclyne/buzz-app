@@ -10,6 +10,10 @@ it("recognizes a plugin audience only on an unambiguous, non-broadcast reply", (
     name: "example:task",
     delivery: "participants",
   });
+  expect(
+    read(parent, [audience[0] ?? "", "everyone", "participants"]),
+  ).toBeUndefined();
+  expect(() => subthreadAudienceTag("everyone", "participants")).toThrow();
   expect(read(audience)).toBeUndefined();
   expect(read(parent, audience, ["broadcast", "1"])).toBeUndefined();
   expect(read(parent, audience, audience)).toBeUndefined();
