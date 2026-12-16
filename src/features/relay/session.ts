@@ -5114,19 +5114,8 @@ export function createRelaySession(
       source: {
         viewer: transport?.viewer ?? "",
         base: unread.capability,
-        sampled: unread.sampled,
-        cutOff: unread.cutOff,
-        sharedChannelUnread: unread.sharedChannelUnread,
-        sharedPreviewUnread: unread.sharedPreviewUnread,
-        resolvePreviews: unread.resolvePreviews,
-        hasUnreadAfter: unread.hasUnreadAfter,
-        hasChannelReceipt: unread.hasChannelReceipt,
-        sharedUnreadThreads: unread.sharedUnreadThreads,
-        manualThreads: unread.manualThreads,
-        lookupState: unread.lookupState,
+        planCarryover: unread.planCarryover,
         subscribeEvidence: unread.subscribeEvidence,
-        readState: () => reads.state(),
-        readFloor: () => reads.floor(),
         muted: mutedPreference,
         channels: () =>
           channels.queries

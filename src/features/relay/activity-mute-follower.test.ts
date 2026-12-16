@@ -13,7 +13,6 @@ import {
   totals,
 } from "./activity-relay-fixture";
 import { type ActivityStore, createActivityStore } from "./activity-store";
-import { EMPTY_READ_STATE } from "./read-state-model";
 import type { UnreadCapability } from "./unread";
 
 const stores: ActivityStore[] = [];
@@ -594,19 +593,8 @@ it("bindRelayActivity uses followerMuted after a failed preferences refresh so c
   const source: CarryoverSource = {
     base,
     viewer: ME,
-    sampled: () => true,
-    cutOff: () => false,
-    readFloor: () => 0,
-    sharedChannelUnread: () => false,
-    sharedPreviewUnread: () => undefined,
-    resolvePreviews: async () => true,
-    hasUnreadAfter: async () => false,
-    hasChannelReceipt: () => false,
-    sharedUnreadThreads: () => new Set(),
-    manualThreads: () => new Set(),
-    lookupState: () => ({ pending: new Set(), failed: new Set() }),
+    planCarryover: async () => ({ kind: "ready", targets: [] }),
     subscribeEvidence: () => () => {},
-    readState: () => EMPTY_READ_STATE,
     channels: () => [{ id: CHANNEL, dm: false }],
     confirmed: () => true,
     // Simulates `mutedPreference`: undefined while preferences status === "error".
