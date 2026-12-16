@@ -6,13 +6,13 @@ edition = "2021"
 rust-version = "1.89"
 
 [dependencies]
-keyring = { version = "=3.6.3", default-features = false }
+keyring = { version = "=4.2.0", default-features = false }
 hex = "0.4"
 sha2 = "0.11"
 zeroize = "1.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+keyring = { version = "=4.2.0", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
 dbus-secret-service = "4.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -20,7 +20,7 @@ security-framework = "3.7"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 dirs = "7"
-keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
+keyring = { version = "=4.2.0", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [dev-dependencies]
