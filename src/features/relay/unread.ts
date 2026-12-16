@@ -1033,10 +1033,7 @@ export function createUnread({
   const lookupEvents = new Map<string, RelayEvent>();
   const queued = new Map<
     string,
-    {
-      channelId: string;
-      parentId: string;
-      rootId: string | undefined;
+    Target & {
       ids: Set<string>;
       structuralOnly: boolean;
     }
@@ -1282,29 +1279,33 @@ export function createUnread({
   const quietBranch = (entry: Evidence) => {
     if (!entry.threadRootId || entry.broadcast || entry.mentioned)
       return undefined;
-    const branch = quietBranchRoot(
-      entry.event,
-      entry.channelId,
-      entry.threadRootId,
-    );
-    return (
-      branch &&
-      (branch.pubkey === viewer ||
-        joinedBranches.has(conversationKey(entry.channelId, branch.id)))
-    );
+    return quietBranchRoot(entry.event, entry.channelId, entry.threadRootId);
   };
+  // A positive parent lookup can be backed by any reply in the thread.
+  // A quiet branch needs its own witness and its own negative cache.
+  const branchKey = (channel: string, id: string) =>
+    `${conversationKey(channel, id)}:branch`;
+  const membershipKey = (entry: Evidence, branch = quietBranch(entry)) =>
+    branch
+      ? branchKey(entry.channelId, branch.id)
+      : conversationKey(entry.channelId, entry.parentId ?? "");
   /** The reply is in a conversation the viewer is part of in its own channel:
    * the viewer follows its thread, or (without an explicit choice) wrote or
    * replied anywhere in that thread, wrote the parent, or also replied to the
    * same parent. Undecided parents are not members until their lookup finishes.
-   * A finished lookup counts only through `ownThreads`, under the root its
+   * A finished lookup counts through the thread or branch its
    * witness names, so the reply's own root decides it and the label and the
    * effect read one set even if replies to one parent disagree on its root. */
   const conversation = (entry: Evidence) => {
     const { parentId, channelId, threadRootId } = entry;
     if (!parentId) return false;
     const branch = quietBranch(entry);
-    if (branch !== undefined) return branch && chosen(entry) !== false;
+    if (branch)
+      return (
+        chosen(entry) !== false &&
+        (branch.pubkey === viewer ||
+          joinedBranches.has(conversationKey(channelId, branch.id)))
+      );
     const explicit = chosen(entry);
     if (explicit !== undefined) return explicit;
     return (
@@ -1375,9 +1376,8 @@ export function createUnread({
     !dm &&
     !entry.mentioned &&
     !conversation(entry) &&
-    quietBranch(entry) === undefined &&
-    chosen(entry) === undefined &&
-    !lookups.get(conversationKey(entry.channelId, entry.parentId))?.done;
+    chosen(entry) !== false &&
+    !lookups.get(membershipKey(entry))?.done;
   /** Retained evidence cannot decide whether this reply counts yet. A
    * broadcast counts either way: its lookup decides only its attention, so
    * its unread state never waits on it. */
@@ -1670,10 +1670,7 @@ export function createUnread({
     // ineligible to thread attention, but its unread state never waits.
     const open = undecided(entry, dm);
     if (open) want(entry, dm);
-    const pending =
-      open &&
-      lookups.get(conversationKey(channelId, entry.parentId ?? ""))?.done ===
-        false;
+    const pending = open && lookups.get(membershipKey(entry))?.done === false;
     const viewing = [...views.values()].some(
       (view) =>
         view.channelId === channelId &&
@@ -3030,8 +3027,10 @@ export function createUnread({
     // reads a broadcast only by its root, so fetch a root the sampled window
     // dropped for a followed thread or for an unread reply in it that lights
     // activity or shows in the timeline.
+    const branch = quietBranch(entry);
     const structuralRootId =
       !entry.rootId &&
+      (!branch || !unknownConversation(entry, dm)) &&
       (chosen(entry) === true ||
         ((activityEvidence(entry) || entry.broadcast) &&
           isUnread(entry, reads.state(), dm)))
@@ -3040,7 +3039,7 @@ export function createUnread({
     const structuralRecovery = structuralRootId !== undefined;
     const key = structuralRecovery
       ? `${conversationKey(channelId, structuralRootId)}:structure`
-      : conversationKey(channelId, parentId);
+      : membershipKey(entry, branch);
     if (
       lookups.has(key) ||
       (!structuralRecovery &&
@@ -3063,10 +3062,11 @@ export function createUnread({
     if (rootId && !structural(rootId)) ids.add(rootId);
     queued.set(key, {
       channelId,
-      parentId: structuralRootId ?? parentId,
+      parentId: structuralRootId ?? branch?.id ?? parentId,
       rootId,
       ids,
       structuralOnly: structuralRecovery,
+      branchId: branch?.id,
     });
     if (scheduled || retry) return;
     scheduled = true;
@@ -3105,10 +3105,22 @@ export function createUnread({
     }
   }
   const contentKinds = [9, 40002, 40008];
-  type Target = { parentId: string; rootId: string | undefined };
-  /** The viewer's reply decides this lookup: it answers the parent, or is
-   * anywhere in the parent's thread. */
-  const decides = (event: RelayEvent, { parentId, rootId }: Target) => {
+  type Target = {
+    channelId: string;
+    parentId: string;
+    rootId: string | undefined;
+    branchId: string | undefined;
+  };
+  /** A quiet lookup needs a reply in that branch. Ordinary lookups accept
+   * any reply to the parent or in its thread. */
+  const decides = (
+    event: RelayEvent,
+    { channelId, parentId, rootId, branchId }: Target,
+  ) => {
+    if (branchId)
+      return (
+        quietBranchRoot(event, channelId, rootId ?? parentId)?.id === branchId
+      );
     const reference = threadReference(event);
     return (
       reference !== undefined &&
@@ -3262,32 +3274,31 @@ export function createUnread({
         const mine = replies.filter(
           (event) => event.pubkey === viewer && live(event),
         );
-        for (const target of parents) {
+        for (const [key, target] of chunk) {
           if (target.structuralOnly) {
-            remember(
-              `${conversationKey(channelId, target.parentId)}:structure`,
-              {
-                channelId,
-                done: true,
-                evidence: undefined,
-                more: false,
-              },
-            );
+            remember(key, {
+              channelId,
+              done: true,
+              evidence: undefined,
+              more: false,
+            });
             continue;
           }
           const found = mine.filter((event) => decides(event, target));
           // The viewer's own parent or root, live and in this channel.
-          const authored = [target.parentId, target.rootId].flatMap((id) => {
-            const event = id === undefined ? undefined : structural(id);
-            return event?.pubkey === viewer && live(event) ? [event] : [];
-          });
+          const authored = target.branchId
+            ? []
+            : [target.parentId, target.rootId].flatMap((id) => {
+                const event = id === undefined ? undefined : structural(id);
+                return event?.pubkey === viewer && live(event) ? [event] : [];
+              });
           const lookup: Lookup = {
             channelId,
             done: true,
             evidence: undefined,
             more: found.length + authored.length > 1,
           };
-          remember(conversationKey(channelId, target.parentId), lookup);
+          remember(key, lookup);
           // The viewer's own parent or root is the witness when there is one:
           // it may come from the structural cache, which a later lookup
           // reuses, so its deletion must stay observable. Replies are always
@@ -3299,6 +3310,24 @@ export function createUnread({
           );
           const chosen = authored[0] ?? newest;
           if (chosen) witness(lookup, chosen);
+        }
+        // Fetching a missing parent can reveal a quiet branch for the first
+        // time. Keep its witness independently of the ordinary root witness.
+        for (const reply of mine) {
+          const rootId = threadReference(reply)?.rootId;
+          if (!rootId) continue;
+          const branch = quietBranchRoot(reply, channelId, rootId);
+          if (!branch) continue;
+          const key = branchKey(channelId, branch.id);
+          const lookup = lookups.get(key) ?? {
+            channelId,
+            done: true,
+            evidence: undefined,
+            more: false,
+          };
+          if (!lookup.done) continue;
+          remember(key, lookup);
+          witness(lookup, reply);
         }
         indexed = false;
         // A background lookup, not a user action: its batches share one

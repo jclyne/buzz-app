@@ -8954,3 +8954,58 @@ it("keeps a quiet branch off the parent follow while counting the requester's an
   });
   expect(attention(unrelated).unread).toBe(false);
 });
+
+it.each([true, false])(
+  "recovers a quiet branch witness without joining a sibling (branch retained: %s)",
+  async (retained) => {
+    const h = setup();
+    h.grant("room");
+    const root = message(h.viewer, "room", "Discussion", 11);
+    const ask = (time: number) =>
+      message(h.alice, "room", "Check", time, [
+        ["e", root.id, "", "reply"],
+        ["buzz:subthread-audience", "agents", "participants"],
+      ]);
+    const branch = ask(12);
+    const other = ask(13);
+    const under = (parent: RelayEvent) => [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ];
+    const answer = message(h.alice, "room", "Answer", 14, under(branch));
+    const joined = message(
+      h.viewer,
+      "room",
+      "Follow up",
+      15,
+      under(retained ? answer : branch),
+    );
+    const ordinary = message(h.viewer, "room", "Main thread", 16, under(root));
+    const update = message(h.alice, "room", "Update", 17, under(branch));
+    const unrelated = message(h.alice, "room", "Other", 18, under(other));
+    h.query.mockImplementation(async (filters) =>
+      filters.some((filter) => filter.ids?.includes(root.id))
+        ? [root, branch]
+        : filters.some(
+              (filter) =>
+                filter.authors?.includes(h.viewer.pubkey) &&
+                filter["#e"]?.includes(root.id),
+            )
+          ? [ordinary, joined]
+          : [],
+    );
+    h.emit([...(retained ? [branch, answer] : []), other, update, unrelated]);
+    const attention = (event: RelayEvent) =>
+      h.session.unread.attention("room", event.id);
+    expect(attention(update).pending).toBe(true);
+    expect(attention(unrelated).pending).toBe(true);
+    await vi.waitFor(() => {
+      expect(attention(update)).toMatchObject({
+        category: "thread",
+        unread: true,
+      });
+      expect(attention(unrelated).pending).toBeUndefined();
+      expect(attention(unrelated).unread).toBe(false);
+    });
+  },
+);
