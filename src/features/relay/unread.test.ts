@@ -9009,3 +9009,48 @@ it.each([true, false])(
     });
   },
 );
+
+it.each(["quiet", "ordinary", "unavailable"])(
+  "checks missing ancestry before honoring a retained root follow (%s parent)",
+  async (parentKind) => {
+    const quiet = parentKind === "quiet";
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const h = setup();
+    h.grant("room");
+    const root = message(h.alice, "room", "Discussion", 11);
+    const ask = message(h.alice, "room", "Check", 12, [
+      ["e", root.id, "", "reply"],
+      ...(quiet ? [["buzz:subthread-audience", "agents", "participants"]] : []),
+    ]);
+    const under = (parent: RelayEvent) => [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ];
+    const answer = message(h.alice, "room", "Answer", 13, under(ask));
+    const update = message(h.alice, "room", "Update", 14, under(answer));
+    h.query.mockImplementation(async (filters) =>
+      parentKind !== "unavailable" &&
+      filters.some((filter) => filter.ids?.includes(ask.id))
+        ? [ask]
+        : [],
+    );
+    h.emit([root]);
+    await h.session.unread.follow("room", root.id, true);
+    h.emit([update, answer]);
+    const attention = () => h.session.unread.attention("room", update.id);
+    expect(attention().pending).toBe(true);
+    expect(attention().unread).toBe(false);
+    await vi.waitFor(() => {
+      expect(attention().pending).toBeUndefined();
+      expect(attention().unread).toBe(!quiet);
+      expect(attention().category).toBe(quiet ? undefined : "thread");
+    });
+  },
+);

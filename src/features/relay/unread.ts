@@ -1249,9 +1249,11 @@ export function createUnread({
     threadRootId === undefined
       ? undefined
       : choices().get(conversationKey(channelId, threadRootId));
+  const ancestryKey = (channel: string, id: string) =>
+    `${conversationKey(channel, id)}:ancestry`;
   // Resolve the same nearest branch for the viewer's replies and incoming
   // messages. A nested reply joins siblings too, up to a delivery override.
-  function quietBranchRoot(event: RelayEvent, channel: string, rootId: string) {
+  function branchAncestry(event: RelayEvent, channel: string, rootId: string) {
     let current: RelayEvent | undefined = event;
     for (let depth = 0; current && depth < 32; depth++) {
       const reference = threadReference(current);
@@ -1266,8 +1268,20 @@ export function createUnread({
         return audience.delivery === "participants" ? current : undefined;
       if (reference.parentId === reference.rootId) break;
       current = structural(reference.parentId);
+      // A missing intermediate parent may carry a delivery override. Only
+      // fall back to ordinary delivery after an unsuccessful parent read.
+      if (
+        !current &&
+        !lookups.get(conversationKey(channel, reference.parentId))?.done &&
+        !lookups.get(ancestryKey(channel, reference.parentId))?.done
+      )
+        return { missing: reference.parentId };
     }
     return undefined;
+  }
+  function quietBranchRoot(event: RelayEvent, channel: string, rootId: string) {
+    const branch = branchAncestry(event, channel, rootId);
+    return branch && "missing" in branch ? undefined : branch;
   }
   function joinThread(event: RelayEvent, channel: string, rootId?: string) {
     ownThreads.add(conversationKey(channel, rootId ?? event.id));
@@ -1279,16 +1293,21 @@ export function createUnread({
   const quietBranch = (entry: Evidence) => {
     if (!entry.threadRootId || entry.broadcast || entry.mentioned)
       return undefined;
-    return quietBranchRoot(entry.event, entry.channelId, entry.threadRootId);
+    return branchAncestry(entry.event, entry.channelId, entry.threadRootId);
   };
   // A positive parent lookup can be backed by any reply in the thread.
   // A quiet branch needs its own witness and its own negative cache.
   const branchKey = (channel: string, id: string) =>
     `${conversationKey(channel, id)}:branch`;
-  const membershipKey = (entry: Evidence, branch = quietBranch(entry)) =>
-    branch
-      ? branchKey(entry.channelId, branch.id)
-      : conversationKey(entry.channelId, entry.parentId ?? "");
+  const membershipKey = (entry: Evidence, branch = quietBranch(entry)) => {
+    if (!branch) return conversationKey(entry.channelId, entry.parentId ?? "");
+    if ("id" in branch) return branchKey(entry.channelId, branch.id);
+    // Ordinary membership reads already fetch the parent. Reuse their key
+    // so a full window drains even when the structural cache evicts it.
+    return chosen(entry) === true
+      ? ancestryKey(entry.channelId, branch.missing)
+      : conversationKey(entry.channelId, branch.missing);
+  };
   /** The reply is in a conversation the viewer is part of in its own channel:
    * the viewer follows its thread, or (without an explicit choice) wrote or
    * replied anywhere in that thread, wrote the parent, or also replied to the
@@ -1300,6 +1319,7 @@ export function createUnread({
     const { parentId, channelId, threadRootId } = entry;
     if (!parentId) return false;
     const branch = quietBranch(entry);
+    if (branch && "missing" in branch) return false;
     if (branch)
       return (
         chosen(entry) !== false &&
@@ -3058,15 +3078,20 @@ export function createUnread({
     // written it) and its replies are asked for (the viewer may have replied
     // on another branch).
     const rootId = threadRootId === parentId ? undefined : threadRootId;
-    const ids = new Set(structuralRecovery ? [structuralRootId] : [parentId]);
+    const missing = branch && "missing" in branch ? branch.missing : undefined;
+    const branchId = branch && "id" in branch ? branch.id : undefined;
+    const ids = new Set([structuralRootId ?? missing ?? parentId]);
     if (rootId && !structural(rootId)) ids.add(rootId);
     queued.set(key, {
       channelId,
-      parentId: structuralRootId ?? branch?.id ?? parentId,
+      parentId: structuralRootId ?? missing ?? branchId ?? parentId,
       rootId,
       ids,
-      structuralOnly: structuralRecovery,
-      branchId: branch?.id,
+      // A follower only needs the ancestor first. If it reveals a quiet
+      // branch, its own lookup will check for participation.
+      structuralOnly:
+        structuralRecovery || (missing !== undefined && chosen(entry) === true),
+      branchId,
     });
     if (scheduled || retry) return;
     scheduled = true;
