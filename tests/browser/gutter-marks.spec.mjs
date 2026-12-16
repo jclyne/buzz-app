@@ -40,7 +40,9 @@ for (const density of ["default", "compact"]) {
   }) => {
     if (density === "compact") await page.clock.install();
     await page.setViewportSize({ width: 860, height: 700 });
-    await page.goto(`/tests/fixtures/activity-groups.html?thread-title&gutter`);
+    await page.goto(
+      `/tests/fixtures/activity-groups.html?thread-title&gutter&profiles`,
+    );
     await page
       .getByRole("button", {
         name: density === "compact" ? "Compact" : "Bubbles",
@@ -181,7 +183,13 @@ for (const density of ["default", "compact"]) {
     if (density === "default") await page.keyboard.press(tab);
     await page.keyboard.press(tab);
     const tray = history.locator("[data-gutter-tray]");
-    await expect(tray.locator("[data-message-avatar]")).toHaveCount(3);
+    for (const name of [
+      /^Thread by Jordan: Thread title fixture/,
+      /^Thread by Jordan: Second thread title/,
+      /^Thread by Avery: Third title/,
+    ]) {
+      await expect(tray.getByRole("button", { name })).toBeVisible();
+    }
     await expect(
       tray.getByRole("button", { name: "More message actions" }).first(),
     ).toBeFocused();

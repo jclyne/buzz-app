@@ -57,13 +57,14 @@ const sourceDetails = metadata(
 const sourceRoster = roster(relay, source, [viewer.pubkey]);
 const sampleThumb =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='6' fill='%234f46e5'/%3E%3Ccircle cx='13' cy='13' r='4' fill='%23ffffff' fill-opacity='0.85'/%3E%3Cpath d='M4 28l9-9 6 6 5-5 8 8v4H4z' fill='%23ffffff' fill-opacity='0.6'/%3E%3C/svg%3E";
-const fixtureProfiles = liveArrivals
-  ? [
-      profile(viewer, { name: "Jordan" }),
-      profile(agentKey, { name: "Avery", is_agent: true }),
-      profile(peerTwoKey, { name: "Morgan" }),
-    ]
-  : [];
+const fixtureProfiles =
+  liveArrivals || new URLSearchParams(location.search).has("profiles")
+    ? [
+        profile(viewer, { name: "Jordan" }),
+        profile(agentKey, { name: "Avery", is_agent: true }),
+        profile(peerTwoKey, { name: "Morgan" }),
+      ]
+    : [];
 const owner = createRelaySession({
   viewer: viewer.pubkey,
   relayAuthor: relay.pubkey,
@@ -76,7 +77,7 @@ const owner = createRelaySession({
       ),
     ),
 });
-if (liveArrivals) {
+if (fixtureProfiles.length) {
   void owner.session.profiles.ensure(
     [viewer.pubkey, agentKey.pubkey, peerTwoKey.pubkey],
     "foreground",
