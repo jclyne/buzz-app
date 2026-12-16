@@ -1,5 +1,10 @@
-/** Where one community's `/buzz/v1` activity list and carryover flags are kept
- * across restarts. */
+/** Where one community's `/buzz/v1` activity list, carryover flags, and queued
+ * writes are kept across restarts. The list cache lives in IndexedDB (off the
+ * origin-shared `localStorage` quota); tiny monotone flags and the bounded
+ * write queue remain in separate `localStorage` keys. */
+
+import { byteSize } from "./budget";
+import { createCacheDatabase } from "./cache-idb";
 
 /** Whether the carryover and mute move ran, kept apart from the list: a
  * corrupt or forgotten list never loses them, and they only ever turn on. */
@@ -10,20 +15,42 @@ export interface ActivityFlagStorage {
 }
 
 export interface ActivityStorage {
-  load(): unknown;
+  load(): unknown | Promise<unknown>;
   /** False when the list could not be saved. */
-  save(value: unknown): boolean;
+  save(value: unknown): boolean | Promise<boolean>;
   /** Forgets the list only, never `flags` or `queue`. */
-  clear(): void;
+  clear(): void | Promise<void>;
+  close?(): void;
   flags?: ActivityFlagStorage | undefined;
   /** Pending read-state writes (`held` read marks and `pendingMutes`), kept
    * apart from durable one-time carryover `flags`. */
   queue?: ActivityFlagStorage | undefined;
 }
 
+const ACTIVITY_DB = "buzz-activity-list-v1";
+const ACTIVITY_STORE = "lists";
 const activityStorageKey = (scope: string) => `buzz-activity-v2:${scope}`;
 const activityFlagsKey = (scope: string) => `buzz-activity-flags-v1:${scope}`;
 const activityQueueKey = (scope: string) => `buzz-activity-queue-v1:${scope}`;
+
+type SavedListRecord = {
+  scope: string;
+  bytes: number;
+  value: unknown;
+};
+
+function hasIndexedDb() {
+  return (
+    typeof indexedDB !== "undefined" && typeof indexedDB.open === "function"
+  );
+}
+
+function openActivityDatabase() {
+  return createCacheDatabase(ACTIVITY_DB, 1, (db) => {
+    if (!db.objectStoreNames.contains(ACTIVITY_STORE))
+      db.createObjectStore(ACTIVITY_STORE, { keyPath: "scope" });
+  });
+}
 
 function safeLoad(key: string): unknown {
   try {
@@ -45,21 +72,80 @@ function safeSave(key: string, value: unknown): boolean {
   }
 }
 
-/** `localStorage` under one partition; a full or blocked store keeps the list
- * in memory only. */
+function safeRemove(key: string) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(key);
+  } catch {
+    // Unavailable storage holds nothing to remove.
+  }
+}
+
+/** Browser storage under one partition: the activity list lives in IndexedDB
+ * when available (migrating and clearing any legacy `buzz-activity-v2:*`
+ * `localStorage` entry) so a 5,000-row list never starves `localStorage`
+ * quota. Falls back to `localStorage` only where `indexedDB` is absent. */
 export function browserActivityStorage(scope: string): ActivityStorage {
   const listKey = activityStorageKey(scope);
   const flagsKey = activityFlagsKey(scope);
   const queueKey = activityQueueKey(scope);
+  let db: ReturnType<typeof openActivityDatabase> | undefined;
+  const database = () => {
+    db ??= openActivityDatabase();
+    return db;
+  };
   return {
-    load: () => safeLoad(listKey),
-    save: (value) => safeSave(listKey, value),
-    clear() {
+    load() {
+      if (!hasIndexedDb()) return safeLoad(listKey);
+      return database()
+        .transact<unknown>("readonly", ACTIVITY_STORE, (tx, done, then) => {
+          const store = tx.objectStore(ACTIVITY_STORE);
+          then(store.get(scope), (record: SavedListRecord | undefined) => {
+            if (record !== undefined) {
+              safeRemove(listKey);
+              done(record.value);
+              return;
+            }
+            const legacy = safeLoad(listKey);
+            if (legacy != null) safeRemove(listKey);
+            done(legacy ?? null);
+          });
+        })
+        .catch(() => safeLoad(listKey));
+    },
+    save(value) {
+      if (!hasIndexedDb()) return safeSave(listKey, value);
+      safeRemove(listKey);
+      let bytes = 0;
       try {
-        forgetActivityList(scope);
+        bytes = byteSize(value);
       } catch {
-        // Unavailable storage holds nothing to forget.
+        return false;
       }
+      return database()
+        .transact<boolean>("readwrite", ACTIVITY_STORE, (tx, done) => {
+          tx.objectStore(ACTIVITY_STORE).put({
+            scope,
+            bytes,
+            value,
+          } satisfies SavedListRecord);
+          done(true);
+        })
+        .catch(() => false);
+    },
+    clear() {
+      safeRemove(listKey);
+      if (!hasIndexedDb()) return;
+      return database()
+        .transact<void>("readwrite", ACTIVITY_STORE, (tx, done) => {
+          tx.objectStore(ACTIVITY_STORE).delete(scope);
+          done(undefined);
+        })
+        .catch(() => {});
+    },
+    close() {
+      db?.close();
+      db = undefined;
     },
     flags: {
       load: () => safeLoad(flagsKey),
@@ -72,19 +158,57 @@ export function browserActivityStorage(scope: string): ActivityStorage {
   };
 }
 
+/** Bytes saved in IndexedDB for this partition's activity list cache. */
+export async function activityCacheUsage(scope: string): Promise<number> {
+  if (!hasIndexedDb()) return 0;
+  const db = openActivityDatabase();
+  try {
+    return await db.transact<number>(
+      "readonly",
+      ACTIVITY_STORE,
+      (tx, done, then) => {
+        then(
+          tx.objectStore(ACTIVITY_STORE).get(scope),
+          (record: SavedListRecord | undefined) => {
+            done(
+              typeof record?.bytes === "number" && Number.isFinite(record.bytes)
+                ? Math.max(0, record.bytes)
+                : 0,
+            );
+          },
+        );
+      },
+    );
+  } catch {
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 /** Clear cache: forget the saved list so the next read starts from page one,
  * keeping carryover flags and queued writes intact so one-time carryover never
  * reruns. */
-export function forgetActivityList(scope: string) {
-  if (typeof localStorage === "undefined") return;
-  localStorage.removeItem(activityStorageKey(scope));
+export async function forgetActivityList(scope: string): Promise<void> {
+  if (typeof localStorage !== "undefined")
+    localStorage.removeItem(activityStorageKey(scope));
+  if (!hasIndexedDb()) return;
+  const db = openActivityDatabase();
+  try {
+    await db.transact<void>("readwrite", ACTIVITY_STORE, (tx, done) => {
+      tx.objectStore(ACTIVITY_STORE).delete(scope);
+      done(undefined);
+    });
+  } finally {
+    db.close();
+  }
 }
 
 /** Sign-out and partition erase: forget the saved list, carryover flags, and
  * queued writes for this partition. */
-export function purgeActivityStorage(scope: string) {
+export async function purgeActivityStorage(scope: string): Promise<void> {
+  await forgetActivityList(scope);
   if (typeof localStorage === "undefined") return;
-  localStorage.removeItem(activityStorageKey(scope));
   localStorage.removeItem(activityFlagsKey(scope));
   localStorage.removeItem(activityQueueKey(scope));
 }

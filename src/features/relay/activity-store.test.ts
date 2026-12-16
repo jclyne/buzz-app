@@ -10,6 +10,7 @@ import {
   WRITE_COALESCE_MS,
 } from "./activity-store";
 import {
+  activityCacheUsage,
   browserActivityStorage,
   forgetActivityList,
   purgeActivityStorage,
@@ -1444,7 +1445,7 @@ test("trims list to LIST_MAX_ROWS evicting oldest read unmuted rows on reads and
   expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
 });
 
-test("forgetActivityList and purgeActivityStorage propagate removeItem errors", () => {
+test("forgetActivityList and purgeActivityStorage propagate removeItem errors", async () => {
   vi.stubGlobal("localStorage", {
     getItem: () => null,
     setItem: () => {},
@@ -1452,8 +1453,12 @@ test("forgetActivityList and purgeActivityStorage propagate removeItem errors", 
       throw new Error("storage blocked");
     },
   });
-  expect(() => forgetActivityList("partition")).toThrow("storage blocked");
-  expect(() => purgeActivityStorage("partition")).toThrow("storage blocked");
+  await expect(forgetActivityList("partition")).rejects.toThrow(
+    "storage blocked",
+  );
+  await expect(purgeActivityStorage("partition")).rejects.toThrow(
+    "storage blocked",
+  );
 });
 
 test("healthSnapshot tracks write outcomes, read counts, Retry-After, and settle_ms latency", async () => {
@@ -2031,4 +2036,168 @@ test("live observe() ignores a reply whose channelId does not match the listed t
   expect(store.snapshot().rows.get(`thread:${ROOT}`)?.preview?.id).toBe(
     hex("a"),
   );
+});
+
+test("no-change since reads skip list persistence while changed reads persist", async () => {
+  const base = memoryStorage();
+  let listSaves = 0;
+  const storage = {
+    ...base,
+    save: (value: unknown) => {
+      listSaves++;
+      return base.save(value);
+    },
+  };
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync();
+  expect(listSaves).toBe(1);
+
+  // No-change since read advances in-memory marker without rewriting the list cache.
+  relay.read({ rows: [], removed: [], totals: null, marker: "100.6" });
+  await store.sync();
+  expect(listSaves).toBe(1);
+
+  // Next since read uses the updated in-memory marker and persists once a row changes.
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false })],
+    removed: [],
+    totals: totals({ channel: 0 }),
+    marker: "100.7",
+  });
+  await store.sync();
+  expect(relay.reads()[2]?.path).toBe("/me/activity?since=100.6");
+  expect(listSaves).toBe(2);
+});
+
+test("browserActivityStorage uses IndexedDB off localStorage, hydrates before first sync, migrates legacy list, and clears/purges cleanly", async () => {
+  const idbRows = new Map<string, unknown>();
+  const lsValues = new Map<string, string>();
+  let closedCount = 0;
+  stubStorage(lsValues);
+  vi.stubGlobal("indexedDB", {
+    open() {
+      const storeNames = new Set<string>();
+      const db = {
+        objectStoreNames: { contains: (name: string) => storeNames.has(name) },
+        createObjectStore: (name: string) => {
+          storeNames.add(name);
+          return {};
+        },
+        close: () => {
+          closedCount++;
+        },
+        transaction: () => {
+          const tx = {
+            error: null,
+            abort: () => {},
+            oncomplete: () => {},
+            onabort: () => {},
+            onerror: () => {},
+            objectStore: () => ({
+              get(key: string) {
+                const req = {
+                  result: idbRows.get(key),
+                  onsuccess: () => {},
+                };
+                queueMicrotask(() => {
+                  req.onsuccess();
+                  tx.oncomplete();
+                });
+                return req;
+              },
+              put(record: { scope: string }) {
+                idbRows.set(record.scope, record);
+                queueMicrotask(() => tx.oncomplete());
+                return {};
+              },
+              delete(key: string) {
+                idbRows.delete(key);
+                queueMicrotask(() => tx.oncomplete());
+                return {};
+              },
+            }),
+          };
+          return tx;
+        },
+      };
+      const req = {
+        result: db,
+        onupgradeneeded: () => {},
+        onsuccess: () => {},
+        onerror: () => {},
+        onblocked: () => {},
+      };
+      queueMicrotask(() => {
+        req.onupgradeneeded();
+        req.onsuccess();
+      });
+      return req;
+    },
+  });
+
+  const scope = "part-idb";
+  // Seed a legacy localStorage list entry: loading migrates it and deletes the localStorage key.
+  lsValues.set(
+    `buzz-activity-v2:${scope}`,
+    JSON.stringify({
+      v: 1,
+      marker: "100.5",
+      rows: [conversationRow(CHANNEL, { unread: true })],
+      totals: totals({ channel: 1 }),
+    }),
+  );
+
+  const storage = browserActivityStorage(scope);
+  const relay = scriptedRelay();
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false })],
+    removed: [],
+    totals: totals({ channel: 0 }),
+    marker: "100.6",
+  });
+  const store = createTestStore({
+    host: relay.host,
+    storage,
+    carried: true,
+    nipRsSettled: true,
+  });
+  // Calling sync() immediately awaits async IDB hydration and issues a `since` read, not a full fill.
+  await store.sync();
+  expect(relay.reads()).toHaveLength(1);
+  expect(relay.reads()[0]?.path).toBe("/me/activity?since=100.5");
+  expect(lsValues.has(`buzz-activity-v2:${scope}`)).toBe(false);
+  await vi.waitFor(() => expect(idbRows.has(scope)).toBe(true));
+  expect(await activityCacheUsage(scope)).toBeGreaterThan(0);
+
+  storage.flags?.save({ v: 1, carried: true, mutesMoved: true });
+  storage.queue?.save({ v: 1, pendingMutes: { [CHANNEL]: "muted" } });
+
+  // Clear cache forgets only the IDB list, preserving flags and queue.
+  await forgetActivityList(scope);
+  expect(idbRows.has(scope)).toBe(false);
+  expect(storage.flags?.load()).toEqual({
+    v: 1,
+    carried: true,
+    mutesMoved: true,
+  });
+  expect(storage.queue?.load()).toEqual({
+    v: 1,
+    pendingMutes: { [CHANNEL]: "muted" },
+  });
+
+  // Partition erase removes IDB list, flags, and queue.
+  await storage.save({ v: 1, marker: "100.6", rows: [], totals: totals() });
+  await purgeActivityStorage(scope);
+  expect(idbRows.has(scope)).toBe(false);
+  expect(lsValues.size).toBe(0);
+
+  store.dispose();
+  expect(closedCount).toBeGreaterThan(0);
 });

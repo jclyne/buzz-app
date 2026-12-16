@@ -5,7 +5,11 @@ import { relayPartition } from "./partition";
 import { clearNativeMedia, nativeMediaUsage } from "./native";
 import { createHeadPersistence } from "./persistence";
 import { purgeReadStateStorage } from "./read-state-storage";
-import { forgetActivityList, purgeActivityStorage } from "./activity-storage";
+import {
+  activityCacheUsage,
+  forgetActivityList,
+  purgeActivityStorage,
+} from "./activity-storage";
 import { purgeSoloModelPicks } from "../messages/solo-model-picks-storage";
 
 type Attempt = (store: string, work: () => Promise<void>) => Promise<void>;
@@ -40,12 +44,14 @@ export async function purgeRelayCache(
 export async function relayCacheUsage(origin: string, viewer: string) {
   const heads = createHeadPersistence(viewer, origin);
   try {
-    const [saved, images, usage] = await Promise.all([
+    const partition = relayPartition(origin, viewer);
+    const [saved, images, usage, activity] = await Promise.all([
       typeof indexedDB === "undefined" ? 0 : (heads.usage?.() ?? 0),
       nativeMediaUsage(origin),
-      usageCacheSize(relayPartition(origin, viewer)),
+      usageCacheSize(partition),
+      activityCacheUsage(partition),
     ]);
-    return saved + (images ?? 0) + usage;
+    return saved + (images ?? 0) + usage + activity;
   } finally {
     heads.close();
   }

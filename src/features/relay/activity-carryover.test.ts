@@ -400,7 +400,7 @@ it("store.carry refuses non-carryover intents", async () => {
   ).rejects.toThrow("Only carryover and mute intents skip the hold");
 });
 
-it("forgetActivityList keeps carryover flags while purgeActivityStorage removes both list and flags", () => {
+it("forgetActivityList keeps carryover flags while purgeActivityStorage removes both list and flags", async () => {
   const values = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => values.get(key) ?? null,
@@ -408,18 +408,18 @@ it("forgetActivityList keeps carryover flags while purgeActivityStorage removes 
     removeItem: (key: string) => void values.delete(key),
   });
   const storage = browserActivityStorage("part-1");
-  storage.save({ v: 1, marker: "1.0", rows: [], totals: totals() });
+  await storage.save({ v: 1, marker: "1.0", rows: [], totals: totals() });
   storage.flags?.save({ v: 1, carried: true, mutesMoved: true });
 
-  forgetActivityList("part-1");
-  expect(storage.load()).toBeNull();
+  await forgetActivityList("part-1");
+  expect(await storage.load()).toBeNull();
   expect(storage.flags?.load()).toEqual({
     v: 1,
     carried: true,
     mutesMoved: true,
   });
 
-  purgeActivityStorage("part-1");
+  await purgeActivityStorage("part-1");
   expect(storage.flags?.load()).toBeNull();
   expect(values.size).toBe(0);
 });

@@ -114,11 +114,11 @@ function retryAfter(response: Response, now: number) {
   return Number.isFinite(date) ? Math.max(0, date - now) : 0;
 }
 
-/** The saved list, parsed again as a relay page, or undefined when it is
- * missing or unreadable (the next start reads page one). */
-function loadSaved(storage: ActivityStorage): ActivityPage | undefined {
+/** Parse a loaded storage record as a relay page, or undefined when missing or
+ * unreadable (the next start reads page one). */
+function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
   try {
-    const raw = storage.load() as Record<string, unknown> | undefined;
+    const raw = rawValue as Record<string, unknown> | undefined;
     if (raw?.v !== 1 || typeof raw.marker !== "string") return;
     return parseActivityPage(
       {
@@ -131,6 +131,14 @@ function loadSaved(storage: ActivityStorage): ActivityPage | undefined {
   } catch {
     return;
   }
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
 }
 
 const HEX_64 = /^[0-9a-f]{64}$/;
@@ -656,6 +664,7 @@ export class ActivityStore {
    * detect health updates in O(1) without calling `snapshot()`. */
   private healthSeq = 0;
   private writing: Promise<unknown> = Promise.resolve();
+  private hydrated: Promise<void> | undefined;
   private state: ActivityState | undefined;
   private readonly lifetime = new AbortController();
   private readonly listeners = new Set<() => void>();
@@ -693,9 +702,34 @@ export class ActivityStore {
       if (queue.migratedLegacy) this.persistFlags();
     }
     this.nipRsSettled = nipRsSettled;
-    const saved = loadSaved(storage);
-    this.list = new ActivityList(saved);
-    this.status = saved ? "ready" : "empty";
+    let rawSaved: unknown;
+    try {
+      rawSaved = storage.load();
+    } catch {
+      rawSaved = undefined;
+    }
+    if (isPromiseLike(rawSaved)) {
+      this.list = new ActivityList();
+      this.status = "empty";
+      const epoch = this.epoch;
+      this.hydrated = Promise.resolve(rawSaved)
+        .then((loaded) => {
+          if (this.closed || epoch !== this.epoch || this.refreshed) return;
+          const saved = parseSavedPage(loaded);
+          if (!saved || this.list.marker !== null) return;
+          this.list = new ActivityList(saved);
+          this.status = "ready";
+          this.emit();
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.hydrated = undefined;
+        });
+    } else {
+      const saved = parseSavedPage(rawSaved);
+      this.list = new ActivityList(saved);
+      this.status = saved ? "ready" : "empty";
+    }
   }
 
   get relayStatus(): ActivityStatus {
@@ -1127,17 +1161,19 @@ export class ActivityStore {
     if (ok) this.clearedPendingMutes.clear();
   }
 
-  private persist() {
+  private persist(saveList = true) {
     if (this.closed) return;
     if (this.flagsOwed) this.persistFlags();
     if (this.queueOwed) this.persistQueue();
-    if (this.list.marker === null) return;
-    this.storage.save({
-      v: 1,
-      marker: this.list.marker,
-      rows: this.list.wire(),
-      totals: this.list.totals,
-    });
+    if (!saveList || this.list.marker === null) return;
+    void Promise.resolve(
+      this.storage.save({
+        v: 1,
+        marker: this.list.marker,
+        rows: this.list.wire(),
+        totals: this.list.totals,
+      }),
+    ).catch(() => false);
   }
 
   private async request(path: string, body?: unknown) {
@@ -1174,6 +1210,10 @@ export class ActivityStore {
       const seq = ++this.sinceStarted;
       const page = await this.readPage({ since: list.marker });
       if (!page.reset) {
+        const dirty =
+          page.rows.length > 0 ||
+          page.removed.length > 0 ||
+          page.totals !== null;
         list.apply(page);
         return {
           list,
@@ -1182,6 +1222,7 @@ export class ActivityStore {
           kind: "since" as const,
           resets: 0,
           changedRows: page.rows,
+          dirty,
         };
       }
       return {
@@ -1191,6 +1232,7 @@ export class ActivityStore {
         kind: "fill" as const,
         resets: 1,
         changedRows: undefined,
+        dirty: true,
       };
     }
     return {
@@ -1200,6 +1242,7 @@ export class ActivityStore {
       kind: "fill" as const,
       resets: 0,
       changedRows: undefined,
+      dirty: true,
     };
   }
 
@@ -1223,6 +1266,10 @@ export class ActivityStore {
 
   private async readAndApply() {
     const epoch = this.epoch;
+    if (this.hydrated) {
+      await this.hydrated;
+      if (this.closed || epoch !== this.epoch) return;
+    }
     try {
       const {
         list: next,
@@ -1231,6 +1278,7 @@ export class ActivityStore {
         kind,
         resets,
         changedRows,
+        dirty,
       } = await this.readOnce(this.list);
       // Cleared or closed meanwhile: this read was for what came before.
       if (this.closed || epoch !== this.epoch) return;
@@ -1245,7 +1293,7 @@ export class ActivityStore {
       this.retryAt = 0;
       this.lastReadSuccessAt = this.now();
       this.status = "ready";
-      this.persist();
+      this.persist(dirty);
       if (
         this.writesOpen &&
         this.held.length &&
@@ -1705,7 +1753,7 @@ export class ActivityStore {
     this.settleStarted.clear();
     this.list = new ActivityList();
     this.status = "empty";
-    this.storage.clear();
+    void Promise.resolve(this.storage.clear()).catch(() => {});
     if (ownIds.size || this.pendingPersistAdded.length) {
       for (const entry of this.pendingPersistAdded) ownIds.add(entry.id);
       this.pendingPersistAdded.length = 0;
@@ -1733,6 +1781,7 @@ export class ActivityStore {
     clearTimeout(this.retryTimer);
     this.lifetime.abort();
     this.listeners.clear();
+    this.storage.close?.();
   }
 }
 
