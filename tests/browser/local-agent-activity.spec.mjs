@@ -134,9 +134,20 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
   const waiting = secondRow.getByRole("button", {
     name: /^(View agent activity|Show activity history|Collapse activity history):/,
   });
-  await expect(waiting).toHaveAccessibleName(
-    /Local tester, Received · waiting to start/,
+  await page.waitForFunction(
+    (id) =>
+      window.localAgentFixture
+        .services()
+        .relay.snapshot()
+        .session.agentActivity.snapshot("alpha")
+        .local.some((row) => row.messageId === id && row.state === "waiting"),
+    second.id,
   );
+  await expect(secondRow).toBeVisible();
+  await expect(
+    thread.getByRole("button", { name: /^View agent activity:/ }),
+  ).toHaveAccessibleName(/Local tester, Starting/);
+  await expect(waiting).toHaveCount(0);
   const sidebar = page.locator(
     '[data-channel-id="alpha"] [data-channel-working]',
   );

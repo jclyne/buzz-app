@@ -1,6 +1,6 @@
 import { isStableArray } from "../../shared/freeze-array.ts";
 import type { ActivitySnapshot, ActivityTurn } from "./activity";
-import type { LocalWork } from "./local-activity";
+import { activityRank, type LocalWork } from "./local-activity";
 import { activityRecords, type ActivityRecord } from "./activity-records";
 import { terminalOutcome } from "./observer";
 import { freshTurnTriggers, turnTriggerIds } from "./turn-triggers";
@@ -120,6 +120,46 @@ export function triggeredAgents(
   return index;
 }
 
+// Every mounted message asks about the same snapshot. Index only live
+// presentation here: transcript, outcome and Stop still use exact requests.
+const indicators = new WeakMap<ActivitySnapshot, ReadonlySet<string>>();
+export function indicatorKeys(snapshot: ActivitySnapshot) {
+  const cached = indicators.get(snapshot);
+  if (cached) return cached;
+  const owners = new Map<string, { key: string; rank: number }>();
+  function claim(
+    { agent, channelId }: LocalWork | ActivityTurn,
+    root: string,
+    id: string,
+    rank = 0,
+  ) {
+    const scope = `${agent}\n${channelId}\n${root}`;
+    const prior = owners.get(scope);
+    if (!prior || rank > prior.rank)
+      owners.set(scope, { key: `${agent}\n${id}`, rank });
+  }
+  // A delivery can already be "working" while it waits to steer. Keep
+  // progress over an empty delivery. Routed siblings have distinct roots.
+  for (const row of snapshot.local ?? [])
+    if (row.state === "working" || row.state === "waiting")
+      claim(row, row.threadRootId, row.messageId, activityRank(row));
+  // Signed roots separate conversations sharing a turn. Until the messages
+  // arrive, use the observed root or the turn itself.
+  for (const turn of snapshot.turns) {
+    if (turn.state !== "working" || turn.ambiguous) continue;
+    if (turn.requests?.length) {
+      for (const request of turn.requests)
+        claim(turn, request.threadRootId, request.messageId);
+    } else {
+      const id = turn.triggeringEventIds?.[0];
+      if (id) claim(turn, turn.threadRootId ?? turn.turnId, id);
+    }
+  }
+  const keys = new Set([...owners.values()].map(({ key }) => key));
+  if (Object.isFrozen(snapshot)) indicators.set(snapshot, keys);
+  return keys;
+}
+
 function anchoredTriggers(parsed: readonly Parsed[]) {
   const cached = anchorTriggers.get(parsed);
   if (cached) return cached;
@@ -213,6 +253,7 @@ function sameEntries<T>(
 const sameTurn = (a: ActivityTurn, b: ActivityTurn) =>
   a.agent === b.agent &&
   a.turnId === b.turnId &&
+  a.threadRootId === b.threadRootId &&
   a.channelId === b.channelId &&
   a.triggeringEventIds === b.triggeringEventIds &&
   sameEntries(a.requests, b.requests) &&
@@ -247,7 +288,16 @@ export function sameRequestState(
       before.trimmed === after.trimmed &&
       !!before.turnsTrimmed === !!after.turnsTrimmed &&
       sameEntries(before.declined, after.declined) &&
-      sameEntries(before.local, after.local, sameLocalRequest) &&
+      sameEntries(
+        before.local,
+        after.local,
+        (a, b) =>
+          sameLocalRequest(a, b) &&
+          // A first step can transfer the indicator between busy deliveries.
+          (!!a.step === !!b.step ||
+            indicatorKeys(before).has(`${a.agent}\n${a.messageId}`) ===
+              indicatorKeys(after).has(`${b.agent}\n${b.messageId}`)),
+      ) &&
       sameEntries(before.turns, after.turns, sameTurn) &&
       (before.records === after.records ||
         sameEntries(

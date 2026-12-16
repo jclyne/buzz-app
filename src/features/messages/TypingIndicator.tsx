@@ -38,6 +38,7 @@ import {
 import {
   currentActivity,
   workingRequests,
+  workingIndicators,
   type CurrentActivity,
 } from "../agents/current-activity";
 import {
@@ -76,13 +77,13 @@ import styles from "./TypingIndicator.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 
 const noRows: readonly never[] = [];
-/** Mounted history presents every request this agent is working on here. */
+/** A mounted indicator covers the other mentions in its session too. */
 const presentsAllWork = (
   presented: ReadonlySet<string>,
-  ...[snapshot, agent, ...scope]: Parameters<typeof workingRequests>
+  ...[snapshot, agent, ...scope]: Parameters<typeof workingIndicators>
 ) => {
   if (!presented.size) return false;
-  const work = workingRequests(snapshot, agent, ...scope);
+  const work = workingIndicators(snapshot, agent, ...scope);
   return (
     !!work.length &&
     work.every((ids) => ids.some((id) => presented.has(`${agent}\n${id}`)))

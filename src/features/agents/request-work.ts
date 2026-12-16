@@ -6,6 +6,7 @@ import {
   requestActivity,
   requestActivityState,
   triggeredAgents,
+  indicatorKeys,
 } from "./request-activity";
 
 type Snapshot = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
@@ -96,6 +97,30 @@ function localRequests(
   // Several IDs can match: keep the snapshot's own order.
   if (ids.size > 1) hits.sort((a, b) => a.index - b.index);
   return hits.map((hit) => hit.entry);
+}
+
+/** Keep exact request evidence for outcomes and control, but give each
+ * local session or observed turn just one live row in its thread. */
+export function indicatorWork(
+  snapshot: Snapshot,
+  channelId: string,
+  messageId: string | readonly string[],
+) {
+  return requestWork(snapshot, channelId, messageId).filter((work) => {
+    if (work.state !== "working" && work.state !== "waiting") return true;
+    // Older observers can carry the triggers only in the raw start record.
+    if (
+      work.turns.some(
+        (turn) => turn.state === "working" && !turn.triggeringEventIds?.length,
+      )
+    )
+      return true;
+    const keys = indicatorKeys(snapshot);
+    const matches = (id: string) => keys.has(`${work.agent}\n${id}`);
+    return typeof messageId === "string"
+      ? matches(messageId)
+      : messageId.some(matches);
+  });
 }
 
 /** Only explicit triggering IDs associate work with a message. Typing is not

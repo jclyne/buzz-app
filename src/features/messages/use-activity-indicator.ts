@@ -7,8 +7,7 @@ import {
   useChannelTypingSubscription,
 } from "../relay/use-channel-typing";
 import { useChannelActivitySnapshot } from "../agents/use-channel-agent-activity";
-import { currentActivity, workingRequests } from "../agents/current-activity";
-import { localWorkMatchesThread } from "../agents/local-activity";
+import { currentActivity, workingIndicators } from "../agents/current-activity";
 import { useActivityTypingReplacement } from "../conversation/typing-presentation";
 
 const empty: readonly TypingEntry[] = [];
@@ -85,22 +84,9 @@ export function useActivityIndicator(
     if (!represented.has(agent) || !value.roots.some(matches)) return false;
     // Known local requests take precedence over conversation-only typing.
     // Yesterday's last activity row must not represent today's different turn.
-    const local = (activity?.local ?? []).filter(
-      (work) =>
-        work.agent === agent &&
-        work.channelId === row.channelId &&
-        (!row.threadRootId || localWorkMatchesThread(work, row.threadRootId)),
-    );
     if (!requestId) return true;
-    if (local.length)
-      return local.some(
-        (work) =>
-          requestIds.has(work.messageId) &&
-          (work.state === "waiting" || work.state === "working"),
-      );
-    // Likewise a known remote turn binds to its triggers; only work with no
-    // known request falls back to the conversation's scope.
-    const turns = workingRequests(
+    // Only work with no known request falls back to conversation scope.
+    const turns = workingIndicators(
       activity,
       agent,
       row.channelId,

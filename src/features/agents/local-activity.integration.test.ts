@@ -172,7 +172,7 @@ it("carries a verified mention through host handover into all three scopes witho
     live.receive([followup], { phase: "live", channelId: channel });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
     expect(messageActivity(snapshot(), channel, root.id)).toHaveLength(1);
-    expect(messageActivity(snapshot(), channel, followup.id)).toHaveLength(1);
+    expect(messageActivity(snapshot(), channel, followup.id)).toHaveLength(0);
     const first = run.mock.calls[0]?.[0];
     const second = run.mock.calls[1]?.[0];
     // A harness acknowledgment changes presentation only; execution still waits
@@ -187,10 +187,10 @@ it("carries a verified mention through host handover into all three scopes witho
       snapshot().local?.find((work) => work.messageId === id)?.stoppable;
     expect(stoppable(root.id)).toBe(true);
     expect(stoppable(followup.id)).toBe(true);
+    first.superseded();
     expect(
       messageActivity(snapshot(), channel, followup.id)[0]?.stoppable,
     ).toBe(true);
-    first.superseded();
     expect(stoppable(root.id)).toBeUndefined();
     await owner.session.agentActivity.interrupt(agent.pubkey, channel, root.id);
     expect(stopFirst).not.toHaveBeenCalled();

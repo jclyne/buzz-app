@@ -2830,12 +2830,16 @@ it("shows an agent's running work under the message its thread places it at, onc
     expect(cue()).toBeNull();
     expect([...joined]).toEqual(["second"]);
     expect(named("second")).toBeNull();
-    // A request queued behind that work has not started, so nothing posted
-    // answers it: it still says it was received.
-    act(() => void begin(next));
-    expect(under("queued")).toHaveAccessibleName(
-      "View agent activity: Blossom, Received · waiting to start",
-    );
+    // A queued mention and its delivery to the busy harness share the cue.
+    let queued!: ReturnType<typeof begin>;
+    act(() => {
+      queued = begin(next);
+    });
+    expect(under("queued")).toBeNull();
+    expect(cue()).toBeNull();
+    act(() => queued.started());
+    expect(under("queued")).toBeNull();
+    expect(cue()).toBeNull();
     expect(under("second")).toHaveAccessibleName(
       "View agent activity: Blossom, Reading file.ts",
     );
@@ -2861,6 +2865,7 @@ it("shows an agent's running work under the message its thread places it at, onc
     view.rerender(ui([A], "second"));
     expect(under("second")).not.toBeNull();
     expect([...joined]).toEqual(["second"]);
+    act(() => queued.finish({ ok: true }));
     act(() => work.finish({ ok: false, error: "Provider unavailable" }));
     expect(
       within(screen.getByTestId("request")).getByText("Couldn’t finish"),
@@ -2968,6 +2973,48 @@ const dotsOn = (id: string) =>
   );
 const workingCue = () =>
   screen.queryByRole("button", { name: /Activity: .*working/ });
+
+it("shows one indicator for four mentions in a turn and clears each agent independently", () => {
+  const f = fixture();
+  const t = threadParts(f);
+  const ids = [root, next, "3".repeat(64), "4".repeat(64)];
+  const view = render(
+    <ActivityIndicatorPresentation>
+      {ids.map((id) => (
+        <div key={id}>{t.accessory({ ...t.followUp, id })}</div>
+      ))}
+      {t.tail}
+    </ActivityIndicatorPresentation>,
+  );
+  try {
+    const bubbles = () =>
+      screen.queryAllByRole("button", { name: /^View agent activity:/ });
+    f.send(A, "run", 1, "turn_started", {
+      triggeringEventIds: [root],
+      threadRootEventId: root,
+    });
+    for (const [index, id] of ids.slice(1).entries())
+      f.send(A, "run", index + 2, "turn_steered", {
+        triggeringEventIds: [id],
+      });
+    expect(bubbles()).toHaveLength(1);
+    expect(workingCue()).toBeNull();
+    f.send(B, "peer", 1, "turn_started", {
+      triggeringEventIds: [next],
+      threadRootEventId: root,
+    });
+    expect(bubbles()).toHaveLength(2);
+    f.send(A, "run", 5, "turn_completed");
+    expect(bubbles()).toHaveLength(1);
+    expect(bubbles()[0]).toHaveAccessibleName(/Bubbles/);
+    f.send(B, "peer", 2, "turn_completed");
+    expect(bubbles()).toHaveLength(0);
+    expect(workingCue()).toBeNull();
+  } finally {
+    view.unmount();
+    t.dispose();
+  }
+});
 
 it("shows thinking and its dots once, moving from the live bubble into recorded history", () => {
   const local = createLocalAgentActivity();

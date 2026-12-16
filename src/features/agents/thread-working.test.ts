@@ -96,6 +96,7 @@ it("uses one request status for both surfaces through tools, thinking, overlappi
   f.message(sibling);
   f.send("turn_started");
   f.send("turn_started", "two", sibling);
+  expect(f.bubble(sibling)).toEqual([]);
   for (const update of [
     "agent_thought_chunk",
     "tool_call",
@@ -122,6 +123,19 @@ it("uses one request status for both surfaces through tools, thinking, overlappi
   f.send("turn_started", "three");
   expect(f.thread()).toEqual([agent]);
   expect(f.bubble()[0]?.working).toBe(true);
+  f.activity.dispose();
+});
+it("keeps an indicator in each signed thread served by one turn", () => {
+  const f = fixture();
+  f.message();
+  f.message(sibling, "e".repeat(64));
+  f.send("turn_started");
+  f.send("turn_steered", "one", sibling);
+  expect(f.bubble()[0]?.working).toBe(true);
+  expect(f.bubble(sibling)[0]?.working).toBe(true);
+  f.send("turn_completed");
+  expect(f.bubble()).toEqual([]);
+  expect(f.bubble(sibling)).toEqual([]);
   f.activity.dispose();
 });
 it("associates late trigger content immediately, even after completion, without another heartbeat", () => {

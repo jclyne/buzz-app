@@ -4,7 +4,7 @@ import type { ChannelMessage } from "../relay/contracts";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import type { RelaySession } from "../relay/session";
 import { sameRequestState } from "../agents/request-activity";
-import { requestWork, isSettledWork } from "../agents/request-work";
+import { indicatorWork, isSettledWork } from "../agents/request-work";
 import { continuesMessageGroup } from "./message-grouping";
 import { activityRuns } from "./activity-groups";
 
@@ -22,7 +22,7 @@ export type ActivityPresentation = ActivityRun & {
   /** Retires the live treatment only; coordination history remains readable. */
   retired: boolean;
   outcomes: Pick<
-    ReturnType<typeof requestWork>[number],
+    ReturnType<typeof indicatorWork>[number],
     "agent" | "state" | "reason"
   >[];
   /** Only the latest update run for an agent/request owns live work and Stop. */
@@ -124,7 +124,7 @@ function activityStatus(
             const link = causes.get(row.id) ?? row.replyParentId;
             return [row.id, ...(link ? [link] : [])];
           });
-        return requestWork(snapshot, latest.channelId, ids).filter(
+        return indicatorWork(snapshot, latest.channelId, ids).filter(
           (entry) => entry.agent === agent,
         );
       })
@@ -133,7 +133,7 @@ function activityStatus(
   // completion for an unlinked update. Keep those two evidence paths separate.
   const pending =
     snapshot && requestId
-      ? requestWork(snapshot, latest.channelId, requestId).filter(
+      ? indicatorWork(snapshot, latest.channelId, requestId).filter(
           (entry) =>
             participants.includes(entry.agent) && !isSettledWork(entry),
         )
