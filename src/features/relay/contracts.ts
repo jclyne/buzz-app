@@ -131,7 +131,12 @@ export type MembershipChange = Readonly<{
 }>;
 export type SessionBranch =
   | string
-  | Readonly<{ id: string; recipient: string; nestedSigner?: string }>;
+  | Readonly<{
+      id: string;
+      recipient: string;
+      signer: string;
+      nested: boolean;
+    }>;
 
 export type ChannelMessage = Readonly<{
   id: string;

@@ -91,9 +91,8 @@ export function replySessionBranch(
         ? {
             id,
             recipient: row.sessionRecipient,
-            ...(row.replyParentId !== root
-              ? { nestedSigner: row.signerId ?? row.authorId }
-              : {}),
+            signer: row.signerId ?? row.authorId,
+            nested: row.replyParentId !== root,
           }
         : id;
     if (row.inheritedSessionBranch !== undefined)

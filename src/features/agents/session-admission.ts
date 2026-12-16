@@ -300,7 +300,11 @@ export function createSessionAdmissions(
         const direct =
           thread.parentId === rootId &&
           verifiedSessionRecipient(row, input.source.channelId);
-        if (direct && direct !== pubkeyOf(input.agent)) return;
+        if (
+          direct &&
+          (row.pubkey !== input.owner || direct !== pubkeyOf(input.agent))
+        )
+          return;
         const recipients = verifiedRecipients({
           ...input,
           event: row,
@@ -357,8 +361,8 @@ export function createSessionAdmissions(
       if (branch === null) return undefined;
       if (typeof branch !== "string") {
         // Only the owner's nested request can override an enclosing session.
-        if (branch.nestedSigner !== undefined && branch.nestedSigner !== owner)
-          return undefined;
+        if (branch.signer !== owner)
+          return branch.nested || !owner ? undefined : source;
         if (branch.recipient !== pubkeyOf(agent)) return source;
         branch = branch.id;
       }

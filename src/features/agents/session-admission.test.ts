@@ -561,7 +561,7 @@ it("keeps plugin placement separate from host quiet sessions", async () => {
     [...events.values()],
     { includeReplies: true },
   );
-  const controls = (parent: string) => {
+  const controls = (parent: string, target = second) => {
     const place = replySessionPlace(
       rows,
       source.channelId,
@@ -570,13 +570,15 @@ it("keeps plugin placement separate from host quiet sessions", async () => {
       parent,
     );
     return host.admissions.controlSource(
-      second,
+      target,
       ask.harness,
       place,
       place.replyBranch,
       owner.pubkey,
     );
   };
+  expect(await host.admissions.route(turn(peer.event.id))).toBeUndefined();
+  expect(controls(peer.event.id, agent)?.root).toBe(source.root);
   expect(controls(nested.event.id)?.root).toBe(source.root);
   expect(controls(nestedPeer.event.id)).toBeUndefined();
   const plugin = turn(source.root, quiet);
