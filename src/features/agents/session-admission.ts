@@ -212,7 +212,8 @@ export function createSessionAdmissions(
     signal?.throwIfAborted();
     if (stopped) throw new Error("Agent session admission is stopped");
   };
-  // Index the existing route receipts, including those saved before restart.
+  // Plugin routes resolve their own ancestry. Only a built-in quiet request
+  // makes the host responsible for recovering parents after restart.
   // Ordinary nested mentions must not depend on a relay round trip.
   const routeRoots = storeMemo<Set<string>>(storage);
   function hasBranch(
@@ -233,7 +234,9 @@ export function createSessionAdmissions(
       for (const key of storage.keys()) {
         if (!key.startsWith(prefix)) continue;
         const saved = storage.get(key);
-        if (saved) roots.add(checkedRoute(parse<unknown>(saved)).root);
+        if (!saved) continue;
+        const receipt = parse<{ quiet?: boolean }>(saved);
+        if (receipt?.quiet === true) roots.add(checkedRoute(receipt).root);
       }
       return roots;
     }).has(root);
@@ -290,6 +293,32 @@ export function createSessionAdmissions(
     }
   }
   return {
+    controlSource(
+      agent: AgentKey,
+      harness: string,
+      source: AgentSessionSource,
+      path?: readonly string[],
+    ) {
+      if (
+        !path ||
+        !source.root ||
+        !hasBranch(agent, harness, source.channelId, source.root)
+      )
+        return source;
+      for (const parent of path) {
+        if (parent === source.root) return source;
+        const candidate = { channelId: source.channelId, root: parent };
+        const receipt = storage.get(
+          routeConversationKey(agent, harness, candidate),
+        );
+        if (!receipt) continue;
+        const saved = checkedRoute(parse<unknown>(receipt));
+        if (saved.root === source.root && saved.parent === parent)
+          return candidate;
+      }
+      // Missing ancestry cannot safely select the main session for New.
+      return undefined;
+    },
     routed(agent: AgentKey, harness: string, source: AgentSessionSource) {
       return (
         !!source.root &&
@@ -463,7 +492,9 @@ export function createSessionAdmissions(
       if (!accepted) return finishNativePlacement();
       await storage.add(
         conversationKey(accepted.parent),
-        JSON.stringify(accepted),
+        JSON.stringify(
+          quiet && !marked ? { ...accepted, quiet: true } : accepted,
+        ),
       );
       return turnContext
         ? { ...accepted, turnContext: unframed(turnContext) }

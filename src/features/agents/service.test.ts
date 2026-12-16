@@ -6549,6 +6549,51 @@ it.each(["mention", "watch"] as const)(
   },
 );
 
+it("keeps New and compaction checks on the saved quiet branch", async () => {
+  const root = "a".repeat(64);
+  const parent = "b".repeat(64);
+  const answer = "c".repeat(64);
+  const run = vi.fn<NonNullable<AgentType<Config>["sessionControls"]>["run"]>(
+    async () => {},
+  );
+  const { service, storage } = await setup({
+    sessionControls: {
+      state: (_, place) => (place.root === parent ? "idle" : "compacting"),
+      run,
+    },
+  });
+  await service.create({ type: "example/echo", name: "Echo" });
+  await storage.set(
+    "buzz.agents.session-admission.v1:" +
+      JSON.stringify([
+        "route-conversation",
+        bot,
+        "example/echo",
+        channel,
+        parent,
+      ]),
+    JSON.stringify({ root, parent, quiet: true }),
+  );
+  const place = { channelId: channel, root };
+  for (const replyPath of [[parent], [answer, parent]]) {
+    const target = { ...place, replyPath };
+    await vi.waitFor(() =>
+      expect(service.sessionState(bot, target)).toBe("idle"),
+    );
+    await service.session(bot, target, "new");
+    expect(run).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { channelId: channel, root: parent, isolated: true },
+      "new",
+      undefined,
+    );
+  }
+  expect(service.sessionState(bot, place)).toBe("compacting");
+  expect(service.sessionState(bot, { ...place, replyPath: [answer] })).toBe(
+    "unavailable",
+  );
+});
+
 it.each([false, new Error("Custody unavailable")])(
   "rechecks native custody before an immediate session mutation: %s",
   async (denied) => {

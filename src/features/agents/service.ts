@@ -5312,10 +5312,17 @@ export class AgentsService extends Service implements Agents {
       runnersOf(this).transitioning(key)
     )
       return "unavailable";
+    const source = this.sessionAdmissions.controlSource(
+      key,
+      agent.type,
+      place,
+      place.replyPath,
+    );
+    if (!source) return "unavailable";
     return (
       type?.sessionControls?.state(
         agent,
-        this.sessionPlace(agent, type, place),
+        this.sessionPlace(agent, type, source),
       ) ?? "unavailable"
     );
   }
@@ -5340,7 +5347,14 @@ export class AgentsService extends Service implements Agents {
       const current = shown();
       if (current?.type !== agent.type || !this.types().includes(type))
         throw new Error("The agent's harness changed. Try again.");
-      const actual = this.sessionPlace(current, type, place);
+      const source = this.sessionAdmissions.controlSource(
+        key,
+        current.type,
+        place,
+        place.replyPath,
+      );
+      if (!source) throw new Error("The reply target is unavailable.");
+      const actual = this.sessionPlace(current, type, source);
       await type.sessionControls?.run(
         current,
         actual,
