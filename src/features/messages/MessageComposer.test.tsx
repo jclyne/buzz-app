@@ -714,6 +714,8 @@ function mount(
     emojiListeners,
     user: userEvent.setup(),
     commands: () => commands,
+    extensions: () =>
+      props.extensions as NonNullable<MessageComposerProps["extensions"]>,
     completionRequests,
     publish(index: number, text = "chosen") {
       const request = completionRequests[index];
@@ -10780,6 +10782,80 @@ it("keeps following a plugin's default after a scheduled edit is changed and can
   // So the draft's prefill still follows the plugin.
   defaults.answer(first.pubkey);
   expect(h.input()).toHaveValue("@Honey ");
+});
+
+it("saves a scheduled edit that comes to read exactly as the draft's prefill", async () => {
+  const defaults = pluginDefault(second.pubkey);
+  const edit = vi.fn(async (..._args: unknown[]) => {});
+  const schedules = { schedules: [] };
+  const h = mount();
+  // The fixture tool beside the plugin's default.
+  h.retarget({
+    extensions: {
+      ...h.extensions(),
+      composerDefaults: defaults.extensions.composerDefaults,
+    },
+    session: {
+      ...h.session,
+      messages: {
+        ...h.session.messages,
+        sendTemplate: (channelId: string, content: string) => ({
+          kind: 9,
+          content,
+          tags: [["h", channelId]],
+        }),
+      },
+      scheduledSends: {
+        edit,
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true },
+      },
+    } as unknown as RelaySession,
+  });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("@Bea ");
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"]],
+        content: "old copy",
+      },
+    }),
+  );
+  act(() =>
+    expect(
+      h.commands().replaceRecipients([{ pubkey: second.pubkey, name: "Bea" }]),
+    ).toBe(true),
+  );
+  expect(h.input().value).toContain("old copy");
+  // Deleting the rest leaves exactly the draft's prefill, which is still this
+  // edit's own change.
+  const end = h.input().value.length;
+  act(() => h.input().setSelectionRange(end, end));
+  await userEvent.keyboard("{Backspace}".repeat("old copy".length));
+  expect(h.input()).toHaveValue("@Bea ");
+  h.submit();
+  await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+  expect(edit.mock.calls[0]?.[1]).toMatchObject({ content: "@Bea " });
 });
 
 it.each([
