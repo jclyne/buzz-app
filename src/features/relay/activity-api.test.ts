@@ -298,3 +298,27 @@ test("hosts accept only exact version 2 intents, without extra fields", () => {
     parseIntentResponse({ outcomes: ["applied", "applied"] }, 1).outcomes,
   ).toEqual(["unknown"]);
 });
+
+test("parseActivityPage and parseIntentResponse enforce per-page change bounds", () => {
+  const row = {
+    kind: "channel",
+    id: "ch",
+    channel_id: "ch",
+    at: 1,
+    preview: null,
+    unread: false,
+    state: "default",
+  };
+  const tooManyRows = Array.from({ length: 1_001 }, () => row);
+  expect(() => parseActivityPage({ rows: tooManyRows })).toThrow();
+  const tooManyRemoved = Array.from({ length: 1_001 }, () => ({
+    kind: "channel",
+    id: "ch",
+  }));
+  expect(() =>
+    parseActivityPage({ rows: [], removed: tooManyRemoved }),
+  ).toThrow();
+  expect(
+    parseIntentResponse({ outcomes: ["applied"], rows: tooManyRows }, 1).rows,
+  ).toHaveLength(1_000);
+});

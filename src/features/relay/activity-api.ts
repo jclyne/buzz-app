@@ -14,6 +14,10 @@ export const ACTIVITY_API_VERSION = 2;
 export const ACTIVITY_API_BASE = "/buzz/v1";
 export const ACTIVITY_PAGE_LIMIT = 500;
 export const ACTIVITY_MAX_INTENTS = 100;
+/** The most rows, or removed entries, one relay page carries: a list page
+ * asks for at most `ACTIVITY_PAGE_LIMIT` rows, and a `since` read that
+ * changed more than this resets instead. */
+export const ACTIVITY_PAGE_MAX_CHANGES = 1_000;
 
 /** Host I/O for the API: NIP-98 signing stays with the host. A GET has no
  * body; the query is part of `path`. */
@@ -231,7 +235,8 @@ function parseTotals(raw: unknown): ActivityTotals | null {
  * fails the read, and so does a known kind's malformed id, like a row. */
 function parseRemoved(raw: unknown): ActivityPage["removed"] {
   if (raw === undefined || raw === null) return freezeArray([]);
-  if (!Array.isArray(raw)) throw malformed();
+  if (!Array.isArray(raw) || raw.length > ACTIVITY_PAGE_MAX_CHANGES)
+    throw malformed();
   return freezeArray(raw.flatMap(removedEntry));
 }
 
@@ -246,8 +251,13 @@ function removedEntry(value: unknown): { kind: ActivityRowKind; id: string }[] {
   return [{ kind, id }];
 }
 
-export function parseActivityPage(raw: unknown): ActivityPage {
+/** A relay page, or a saved list read back as one with `maxRows` its cap. */
+export function parseActivityPage(
+  raw: unknown,
+  maxRows = ACTIVITY_PAGE_MAX_CHANGES,
+): ActivityPage {
   if (!record(raw) || !Array.isArray(raw.rows)) throw malformed();
+  if (raw.rows.length > maxRows) throw malformed();
   return Object.freeze({
     rows: parseRows(raw.rows, "fail"),
     totals: parseTotals(raw.totals),
@@ -377,7 +387,10 @@ export function parseIntentResponse(
     outcomes: Object.freeze(
       Array.from({ length: count }, (_, index) => outcomeOf(values[index])),
     ),
-    rows: parseRows(body.rows, "skip"),
+    rows: parseRows(
+      list(body.rows).slice(0, ACTIVITY_PAGE_MAX_CHANGES),
+      "skip",
+    ),
   });
 }
 

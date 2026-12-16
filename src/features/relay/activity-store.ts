@@ -8,6 +8,7 @@
 
 import {
   ACTIVITY_MAX_INTENTS,
+  ACTIVITY_PAGE_LIMIT,
   activityQuery,
   activityRowWire,
   intentWire,
@@ -34,9 +35,11 @@ export type ActivityState = Readonly<{
   totals: ActivityTotals | null;
 }>;
 
-/** The first-page fill stops after this many pages; a list this long is
- * still useful, and `since` keeps what it holds current. */
-const FILL_PAGES = 20;
+/** The most rows the list holds in memory and in `localStorage` (~2 MB max).
+ * Past this cap, read and unmuted rows are evicted oldest first. */
+export const LIST_MAX_ROWS = 5_000;
+/** The first-page fill stops at the row cap; `since` keeps what it holds current. */
+const FILL_PAGES = LIST_MAX_ROWS / ACTIVITY_PAGE_LIMIT;
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 5 * 60_000;
 /** The longest `Retry-After` honoured, so a huge one can't overflow a timer
@@ -85,11 +88,14 @@ function loadSaved(storage: ActivityStorage): ActivityPage | undefined {
   try {
     const raw = storage.load() as Record<string, unknown> | undefined;
     if (raw?.v !== 1 || typeof raw.marker !== "string") return;
-    return parseActivityPage({
-      rows: raw.rows,
-      totals: raw.totals,
-      marker: raw.marker,
-    });
+    return parseActivityPage(
+      {
+        rows: raw.rows,
+        totals: raw.totals,
+        marker: raw.marker,
+      },
+      LIST_MAX_ROWS,
+    );
   } catch {
     return;
   }
@@ -339,18 +345,38 @@ class ActivityList {
     this.totals = Object.freeze({ ...current, [row.kind]: Math.max(0, count) });
   }
 
-  /** A removed conversation takes its threads with it. */
-  private drop(entry: Readonly<{ kind: string; id: string }>) {
-    this.rows.delete(`${entry.kind}:${entry.id}`);
-    if (!CONVERSATIONS.has(entry.kind)) return;
-    for (const [key, row] of this.rows)
-      if (row.kind === "thread" && row.channelId === entry.id)
-        this.rows.delete(key);
+  /** Drops removed rows and any threads belonging to removed conversations in
+   * one pass. */
+  private drop(removed: ActivityPage["removed"]) {
+    if (!removed.length) return;
+    const keys = new Set(removed.map(activityRowKey));
+    const left = new Set(
+      removed
+        .filter((entry) => CONVERSATIONS.has(entry.kind))
+        .map((entry) => entry.id),
+    );
+    for (const [key, row] of this.rows) {
+      const leftWith = row.kind === "thread" && left.has(row.channelId);
+      if (leftWith || keys.has(key)) this.rows.delete(key);
+    }
+  }
+
+  /** Keeps the list within `LIST_MAX_ROWS`: read and unmuted rows go first,
+   * oldest first. Totals stay the relay's. */
+  trim() {
+    const over = this.rows.size - LIST_MAX_ROWS;
+    if (over <= 0) return;
+    const kept = (row: ActivityRow) => Number(row.unread || row.muted);
+    const order = [...this.rows].sort(
+      ([, a], [, b]) => kept(a) - kept(b) || a.at - b.at,
+    );
+    for (const [key] of order.slice(0, over)) this.rows.delete(key);
   }
 
   apply(page: ActivityPage) {
     for (const row of page.rows) this.put(row, false);
-    for (const entry of page.removed) this.drop(entry);
+    this.drop(page.removed);
+    this.trim();
     if (page.totals) this.totals = page.totals;
     if (page.marker) this.marker = page.marker;
   }
@@ -960,6 +986,7 @@ export class ActivityStore {
       if (row && outcomes[at] !== "applied") this.list.put(row, true);
     }
     for (const row of rows) this.list.put(row, true);
+    this.list.trim();
     this.persist();
     this.emit();
   }
@@ -1242,6 +1269,7 @@ export class ActivityStore {
           };
         }
         for (const row of rows) this.list.put(row, true);
+        this.list.trim();
         this.persist();
         this.emit();
         collected.push(...outcomes);
