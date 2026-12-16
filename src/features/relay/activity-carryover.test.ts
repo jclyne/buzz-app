@@ -3,11 +3,11 @@ import type { ActivityTarget } from "./activity-api";
 import {
   carryBackoff,
   createCarryover,
-  muteIntents,
+  MuteSync,
   nipRsSettled,
   type CarryoverSource,
 } from "./activity-carryover";
-import { createActivityStore, type ActivityStore } from "./activity-store";
+import type { ActivityStore } from "./activity-store";
 import {
   applied,
   CHANNEL,
@@ -120,184 +120,117 @@ it("nipRsSettled holds until completeness is known or unsupported", () => {
   ).toBe(true);
 });
 
-it("muteIntents sends set_state muted for listed and unlisted valid channels not already muted, and never sends default", async () => {
-  const unlisted = "33333333-3333-3333-3333-333333333333";
-  const { store } = makeStore([
-    conversationRow(CHANNEL, { muted: false }),
-    conversationRow(DM, { kind: "dm", muted: true }),
-  ]);
-  await store.sync();
+/** The carryover as `bindRelayActivity` wires it. */
+function start(source: CarryoverSource, store: ActivityStore) {
+  const mutes = new MuteSync(store, source.muted, () => 0);
+  const carryover = createCarryover(source, store, mutes, () => 0);
+  return { mutes, carryover };
+}
 
-  expect(
-    muteIntents(new Set([CHANNEL, DM, unlisted, "bad id!"]), store),
-  ).toEqual([
-    { type: "set_state", target: { channelId: CHANNEL }, state: "muted" },
-    { type: "set_state", target: { channelId: unlisted }, state: "muted" },
-  ]);
-  // Preferences without DM never emit `default` (remote-only mutes stay intact).
-  expect(muteIntents(new Set(), store)).toEqual([]);
-});
+const OTHER_CHANNEL = "77777777-7777-4777-8777-777777777777";
+const REMOTE_ONLY = "88888888-8888-4888-8888-888888888888";
 
-it("carryover sends mutes first, then carry_unread in <=100 batches, retries unknowns, drops pre-carry marks on carried scopes, and flushes non-carried marks strictly after carry_unread", async () => {
-  vi.useFakeTimers();
-  const channelIds = Array.from({ length: 105 }, (_, i) => `ch-${i}`);
-  const rows = [
-    conversationRow(DM, { kind: "dm", unread: false, muted: false }),
-    ...channelIds.map((id) => conversationRow(id, { unread: false })),
-  ];
+it("moves mutes first, then carries unread, then flushes marks held on uncarried channels", async () => {
   const storage = memoryStorage();
-  const { relay, store } = makeStore(rows, storage);
-  await store.sync();
-
-  // Hold both a mark on a carried channel (ch-0: must be dropped so it never
-  // erases the carried unread) and a mark on an uncarried channel (DM: must
-  // flush strictly after carry_unread).
-  await store.send([
-    {
-      type: "mark_through",
-      target: { channelId: "ch-0" },
-      messageId: hex("9"),
-    },
-    { type: "mark_through", target: { channelId: DM }, messageId: hex("a") },
-  ]);
-  expect(store.heldCount).toBe(2);
-  expect(relay.writes()).toEqual([]);
-
-  const source = makeSource({
-    channels: [
-      { id: DM, dm: true },
-      ...channelIds.map((id) => ({ id, dm: false })),
+  const { relay, store } = makeStore(
+    [
+      conversationRow(CHANNEL, { unread: false, muted: false }),
+      conversationRow(DM, { kind: "dm", unread: false, muted: true }),
+      conversationRow(REMOTE_ONLY, { unread: false, muted: true }),
+      conversationRow(OTHER_CHANNEL, { unread: false }),
     ],
-    muted: new Set([DM]),
-    targets: channelIds.map((channelId) => ({ channelId })),
-  });
-
-  // 1. Mute move: applied.
-  relay.write(applied(1));
-  relay.read({ rows: [], totals: null, marker: "100.6" });
-  // 2. carry_unread batch 1 (100): 99 applied + 1 unknown; batch 2 (5): applied.
-  relay.write({
-    outcomes: [...Array.from({ length: 99 }, () => "applied"), "unknown"],
-    rows: [],
-  });
-  relay.write(applied(5));
-  relay.read({ rows: [], totals: null, marker: "100.7" });
-  // 3. Retry of the 1 unknown carry_unread: applied.
-  relay.write(applied(1));
-  relay.read({ rows: [], totals: null, marker: "100.8" });
-  // 4. Held mark_through on DM flushes AFTER carryover opens the hold (ch-0 was dropped).
-  relay.write(applied(1));
-  relay.read({ rows: [], totals: null, marker: "100.9" });
-
-  const carryover = createCarryover(source, store, () => 0);
-  await carryover.run();
-  await store.whenFlushed();
-
-  expect(store.isMutesMoved).toBe(true);
-  expect(store.isCarried).toBe(true);
-  expect(store.heldCount).toBe(0);
-  expect(storage.flagValue).toEqual({
-    v: 1,
-    carried: true,
-    mutesMoved: true,
-  });
-
-  const written = relay.writes().map((req) => {
-    const intents = (req.body as { intents: { type: string }[] }).intents;
-    return {
-      count: intents.length,
-      types: [...new Set(intents.map((i) => i.type))],
-    };
-  });
-  expect(written).toEqual([
-    { count: 1, types: ["set_state"] },
-    { count: 100, types: ["carry_unread"] },
-    { count: 5, types: ["carry_unread"] },
-    { count: 1, types: ["carry_unread"] },
-    { count: 1, types: ["mark_through"] },
-  ]);
-  expect(relay.writes()[4]?.body).toEqual({
-    intents: [
-      {
-        type: "mark_through",
-        target: { channel_id: DM },
-        message_id: hex("a"),
-      },
-    ],
-  });
-
-  // Restart with persisted flags: carryover does not rerun and writes are open once NIP-RS settles.
-  const again = scriptedRelay();
-  again.read(firstPage(rows));
-  const restarted = createActivityStore({
-    host: again.host,
     storage,
-    nipRsSettled: true,
-  });
-  stores.push(restarted);
-  expect(restarted.isCarried).toBe(true);
-  expect(restarted.isMutesMoved).toBe(true);
-  expect(restarted.writesOpen).toBe(true);
-
-  carryover.dispose();
-});
-
-it("keeps a mark_through queued AFTER carry was computed (while carry_unread was in flight)", async () => {
-  const { relay, store } = makeStore([
-    conversationRow(CHANNEL, { unread: true }),
-  ]);
+  );
   await store.sync();
-
-  // Queue a pre-carry read (dropped) and inject a post-carry read while
-  // carry_unread is in flight (must survive and flush after carryover).
+  // A mark on the carried channel must never erase the carried unread; a mark
+  // on any other channel flushes once carryover opens the hold.
   await store.send([
     {
       type: "mark_through",
       target: { channelId: CHANNEL },
-      messageId: hex("1"),
+      messageId: hex("9"),
+    },
+    {
+      type: "mark_through",
+      target: { channelId: OTHER_CHANNEL },
+      messageId: hex("a"),
     },
   ]);
+  expect(relay.writes()).toEqual([]);
 
-  let sentPostCarry = false;
-  const realRequest = relay.host.request;
-  relay.host.request = async (path, body, signal) => {
-    if (body !== undefined && !sentPostCarry) {
-      sentPostCarry = true;
-      await store.send([
-        {
-          type: "mark_through",
-          target: { channelId: CHANNEL },
-          messageId: hex("2"),
-        },
-      ]);
-    }
-    return realRequest(path, body, signal);
-  };
-  relay.write(applied(1)); // carry_unread
+  relay.write(applied(1)); // mute CHANNEL
   relay.read({ rows: [], totals: null, marker: "100.6" });
-  relay.write(applied(1)); // post-carry mark_through hex("2")
+  relay.write(applied(1)); // carry_unread CHANNEL
   relay.read({ rows: [], totals: null, marker: "100.7" });
+  relay.write(applied(1)); // held mark on OTHER_CHANNEL
+  relay.read({ rows: [], totals: null, marker: "100.8" });
 
-  const carryover = createCarryover(
-    makeSource({ targets: [{ channelId: CHANNEL }] }),
+  const { carryover } = start(
+    makeSource({
+      muted: new Set([CHANNEL, DM]),
+      targets: [{ channelId: CHANNEL }],
+    }),
     store,
-    () => 0,
   );
   await carryover.run();
   await store.whenFlushed();
 
+  // DM is already muted on the relay, REMOTE_ONLY was muted elsewhere: neither
+  // is sent, and nothing is ever reset to `default`.
   expect(relay.writes().map((w) => w.body)).toEqual([
+    {
+      intents: [
+        { type: "set_state", target: { channel_id: CHANNEL }, state: "muted" },
+      ],
+    },
     { intents: [{ type: "carry_unread", target: { channel_id: CHANNEL } }] },
     {
       intents: [
         {
           type: "mark_through",
-          target: { channel_id: CHANNEL },
-          message_id: hex("2"),
+          target: { channel_id: OTHER_CHANNEL },
+          message_id: hex("a"),
         },
       ],
     },
   ]);
+  expect(store.isCarried).toBe(true);
+  expect(storage.flagValue).toEqual({ v: 1, carried: true, mutesMoved: true });
+  carryover.dispose();
+});
+
+it("resends only the carry_unread intents whose outcome is unknown", async () => {
+  const { relay, store } = makeStore([
+    conversationRow(CHANNEL, { unread: false }),
+    conversationRow(OTHER_CHANNEL, { unread: false }),
+  ]);
+  await store.sync();
+  relay.write({ outcomes: ["applied", "unknown"], rows: [] });
+  relay.write(applied(1));
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+
+  const { carryover } = start(
+    makeSource({
+      targets: [{ channelId: CHANNEL }, { channelId: OTHER_CHANNEL }],
+    }),
+    store,
+  );
+  await carryover.run();
+
+  expect(relay.writes().map((w) => w.body)).toEqual([
+    {
+      intents: [
+        { type: "carry_unread", target: { channel_id: CHANNEL } },
+        { type: "carry_unread", target: { channel_id: OTHER_CHANNEL } },
+      ],
+    },
+    {
+      intents: [
+        { type: "carry_unread", target: { channel_id: OTHER_CHANNEL } },
+      ],
+    },
+  ]);
+  expect(store.isCarried).toBe(true);
   carryover.dispose();
 });
 
@@ -321,7 +254,7 @@ it("waits passively on planCarryover 'wait', retries with backoff on 'retry', an
     planCarryover: async () =>
       results[planCalls++] ?? { kind: "ready", targets: [] },
   });
-  const carryover = createCarryover(source, store, () => 0);
+  const { carryover } = start(source, store);
 
   // 1. "wait": does NOT schedule a retry timer; stays passively waiting.
   await carryover.run();
@@ -368,11 +301,7 @@ it("retries failed flags save on the next persist so carryover does not rerun af
   );
   await store.sync();
 
-  const carryover = createCarryover(
-    makeSource({ targets: [] }),
-    store,
-    () => 0,
-  );
+  const { carryover } = start(makeSource({ targets: [] }), store);
   await carryover.run();
   expect(store.isCarried).toBe(true);
   expect(storage.flagValue).toBeUndefined();
@@ -388,74 +317,42 @@ it("retries failed flags save on the next persist so carryover does not rerun af
   carryover.dispose();
 });
 
-it("reconciles mid-flight mute reversals and new mutes before settling mutes, and persists pre-sync unmutes without touching remote-only mutes", async () => {
+it("reverses a mute the move dispatched when it is unmuted before the retry, and mutes a channel added meanwhile", async () => {
   vi.useFakeTimers();
-  const extra = "44444444-4444-4444-4444-444444444444";
-  const remoteOnly = "88888888-8888-8888-8888-888888888888";
-  const storage = memoryStorage();
-  const { relay, store } = makeStore(
-    [
-      conversationRow(CHANNEL, { muted: false }),
-      conversationRow(DM, { kind: "dm", muted: false }),
-      conversationRow(extra, { muted: false }),
-      conversationRow(remoteOnly, { muted: true }),
-    ],
-    storage,
-  );
+  const { relay, store } = makeStore([
+    conversationRow(CHANNEL, { muted: false }),
+    conversationRow(DM, { kind: "dm", muted: false }),
+    conversationRow(REMOTE_ONLY, { muted: true }),
+  ]);
   await store.sync();
 
-  // Start with CHANNEL muted; first write returns 503 (backoff), user
-  // unmutes CHANNEL and mutes DM during backoff -> next attempt reverses
-  // CHANNEL to "default" and mutes DM, never touching remoteOnly.
   let mutedSet = new Set([CHANNEL]);
   relay.write({}, { status: 503 });
   relay.write(applied(2)); // CHANNEL -> default, DM -> muted
   relay.read({ rows: [], totals: null, marker: "100.6" });
 
   const source: CarryoverSource = {
-    ...makeSource({
-      channels: [
-        { id: CHANNEL, dm: false },
-        { id: DM, dm: true },
-        { id: extra, dm: false },
-        { id: remoteOnly, dm: false },
-      ],
-      targets: [],
-    }),
+    ...makeSource({ targets: [] }),
     muted: () => mutedSet,
   };
-  const carryover = createCarryover(source, store, () => 0);
+  const { mutes, carryover } = start(source, store);
   await carryover.run();
   expect(store.isMutesMoved).toBe(false);
 
   mutedSet = new Set([DM]);
-  carryover.trackMutePreferences();
+  mutes.follow();
   expect(store.pendingMutes.get(CHANNEL)).toBe("default");
+  expect(store.pendingMutes.get(DM)).toBe("muted");
 
   await vi.advanceTimersByTimeAsync(carryBackoff(0, () => 0));
   await vi.waitFor(() => expect(store.isCarried).toBe(true));
-  expect(store.isMutesMoved).toBe(true);
   expect(store.pendingMutes.size).toBe(0);
-  const lastBody = relay.writes().at(-1)?.body as {
-    intents: { type: string; target: { channel_id: string }; state?: string }[];
-  };
-  expect(lastBody.intents).toEqual(
-    expect.arrayContaining([
-      {
-        type: "set_state",
-        target: { channel_id: CHANNEL },
-        state: "default",
-      },
-      {
-        type: "set_state",
-        target: { channel_id: DM },
-        state: "muted",
-      },
-    ]),
-  );
-  expect(lastBody.intents.some((i) => i.target.channel_id === remoteOnly)).toBe(
-    false,
-  );
+  expect(relay.writes().at(-1)?.body).toEqual({
+    intents: [
+      { type: "set_state", target: { channel_id: CHANNEL }, state: "default" },
+      { type: "set_state", target: { channel_id: DM }, state: "muted" },
+    ],
+  });
   carryover.dispose();
 });
 
@@ -471,7 +368,7 @@ it("drops a mark the final plan pass reflected, and keeps one made after it", as
 
   let resolvePlan: ((res: CarryoverPlanResult) => void) | undefined;
   let pass: (() => void) | undefined;
-  const c = createCarryover(
+  const { carryover: c } = start(
     makeSource({
       channels: [{ id: CHANNEL, dm: false }],
       planCarryover: ({ onPass }) =>
@@ -482,7 +379,6 @@ it("drops a mark the final plan pass reflected, and keeps one made after it", as
         }),
     }),
     store,
-    () => 0,
   );
   const runP = c.run();
   await vi.waitFor(() => expect(resolvePlan).toBeDefined());

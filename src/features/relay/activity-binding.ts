@@ -8,7 +8,7 @@
 
 import {
   createCarryover,
-  followMutes,
+  MuteSync,
   type CarryoverSource,
 } from "./activity-carryover";
 import type { ActivityStore } from "./activity-store";
@@ -29,9 +29,9 @@ const SEEN_LIMIT = 4096;
 export type RelayActivityBinding = Readonly<{
   store: ActivityStore;
   source: CarryoverSource;
-  /** Confirmed mute preferences for post-migration `MuteFollower`: continues
-   * reporting confirmed changes even if a later preferences refresh fails
-   * (whereas `source.muted` waits for `status === "ready"` for initial move). */
+  /** Confirmed mute preferences for the mute sync: continues reporting
+   * confirmed changes even if a later preferences refresh fails (whereas
+   * `source.muted` waits for `status === "ready"`). */
   followerMuted?: () => ReadonlySet<string> | undefined;
   subscribeRoster(listener: () => void): () => void;
   subscribeMuted(listener: () => void): () => void;
@@ -77,21 +77,15 @@ export function bindRelayActivity({
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
 }: RelayActivityBinding) {
-  const mutes = followMutes(store, followerMuted ?? source.muted, random);
-  const carryover = createCarryover(
-    source,
-    store,
-    random,
-    (applied) => mutes.seedApplied(applied),
-    followerMuted,
-  );
+  const mutes = new MuteSync(store, followerMuted ?? source.muted, random);
+  const carryover = createCarryover(source, store, mutes, random);
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let mutesReady = false;
   let lastSinceSeq = store.sinceReadCompleted;
   let carryScheduled = false;
   let closed = false;
   const sync = () => void store.sync();
-  /** Trigger `mutes()` only on the transition into ready-after-move or when an
+  /** Trigger `mutes.follow()` only on the transition into ready-after-move or when an
    * unsettled mute outcome gets a new post-write `since` read, avoiding a full
    * row scan on every unrelated live message or read emit. */
   const checkMutesReady = () => {
@@ -102,7 +96,7 @@ export function bindRelayActivity({
     const sinceSeq = store.sinceReadCompleted;
     const sinceAdvanced = sinceSeq > lastSinceSeq;
     lastSinceSeq = sinceSeq;
-    if (transitioned || (sinceAdvanced && mutes.hasUnsettled())) mutes();
+    if (transitioned || (sinceAdvanced && mutes.hasUnsettled())) mutes.follow();
   };
   /** Coalesce bursty store, sync, roster, mute, and evidence signals into one
    * carryover readiness check per microtask. */
@@ -129,11 +123,8 @@ export function bindRelayActivity({
       if (!store.isCarried) carry();
     }),
     subscribeMuted(() => {
-      mutes();
-      if (!store.isCarried) {
-        carryover.trackMutePreferences();
-        carry();
-      }
+      mutes.follow();
+      if (!store.isCarried) carry();
     }),
     source.subscribeEvidence(() => {
       if (!store.isCarried) carry();

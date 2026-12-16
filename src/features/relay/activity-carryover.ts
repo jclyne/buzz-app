@@ -6,7 +6,7 @@
  * waits in the store until both have a known outcome for every scope.
  *
  * All NIP-RS unread rules live in `unread.ts` (`planCarryover`); this module
- * owns only the `/buzz/v1` transition protocol and post-migration mute sync.
+ * owns only the `/buzz/v1` transition protocol and the mute sync.
  */
 
 import {
@@ -73,57 +73,222 @@ const carryUnread = (target: ActivityTarget): ReadIntent => ({
 
 type SetState = Extract<ReadIntent, { type: "set_state" }>;
 
-/** `set_state` muted for every channel in sidebar `muted` preferences unless a
- * cached relay row already shows it muted, so channels past the 5,000-row cap
- * or still loading are moved too. Never sends `default`: a mute the relay
- * holds that preferences lack was set elsewhere and the move must not undo it. */
-export function muteIntents(
-  muted: ReadonlySet<string>,
-  store: ActivityStore,
-): SetState[] {
-  const rows = store.snapshot().rows;
-  const intents: SetState[] = [];
-  for (const channelId of muted) {
-    if (!isValidActivityChannelId(channelId)) continue;
-    const row = conversationRow(rows, channelId);
-    if (row?.muted) continue;
-    intents.push({
-      type: "set_state",
-      target: { channelId },
-      state: "muted",
-    });
-  }
-  return intents;
+const CARRY_BACKOFF_MS = 2_000;
+const CARRY_BACKOFF_MAX_MS = 5 * 60_000;
+
+export function carryBackoff(failures: number, random: () => number) {
+  return (
+    Math.min(CARRY_BACKOFF_MAX_MS, CARRY_BACKOFF_MS * 2 ** failures) *
+    (0.5 + random() / 2)
+  );
 }
 
-/** Sends `intents`, re-sending only those whose outcome is unknown on a 200
- * response, and stopping immediately on any failed HTTP request or `Retry-After`
- * wait so the caller honours backoff and rate limits without replaying
- * already-applied batches. */
-async function settle<T extends ReadIntent>(
-  store: ActivityStore,
-  intents: readonly T[],
-): Promise<{
-  done: boolean;
-  remaining: readonly T[];
-  applied: readonly T[];
-  retryAfterMs: number;
-}> {
+/** Sends `carry_unread` intents, re-sending only those whose outcome is
+ * unknown on a 200 response, and stopping immediately on any failed HTTP
+ * request or `Retry-After` wait so the caller honours backoff and rate limits
+ * without replaying already-applied batches. */
+async function settle(store: ActivityStore, intents: readonly ReadIntent[]) {
   let left = intents;
-  const applied: T[] = [];
   for (let attempt = 0; attempt < ATTEMPTS && left.length; attempt++) {
     const { outcomes, retryAfterMs, failed } = await store.carry(left);
-    const next: T[] = [];
-    left.forEach((intent, index) => {
+    left = left.filter((_, index) => {
       const outcome = outcomes[index];
-      if (outcome === "applied") applied.push(intent);
-      else if (!outcome || outcome === "unknown") next.push(intent);
+      return !outcome || outcome === "unknown";
     });
-    left = next;
     if (failed || retryAfterMs > 0)
-      return { done: false, remaining: left, applied, retryAfterMs };
+      return { done: false, remaining: left, retryAfterMs };
   }
-  return { done: !left.length, remaining: left, applied, retryAfterMs: 0 };
+  return { done: !left.length, remaining: left, retryAfterMs: 0 };
+}
+
+type Flush = "settled" | "unready" | { retryAfterMs: number };
+
+/**
+ * Sends sidebar mute changes with `set_state`, for the initial move and after
+ * it alike. Only changes after the baseline (the preferences first seen) are
+ * sent, so a mute set on another device is never undone by stale preferences;
+ * the move adds a pending mute for every sidebar-muted channel the relay does
+ * not already show muted.
+ *
+ * Every unconfirmed change is a `store.pendingMutes` entry, so it survives a
+ * restart and is resent. A restored or seeded entry settles against a relay
+ * row. An `"unknown"` outcome stays pending until a resend gets a known one or
+ * a `since` read that started after the write shows the row at the wanted state.
+ */
+export class MuteSync {
+  private baseline: Set<string> | undefined;
+  /** Pending channels that may settle against a relay row, mapped to the
+   * `sinceReadStarted` count the row must postdate: -1 for entries restored
+   * from storage or seeded by the move, the count at an unknown outcome
+   * otherwise (so a stale or overlapping read never confirms it). */
+  private readonly check = new Map<string, number>();
+  /** Channels in the request being awaited. */
+  private readonly inflight = new Set<string>();
+  /** Intents reused per channel until settled or reversed, so an unresolved
+   * mute counts once in write health across retries. */
+  private readonly intents = new Map<string, SetState>();
+  private seeded = false;
+  private running = false;
+  private failures = 0;
+  private waiting: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
+
+  constructor(
+    private readonly store: ActivityStore,
+    readonly muted: () => ReadonlySet<string> | undefined,
+    private readonly random: () => number = Math.random,
+  ) {
+    for (const id of store.pendingMutes.keys()) this.check.set(id, -1);
+    this.track();
+  }
+
+  hasUnsettled() {
+    return this.check.size > 0;
+  }
+
+  /** Records each preference change after the baseline as a pending mute, and
+   * drops one that reverted before anything was sent. */
+  track() {
+    const muted = this.muted();
+    if (this.closed || !muted) return;
+    const { store } = this;
+    this.baseline ??= new Set(muted);
+    const { baseline } = this;
+    for (const id of new Set([
+      ...muted,
+      ...baseline,
+      ...store.pendingMutes.keys(),
+    ])) {
+      if (!isValidActivityChannelId(id)) continue;
+      const changed =
+        muted.has(id) !== baseline.has(id) ||
+        (store.pendingMutes.has(id) &&
+          (this.check.has(id) || this.inflight.has(id)));
+      if (changed)
+        store.setPendingMute(id, muted.has(id) ? "muted" : "default");
+      else store.clearPendingMute(id);
+    }
+  }
+
+  /** The move: a pending mute for every sidebar-muted channel, settled
+   * without a write when the relay row already shows it muted. */
+  seed() {
+    const muted = this.muted();
+    if (this.seeded || !muted) return;
+    this.seeded = true;
+    this.track();
+    for (const id of muted) {
+      if (!isValidActivityChannelId(id) || this.store.pendingMutes.has(id))
+        continue;
+      this.store.setPendingMute(id, "muted");
+      this.check.set(id, -1);
+    }
+  }
+
+  /** Sends pending mutes until none is left to send or one has no known
+   * outcome yet. */
+  async flush(): Promise<Flush> {
+    const { store } = this;
+    for (;;) {
+      this.track();
+      if (
+        this.closed ||
+        !this.muted() ||
+        !store.isRefreshed ||
+        store.relayStatus !== "ready"
+      )
+        return "unready";
+      const batch = this.due();
+      if (!batch.length) return "settled";
+      for (const { target } of batch) this.inflight.add(target.channelId);
+      const result = await store.carry(batch).catch(() => ({
+        outcomes: [] as readonly IntentOutcome[],
+        retryAfterMs: 0,
+        sinceReadStarted: store.sinceReadStarted,
+      }));
+      this.inflight.clear();
+      if (this.closed) return "unready";
+      let lost = false;
+      batch.forEach(({ target, state }, index) => {
+        const outcome = result.outcomes[index];
+        if (outcome && outcome !== "unknown") {
+          this.settle(target.channelId, state);
+        } else {
+          lost = true;
+          this.check.set(target.channelId, result.sinceReadStarted);
+        }
+      });
+      if (lost) return { retryAfterMs: result.retryAfterMs };
+    }
+  }
+
+  /** The pending mutes still to send, after settling those a relay row
+   * already confirms. */
+  private due() {
+    const { store } = this;
+    const { rows } = store.snapshot();
+    const batch: SetState[] = [];
+    for (const [id, state] of [...store.pendingMutes]) {
+      const after = this.check.get(id);
+      const row = conversationRow(rows, id);
+      if (
+        after !== undefined &&
+        row &&
+        store.sinceReadCompleted > after &&
+        row.muted === (state === "muted")
+      ) {
+        this.settle(id, state);
+        continue;
+      }
+      const previous = this.intents.get(id);
+      const intent: SetState =
+        previous?.state === state
+          ? previous
+          : { type: "set_state", target: { channelId: id }, state };
+      this.intents.set(id, intent);
+      batch.push(intent);
+    }
+    return batch;
+  }
+
+  private settle(id: string, state: SetState["state"]) {
+    this.check.delete(id);
+    this.intents.delete(id);
+    this.store.clearPendingMute(id, state);
+    if (state === "muted") this.baseline?.add(id);
+    else this.baseline?.delete(id);
+  }
+
+  /** After the move: records preference changes and sends them. */
+  follow = () => {
+    this.track();
+    if (this.closed || !this.store.isMutesMoved || this.running || this.waiting)
+      return;
+    this.running = true;
+    void this.flush()
+      .finally(() => {
+        this.running = false;
+      })
+      .then((result) => {
+        if (result === "settled") this.failures = 0;
+        else if (typeof result === "object" && !this.closed)
+          this.waiting = setTimeout(
+            () => {
+              this.waiting = undefined;
+              this.follow();
+            },
+            Math.max(
+              result.retryAfterMs,
+              carryBackoff(this.failures++, this.random),
+            ),
+          );
+      });
+  };
+
+  dispose() {
+    this.closed = true;
+    clearTimeout(this.waiting);
+  }
 }
 
 /** The sidebar mutes, once the move can run: a read of the relay list has
@@ -131,46 +296,17 @@ async function settle<T extends ReadIntent>(
 function readyMutes(
   source: CarryoverSource,
   store: ActivityStore,
-  readConfirmedMuted: () => ReadonlySet<string> | undefined,
+  mutes: MuteSync,
 ) {
   if (store.relayStatus !== "ready" || !store.isRefreshed) return;
   if (!nipRsSettled(source.base.sync())) return;
   store.setNipRsSettled(true);
-  return readConfirmedMuted();
+  return mutes.muted();
 }
-
-const CARRY_BACKOFF_MS = 2_000;
-const CARRY_BACKOFF_MAX_MS = 5 * 60_000;
 
 type MoveOutcome = { kind: "done" } | { kind: "retry"; retryAfterMs: number };
 
-/*
- * Mute state records across the two phases (distinct lifecycles, no overlap):
- * - `store.pendingMutes` (persisted in ActivityFlagStorage): crash/restart
- *   safety net for mute changes not yet confirmed on the relay (survives quit
- *   during backoff, stale reads, or in-flight writes).
- * - `PendingMove.sentMutes` (ephemeral, one-time initial migration only):
- *   channels dispatched as `"muted"` before `settleMutes()`, so an unmute
- *   during backoff reverses them and already-applied unlisted channels are not
- *   replayed.
- * - `MuteFollower.unsettled` (ephemeral, post-migration only): maps channels
- *   with an `"unknown"` write outcome to the pre-sync `sinceReadStarted` so a
- *   stale cached row or pre-write read cannot prematurely settle them.
- * - `MuteFollower.written` (ephemeral, post-migration only): last `"applied"`
- *   state written in this session, preventing both premature settlement on an
- *   immediate reversal and duplicate writes after an empty `since` read.
- */
 type PendingMove = {
-  mutes: readonly SetState[] | undefined;
-  /** Whether the initial confirmed sidebar mute baseline has been seeded into
-   * `sentMutes` (captured on the first confirmed sidebar snapshot even before
-   * activity/NIP-RS reads settle). */
-  baselineSeeded: boolean;
-  /** Channels already dispatched as `"muted"` (or present in the initial
-   * confirmed sidebar mute baseline) during this move, so an unmute during
-   * initial startup or backoff reverses them and persists across restart
-   * without ever touching remote-only mutes. */
-  sentMutes: Set<string>;
   carries: readonly ReadIntent[] | undefined;
   /** Scopes (`channelId/rootId`) carried as unread by this move, passed to
    * `store.settleCarryover()` so held `mark_through` intents queued before the
@@ -182,169 +318,33 @@ type PendingMove = {
   heldCursor: number;
 };
 
-/** Reconciles in-progress carryover mute intents against current preferences
- * and persists any reversal (`"default"`) immediately so quitting mid-backoff
- * still reverses the mute after restart. */
-function reconcilePendingMutes(
-  muted: ReadonlySet<string>,
-  store: ActivityStore,
-  pending: PendingMove,
-  includeNew = false,
-): SetState[] | undefined {
-  if (
-    !includeNew &&
-    !pending.mutes &&
-    pending.sentMutes.size === 0 &&
-    store.pendingMutes.size === 0
-  )
-    return undefined;
-  const rows = store.snapshot().rows;
-  const byChannel = new Map<string, SetState>();
-  for (const intent of pending.mutes ?? []) {
-    const id = intent.target.channelId;
-    if (muted.has(id)) {
-      byChannel.set(
-        id,
-        intent.state === "muted"
-          ? intent
-          : { type: "set_state", target: { channelId: id }, state: "muted" },
-      );
-      store.clearPendingMute(id);
-    } else if (pending.sentMutes.has(id) || store.pendingMutes.has(id)) {
-      byChannel.set(
-        id,
-        intent.state === "default"
-          ? intent
-          : { type: "set_state", target: { channelId: id }, state: "default" },
-      );
-      store.setPendingMute(id, "default");
-    }
-  }
-  for (const id of pending.sentMutes) {
-    if (muted.has(id) || byChannel.has(id)) continue;
-    byChannel.set(id, {
-      type: "set_state",
-      target: { channelId: id },
-      state: "default",
-    });
-    store.setPendingMute(id, "default");
-  }
-  for (const [id] of store.pendingMutes) {
-    if (byChannel.has(id)) continue;
-    const wantedState: SetState["state"] = muted.has(id) ? "muted" : "default";
-    const row = conversationRow(rows, id);
-    if (
-      store.isRefreshed &&
-      store.relayStatus === "ready" &&
-      row &&
-      row.muted === (wantedState === "muted")
-    ) {
-      store.clearPendingMute(id);
-      continue;
-    }
-    byChannel.set(id, {
-      type: "set_state",
-      target: { channelId: id },
-      state: wantedState,
-    });
-    store.setPendingMute(id, wantedState);
-  }
-  // Include any newly muted channel added while retrying or finishing the
-  // initial mute move, skipping channels already dispatched in an earlier batch.
-  if (pending.mutes || includeNew) {
-    for (const intent of muteIntents(muted, store)) {
-      const id = intent.target.channelId;
-      if (!byChannel.has(id) && !pending.sentMutes.has(id))
-        byChannel.set(id, intent);
-    }
-  }
-  const reconciled = [...byChannel.values()];
-  if (pending.mutes !== undefined) pending.mutes = reconciled;
-  return reconciled;
-}
-
 async function move(
   source: CarryoverSource,
   store: ActivityStore,
+  mutes: MuteSync,
   pending: PendingMove,
   isClosed: () => boolean,
-  readConfirmedMuted: () => ReadonlySet<string> | undefined,
-  onMutesApplied?: (applied: readonly SetState[]) => void,
 ): Promise<MoveOutcome> {
   await source.base.ensure().catch(() => {});
-  if (isClosed()) return { kind: "done" };
-  const initialMuted = readyMutes(source, store, readConfirmedMuted);
-  if (!initialMuted) return { kind: "done" };
-  if (!store.isMutesMoved && !pending.baselineSeeded) {
-    pending.baselineSeeded = true;
-    for (const id of initialMuted)
-      if (isValidActivityChannelId(id)) pending.sentMutes.add(id);
-  }
-  while (!store.isMutesMoved && !isClosed()) {
-    const muted = readConfirmedMuted();
-    if (!muted) return { kind: "done" };
-    const batch =
-      pending.mutes !== undefined
-        ? (reconcilePendingMutes(muted, store, pending) ?? [])
-        : (() => {
-            const initial = new Map<string, SetState>();
-            for (const intent of muteIntents(muted, store))
-              initial.set(intent.target.channelId, intent);
-            for (const intent of reconcilePendingMutes(muted, store, pending) ??
-              [])
-              initial.set(intent.target.channelId, intent);
-            return [...initial.values()];
-          })();
-    for (const intent of batch) {
-      if (intent.state === "muted")
-        pending.sentMutes.add(intent.target.channelId);
-    }
-    const res = await settle(store, batch);
-    if (res.applied.length) {
-      for (const intent of res.applied)
-        store.clearPendingMute(intent.target.channelId, intent.state);
-      onMutesApplied?.(res.applied);
-    }
-    // Clear persisted pendingMutes for every settled intent, and retire
-    // settled reversals from `sentMutes` so they are never re-emitted.
-    const remainingIds = new Set(res.remaining.map((i) => i.target.channelId));
-    for (const intent of batch) {
-      if (!remainingIds.has(intent.target.channelId)) {
-        store.clearPendingMute(intent.target.channelId, intent.state);
-        if (intent.state === "default")
-          pending.sentMutes.delete(intent.target.channelId);
-      }
-    }
-    if (!res.done) {
-      pending.mutes = res.remaining;
-      const latestMuted = readConfirmedMuted();
-      if (latestMuted) reconcilePendingMutes(latestMuted, store, pending);
-      return { kind: "retry", retryAfterMs: res.retryAfterMs };
-    }
-    // Preferences may have changed (either a reversal or a newly added mute)
-    // while the final mute batch was in flight; settle them before finishing.
-    pending.mutes = undefined;
-    const latestMuted = readConfirmedMuted();
-    if (!latestMuted) return { kind: "done" };
-    const followUp = reconcilePendingMutes(latestMuted, store, pending, true);
-    if (followUp?.length) {
-      pending.mutes = followUp;
-      continue;
-    }
-    pending.sentMutes.clear();
+  if (isClosed() || !readyMutes(source, store, mutes)) return { kind: "done" };
+  if (!store.isMutesMoved) {
+    mutes.seed();
+    const flushed = await mutes.flush();
+    if (flushed === "unready") return { kind: "done" };
+    if (flushed !== "settled") return { kind: "retry", ...flushed };
     store.settleMutes();
   }
   if (isClosed() || !source.confirmed()) return { kind: "done" };
   let carryBatch = pending.carries;
   if (!carryBatch) {
-    const confirmedMutes = readConfirmedMuted();
-    if (!confirmedMutes) return { kind: "done" };
+    const muted = mutes.muted();
+    if (!muted) return { kind: "done" };
     let heldCursor = store.heldCursor;
     const plan = await source
       .planCarryover({
         channels: source.channels(),
         rows: store.snapshot().rows,
-        muted: confirmedMutes,
+        muted,
         onPass: () => {
           heldCursor = store.heldCursor;
         },
@@ -353,14 +353,12 @@ async function move(
     if (isClosed() || plan.kind === "wait") return { kind: "done" };
     if (plan.kind === "retry") return { kind: "retry", retryAfterMs: 0 };
     pending.heldCursor = heldCursor;
-    carryBatch = plan.targets
-      .filter((target) => isValidActivityChannelId(target.channelId))
-      .map(carryUnread);
-    for (const intent of carryBatch) {
-      pending.carriedScopes.add(
-        `${intent.target.channelId}/${intent.target.rootId ?? ""}`,
-      );
-    }
+    const targets = plan.targets.filter((target) =>
+      isValidActivityChannelId(target.channelId),
+    );
+    carryBatch = targets.map(carryUnread);
+    for (const target of targets)
+      pending.carriedScopes.add(`${target.channelId}/${target.rootId ?? ""}`);
   }
   const res = await settle(store, carryBatch);
   if (!res.done) {
@@ -372,19 +370,6 @@ async function move(
   return { kind: "done" };
 }
 
-export function carryBackoff(failures: number, random: () => number) {
-  return (
-    Math.min(CARRY_BACKOFF_MAX_MS, CARRY_BACKOFF_MS * 2 ** failures) *
-    (0.5 + random() / 2)
-  );
-}
-
-const due = (
-  source: CarryoverSource,
-  store: ActivityStore,
-  readConfirmedMuted: () => ReadonlySet<string> | undefined,
-) => !store.isCarried && !!readyMutes(source, store, readConfirmedMuted);
-
 /** Runs the one-time NIP-RS carryover once ready: mutes first (`set_state`),
  * then `carry_unread` for every NIP-RS-unread channel and listed thread,
  * retrying unknowns (honouring `Retry-After`) until every outcome is known,
@@ -392,47 +377,22 @@ const due = (
 export function createCarryover(
   source: CarryoverSource,
   store: ActivityStore,
+  mutes: MuteSync,
   random: () => number = Math.random,
-  onMutesApplied?: (applied: readonly SetState[]) => void,
-  confirmedMuted?: () => ReadonlySet<string> | undefined,
 ) {
   let running: Promise<void> | undefined;
   let again = false;
   let failures = 0;
   let waiting: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
-  const readConfirmedMuted = () => confirmedMuted?.() ?? source.muted();
   const pending: PendingMove = {
-    mutes: undefined,
-    baselineSeeded: false,
-    sentMutes: new Set(),
     carries: undefined,
     carriedScopes: new Set(),
     heldCursor: 0,
   };
-  const trackMutePreferences = () => {
-    if (closed || store.isMutesMoved) return;
-    const muted = readConfirmedMuted();
-    if (!muted) return;
-    if (!pending.baselineSeeded) {
-      pending.baselineSeeded = true;
-      for (const id of muted)
-        if (isValidActivityChannelId(id)) pending.sentMutes.add(id);
-    }
-    reconcilePendingMutes(muted, store, pending);
-  };
-  // Seed baseline immediately if confirmed preferences are already loaded.
-  trackMutePreferences();
   async function attempt() {
-    if (!due(source, store, readConfirmedMuted)) return;
-    const moved = await move(
-      source,
-      store,
-      pending,
-      () => closed,
-      readConfirmedMuted,
-      onMutesApplied,
-    );
+    if (store.isCarried || !readyMutes(source, store, mutes)) return;
+    const moved = await move(source, store, mutes, pending, () => closed);
     if (moved.kind === "done" || closed) {
       failures = 0;
       return;
@@ -446,13 +406,8 @@ export function createCarryover(
     );
   }
   const carryover = {
-    trackMutePreferences,
     run() {
-      if (closed) return Promise.resolve();
-      // Even while waiting for initial reads or a retry backoff, reconcile
-      // confirmed mute changes immediately so reversals survive any app quit.
-      trackMutePreferences();
-      if (waiting) return Promise.resolve();
+      if (closed || waiting) return Promise.resolve();
       if (running) {
         again = true;
         return running;
@@ -472,287 +427,4 @@ export function createCarryover(
     },
   };
   return carryover;
-}
-
-/** After mutes have moved, only preference changes made after the baseline are
- * sent with `set_state`, so a mute set on another device is never undone by
- * stale preferences. An unknown outcome stays unsettled until either a resend
- * gets a known outcome or a post-write `since` read confirms the relay row. */
-export function followMutes(
-  store: ActivityStore,
-  muted: () => ReadonlySet<string> | undefined,
-  random: () => number = Math.random,
-) {
-  const follower = new MuteFollower(store, muted, random);
-  return Object.assign(follower.follow, {
-    hasUnsettled: () => follower.hasUnsettled(),
-    seedApplied: (applied: readonly SetState[]) =>
-      follower.seedApplied(applied),
-    dispose: () => follower.dispose(),
-  });
-}
-
-const relayListsMoved = (store: ActivityStore) =>
-  store.isMutesMoved && store.isRefreshed && store.relayStatus === "ready";
-
-class MuteFollower {
-  private running = false;
-  private again = false;
-  private failures = 0;
-  private baseline: Set<string> | undefined;
-  /** Channels whose last write outcome was `"unknown"`, mapped to the
-   * `sinceReadStarted` count when that unknown outcome arrived so neither a
-   * stale cached row nor an overlapping pre-write read can prematurely settle
-   * a reversed preference. */
-  private readonly unsettled = new Map<string, number>();
-  /** Last state confirmed written by an `"applied"` response, so a reversed
-   * preference never settles against a stale cached row before the post-write
-   * `since` read lands (e.g. when the write response omitted `rows`). */
-  private readonly written = new Map<string, SetState["state"]>();
-  /** Reused `set_state` intent objects per channel until settled or reversed,
-   * so `ActivityStore.countedUnknown` counts an unresolved mute once across
-   * backoff retries rather than once per retry attempt. */
-  private readonly pendingIntents = new Map<string, SetState>();
-  /** Channels whose pending mute was recorded in this session (not restored
-   * from a prior session), so only in-session undispatched changes are cleared
-   * if preferences revert to baseline before a write. */
-  private readonly recordedThisSession = new Set<string>();
-  private waiting: ReturnType<typeof setTimeout> | undefined;
-  private closed = false;
-
-  constructor(
-    private readonly store: ActivityStore,
-    private readonly muted: () => ReadonlySet<string> | undefined,
-    private readonly random: () => number,
-  ) {
-    const initial = muted();
-    if (initial) this.baseline = new Set(initial);
-  }
-
-  follow = () => {
-    if (this.closed) return;
-    if (this.waiting) {
-      // Persist preference changes for other channels immediately so quitting
-      // during a Retry-After backoff never loses them on restart.
-      this.recordPendingChanges();
-      return;
-    }
-    if (this.running) {
-      this.again = true;
-      this.recordPendingChanges();
-      return;
-    }
-    const changes = this.changes();
-    if (changes.length) this.start(changes);
-    else this.failures = 0;
-  };
-
-  private recordPendingChanges() {
-    const muted = this.muted();
-    if (!muted) return;
-    this.baseline ??= new Set(muted);
-    if (!this.store.isMutesMoved) return;
-    const candidates = new Set<string>([
-      ...muted,
-      ...this.baseline,
-      ...this.unsettled.keys(),
-      ...this.store.pendingMutes.keys(),
-    ]);
-    for (const channelId of candidates) {
-      const wanted = muted.has(channelId);
-      if (wanted === this.baseline.has(channelId)) {
-        // If a write for this channel is already in flight, persist the
-        // reversal immediately so quitting before its response arrives still
-        // reverses it on restart. Only clear an undispatched in-session entry.
-        if (this.pendingIntents.has(channelId)) {
-          if (isValidActivityChannelId(channelId))
-            this.store.setPendingMute(channelId, wanted ? "muted" : "default");
-        } else if (
-          this.recordedThisSession.has(channelId) &&
-          !this.unsettled.has(channelId) &&
-          this.store.pendingMutes.has(channelId)
-        ) {
-          this.recordedThisSession.delete(channelId);
-          this.store.clearPendingMute(channelId);
-        } else if (
-          !this.recordedThisSession.has(channelId) &&
-          this.store.pendingMutes.has(channelId) &&
-          isValidActivityChannelId(channelId)
-        ) {
-          // Restored entry toggled away and back to baseline before first sync:
-          // keep it persisted with the latest desired state.
-          this.store.setPendingMute(channelId, wanted ? "muted" : "default");
-        }
-        continue;
-      }
-      if (!isValidActivityChannelId(channelId)) continue;
-      if (!this.store.pendingMutes.has(channelId))
-        this.recordedThisSession.add(channelId);
-      this.store.setPendingMute(channelId, wanted ? "muted" : "default");
-    }
-  }
-
-  hasUnsettled() {
-    return this.unsettled.size > 0;
-  }
-
-  /** Seeds applied states from the initial one-time mute migration so an
-   * immediate reversal before the post-write `since` read lands cannot settle
-   * against a stale cached row. */
-  seedApplied(applied: readonly SetState[]) {
-    if (!applied.length) return;
-    this.baseline ??= new Set(this.muted() ?? []);
-    for (const { target, state } of applied) {
-      this.written.set(target.channelId, state);
-      if (state === "muted") this.baseline.add(target.channelId);
-      else this.baseline.delete(target.channelId);
-    }
-  }
-
-  dispose() {
-    this.closed = true;
-    clearTimeout(this.waiting);
-  }
-
-  private settle(
-    channelId: string,
-    state: SetState["state"],
-    written?: SetState["state"],
-    forceClearPending = false,
-  ) {
-    this.unsettled.delete(channelId);
-    this.pendingIntents.delete(channelId);
-    this.recordedThisSession.delete(channelId);
-    this.store.clearPendingMute(
-      channelId,
-      forceClearPending ? undefined : state,
-    );
-    if (written) this.written.set(channelId, written);
-    else this.written.delete(channelId);
-    if (state === "muted") this.baseline?.add(channelId);
-    else this.baseline?.delete(channelId);
-  }
-
-  private intentFor(channelId: string, state: SetState["state"]): SetState {
-    this.store.setPendingMute(channelId, state);
-    const existing = this.pendingIntents.get(channelId);
-    if (existing && existing.state === state) return existing;
-    const next: SetState = {
-      type: "set_state",
-      target: { channelId },
-      state,
-    };
-    this.pendingIntents.set(channelId, next);
-    return next;
-  }
-
-  private changes(): SetState[] {
-    const muted = this.muted();
-    if (!muted) return [];
-    this.baseline ??= new Set(muted);
-    if (!this.store.isMutesMoved) return [];
-    if (!relayListsMoved(this.store)) {
-      this.recordPendingChanges();
-      return [];
-    }
-    const rows = this.store.snapshot().rows;
-    const candidates = new Set<string>([
-      ...muted,
-      ...this.baseline,
-      ...this.unsettled.keys(),
-      ...this.store.pendingMutes.keys(),
-    ]);
-    const intents: SetState[] = [];
-    for (const channelId of candidates) {
-      const wanted = muted.has(channelId);
-      const unsettledAt = this.unsettled.get(channelId);
-      const persistedPending = this.store.pendingMutes.has(channelId);
-      const changed =
-        wanted !== this.baseline.has(channelId) ||
-        unsettledAt !== undefined ||
-        persistedPending;
-      if (!changed) continue;
-      const state: SetState["state"] = wanted ? "muted" : "default";
-      if (!isValidActivityChannelId(channelId)) {
-        this.settle(channelId, state, undefined, true);
-        continue;
-      }
-      const postWriteConfirmed =
-        unsettledAt === undefined ||
-        this.store.sinceReadCompleted > unsettledAt;
-      const lastWritten = this.written.get(channelId);
-      const row = conversationRow(rows, channelId);
-      if (
-        lastWritten === state &&
-        postWriteConfirmed &&
-        (!row || row.muted === wanted)
-      ) {
-        this.settle(channelId, state, state, true);
-        continue;
-      }
-      // Unlisted channels (newly joined, row still loading, or evicted past
-      // the row cap) cannot settle against a cached row: send `set_state`.
-      if (!row) {
-        intents.push(this.intentFor(channelId, state));
-        continue;
-      }
-      if (
-        wanted !== row.muted ||
-        !postWriteConfirmed ||
-        (lastWritten !== undefined && lastWritten !== state)
-      ) {
-        intents.push(this.intentFor(channelId, state));
-        continue;
-      }
-      this.settle(channelId, state, undefined, true);
-    }
-    return intents;
-  }
-
-  private start(changes: readonly SetState[]) {
-    this.running = true;
-    void this.send(changes).finally(() => {
-      this.running = false;
-      if (!this.again) return;
-      this.again = false;
-      this.follow();
-    });
-  }
-
-  private async send(changes: readonly SetState[]) {
-    const result = await this.store.carry(changes).catch(() => ({
-      outcomes: [] as readonly IntentOutcome[],
-      retryAfterMs: 0,
-      failed: true,
-      sinceReadStarted: this.store.sinceReadStarted,
-    }));
-    if (this.closed) return;
-    let lost = false;
-    const readSeq = result.sinceReadStarted;
-    changes.forEach(({ target, state }, index) => {
-      const outcome = result.outcomes[index];
-      if (outcome && outcome !== "unknown")
-        this.settle(
-          target.channelId,
-          state,
-          outcome === "applied" ? state : undefined,
-        );
-      else {
-        lost = true;
-        this.written.delete(target.channelId);
-        this.unsettled.set(target.channelId, readSeq);
-      }
-    });
-    if (!lost) {
-      this.failures = 0;
-      return;
-    }
-    this.waiting = setTimeout(
-      () => {
-        this.waiting = undefined;
-        this.follow();
-      },
-      Math.max(result.retryAfterMs, carryBackoff(this.failures++, this.random)),
-    );
-  }
 }
