@@ -93,7 +93,6 @@ vi.mock("./MessageRow", () => ({
 }));
 vi.mock("./MessageComposer", () => ({
   MessageComposer: ({
-    allowChannelBroadcast,
     threadRootId,
     channelId,
     scope,
@@ -107,7 +106,6 @@ vi.mock("./MessageComposer", () => ({
   }: MessageComposerProps) => (
     <section
       aria-label="Composer"
-      data-broadcast={allowChannelBroadcast}
       data-root={threadRootId}
       data-seed={threadSeed?.mentions.join(",")}
       data-seed-id={threadSeed?.id}
@@ -400,69 +398,6 @@ function installBroadcastPolicies(
     },
   });
 }
-it("restores the broadcast choice for another human root or reply and live policy changes", () => {
-  const h = messagesHarness();
-  const agent = "e".repeat(64);
-  h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
-  let enabled = true;
-  let hideForEveryone = false;
-  const changes = new EventTarget();
-  const policies: Contribution<ThreadBroadcastPolicy>[] = [
-    {
-      id: "quiet",
-      key: "example/quiet",
-      pluginId: "example",
-      revision: "1",
-      hide: ({ channelId, threadRootId, hasOtherHuman }) =>
-        enabled &&
-        (hideForEveryone || !hasOtherHuman) &&
-        channelId === row.channelId &&
-        threadRootId === row.id,
-      subscribe(listener: () => void) {
-        changes.addEventListener("change", listener);
-        return () => changes.removeEventListener("change", listener);
-      },
-    },
-  ];
-  installBroadcastPolicies(h, policies);
-  h.render();
-  const composer = screen.getByRole("region", { name: "Composer" });
-  expect(composer).toHaveAttribute("data-broadcast", "true");
-  h.snapshot.root = { ...row, agentEnvelope: true };
-  h.render();
-  expect(composer).toHaveAttribute("data-broadcast", "false");
-  h.snapshot.root = { ...row, authorId: viewer };
-  h.snapshot.replies = [
-    { ...threadReply("d", row.id), authorId: agent },
-    { ...threadReply("3", row.id), agentEnvelope: true },
-    { ...threadReply("2", row.id), workflowOwnerId: viewer },
-    {
-      ...threadReply("f", row.id),
-      authorId: row.authorId,
-      relayedFrom: { agent, verified: true },
-    },
-  ];
-  h.render();
-  expect(composer).toHaveAttribute("data-broadcast", "false");
-  for (const value of [false, true]) {
-    enabled = value;
-    act(() => {
-      changes.dispatchEvent(new Event("change"));
-    });
-    expect(composer).toHaveAttribute("data-broadcast", String(!enabled));
-  }
-  h.snapshot.replies = [
-    ...h.snapshot.replies,
-    { ...threadReply("1", row.id), authorId: row.authorId },
-  ];
-  h.render();
-  expect(composer).toHaveAttribute("data-broadcast", "true");
-  hideForEveryone = true;
-  act(() => {
-    changes.dispatchEvent(new Event("change"));
-  });
-  expect(composer).toHaveAttribute("data-broadcast", "false");
-});
 it("removes remaining broadcast listeners when one policy throws on cleanup", () => {
   const h = messagesHarness();
   const listeners = new Set<() => void>();

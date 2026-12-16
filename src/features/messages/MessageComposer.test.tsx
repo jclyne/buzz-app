@@ -51,6 +51,9 @@ import {
   useState,
 } from "react";
 import { createRecovery, RECOVERY_NOTICE_DELAY_MS } from "../relay/recovery";
+import { readyAgentChoices } from "../agents/test-fakes";
+import type { ThreadSnapshot } from "../relay/threads";
+import type { ThreadBroadcastPolicy } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerAccessory,
@@ -22039,6 +22042,156 @@ it.each(["channel", "thread", "task"])(
     );
   },
 );
+it("updates the broadcast choice for thread participants and clears a hidden check", async () => {
+  const published = deferred<RelayEvent>();
+  const h = await mountUploadComposer({
+    publish: async (event) => published.resolve(event),
+  });
+  // An agent's avatar asks whether motion is reduced.
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const session = h.owner.session;
+  const viewer = session.viewer;
+  if (!viewer) throw new Error("The fixture session has no viewer");
+  const agent = "e".repeat(64);
+  const choices = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+  const root = editableMessage();
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const changes = new EventTarget();
+  const subscribe = (listener: () => void) => {
+    changes.addEventListener("change", listener);
+    return () => changes.removeEventListener("change", listener);
+  };
+  const update = () =>
+    act(() => {
+      changes.dispatchEvent(new Event("change"));
+    });
+  // The fixture channel is an ordinary stream, where a thread can broadcast.
+  const listed = session.channels.list();
+  const streams = {
+    ...listed,
+    channels: listed.channels.map((channel) => ({
+      ...channel,
+      channelType: "stream" as const,
+    })),
+  };
+  let snapshot: ThreadSnapshot = {
+    status: "ready",
+    root,
+    replies: [],
+    error: undefined,
+    canLoadMore: false,
+    limited: false,
+  };
+  let mode: "alone" | "off" | "always" = "alone";
+  const policies: Contribution<ThreadBroadcastPolicy>[] = [
+    {
+      id: "quiet",
+      key: "example/quiet",
+      pluginId: "example",
+      revision: "1",
+      hide: ({ channelId, threadRootId, hasOtherHuman }) =>
+        channelId === root.channelId &&
+        threadRootId === root.id &&
+        (mode === "always" || (mode === "alone" && !hasOtherHuman)),
+      subscribe,
+    },
+  ];
+  h.rerender(
+    <ThreadPanel
+      session={{
+        ...session,
+        channels: { ...session.channels, list: () => streams },
+        agentChoices: { ...session.agentChoices, snapshot: () => choices },
+        thread: () => ({
+          snapshot: () => snapshot,
+          subscribe,
+          refresh: async () => {},
+          loadMore: async () => {},
+          retarget: async () => "selected",
+          dispose() {},
+        }),
+      }}
+      scope={h.scope}
+      channelId={root.channelId}
+      channelName="General"
+      messageId={root.id}
+      extensions={{
+        tools: none,
+        inline: none,
+        completions: none,
+        threadBroadcastPolicies: {
+          snapshot: () => policies,
+          subscribe: () => () => {},
+        },
+      }}
+      onOpenLink={() => false}
+      close={() => {}}
+    />,
+  );
+  const option = { name: "Also send to channel" };
+  const choice = () => screen.getByRole("checkbox", option);
+  const hidden = () =>
+    expect(screen.queryByRole("checkbox", option)).not.toBeInTheDocument();
+  // Another person wrote the root, so the policy leaves the choice.
+  expect(await screen.findByRole("checkbox", option)).toBeVisible();
+  // An agent envelope is not a person, even before its profile loads.
+  snapshot = { ...snapshot, root: { ...root, agentEnvelope: true } };
+  update();
+  hidden();
+  const reply = (id: string, fields: Partial<ChannelMessage>) =>
+    editableMessage({
+      id: id.repeat(64),
+      replyParentId: root.id,
+      ...fields,
+    });
+  snapshot = {
+    ...snapshot,
+    root: { ...root, authorId: viewer },
+    replies: [
+      reply("1", { authorId: agent }),
+      reply("2", { agentEnvelope: true }),
+      reply("3", { workflowOwnerId: viewer }),
+      reply("4", { relayedFrom: { agent, verified: true } }),
+    ],
+  };
+  update();
+  hidden();
+  // The policy's answer changes live.
+  mode = "off";
+  update();
+  h.fill("Keep this draft");
+  fireEvent.click(choice());
+  expect(choice()).toBeChecked();
+  mode = "alone";
+  update();
+  hidden();
+  // Another person's reply restores the choice, unchecked.
+  snapshot = { ...snapshot, replies: [...snapshot.replies, reply("5", {})] };
+  update();
+  expect(choice()).toBeVisible();
+  expect(choice()).not.toBeChecked();
+  expect(h.input()).toHaveValue("Keep this draft");
+  // A policy may hide the choice even with another person in the thread, and
+  // a check it hides is not sent.
+  fireEvent.click(choice());
+  expect(choice()).toBeChecked();
+  mode = "always";
+  update();
+  hidden();
+  await waitFor(() => expect(h.send()).toBeEnabled());
+  fireEvent.click(h.send());
+  const event = await published.promise;
+  expect(event.tags.filter(([name]) => name === "e")).toEqual([
+    ["e", root.id, "", "reply"],
+  ]);
+  expect(event.tags.filter(([name]) => name === "broadcast")).toEqual([]);
+});
+
 const heldReplies = [
   { name: "checked direct reply", subthread: false, broadcast: true },
   { name: "unchecked direct reply", subthread: false, broadcast: false },
@@ -22063,13 +22216,10 @@ it.each(heldReplies)("holds $name until release", async (testCase) => {
       return true;
     },
   };
-  let allowed = !subthread;
   const h = await mountUploadComposer({
     threadRootId: parentId ?? root,
     ...(parentId ? { sourceRootId: root, replyParentId: parentId } : {}),
-    get allowChannelBroadcast() {
-      return allowed;
-    },
+    allowChannelBroadcast: !subthread,
     publish: async (event) => published.resolve(event),
     extensions: {
       tools: none,
@@ -22079,18 +22229,10 @@ it.each(heldReplies)("holds $name until release", async (testCase) => {
     },
   });
   fireEvent.change(h.input(), { target: { value: "Held reply" } });
-  if (!subthread) {
-    const option = { name: "Also send to channel" };
-    fireEvent.click(screen.getByRole("checkbox", option));
-    if (!broadcast) {
-      allowed = false;
-      h.present(true);
-      expect(screen.queryByRole("checkbox", option)).not.toBeInTheDocument();
-      allowed = true;
-      h.present(true);
-      expect(screen.getByRole("checkbox", option)).not.toBeChecked();
-    }
-  }
+  if (broadcast)
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Also send to channel" }),
+    );
   await waitFor(() => expect(h.send()).toBeEnabled());
   fireEvent.click(h.send());
   const { message, session } = await held.promise;
