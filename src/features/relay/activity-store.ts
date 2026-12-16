@@ -148,14 +148,16 @@ export const HELD_MAX_AGE_MS = 24 * 60 * 60_000;
 /** Reject persisted `queuedAt` timestamps further than 5 minutes in the future. */
 const FUTURE_CLOCK_SKEW_MS = 5 * 60_000;
 const HELD_ID_MAX_LEN = 128;
-/** Persist queued user marks (`mark_through`, `mark_read`, `mark_unread`) so
- * quitting mid-hold, mid-coalesce, or mid-flight never loses a user action.
- * Restored marks are checked against fresh relay state before replay so a
- * stale restored mark cannot undo a newer action from another device. */
+/** Persist only marks queued while writes are held behind carryover/NIP-RS
+ * (`duringHold`). Marks made with writes open run through the unified
+ * in-memory retrying queue and are never persisted to disk, avoiding
+ * cross-window/restart replay races on open writes. */
 const isPersistableHeld = (intent: ReadIntent) =>
   intent.type === "mark_through" ||
   intent.type === "mark_read" ||
   intent.type === "mark_unread";
+const shouldPersistHeld = (entry: HeldIntent) =>
+  entry.duringHold === true && isPersistableHeld(entry.intent);
 let heldNonce = 0;
 const nextHeldId = () =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -353,7 +355,7 @@ function loadQueue(
             droppedIds.push(parsed.id);
             continue;
           }
-          held.push({ ...parsed, restored: true });
+          held.push({ ...parsed, duringHold: true, restored: true });
         } else {
           held.push(parsed);
         }
@@ -682,6 +684,10 @@ export class ActivityStore {
   private readonly restoredSinceChanged = new Set<string>();
   /** Scope keys explicitly removed via `page.removed` since startup. */
   private readonly restoredRemovedScopes = new Set<string>();
+  /** True only when a non-reset `since` read from the saved marker has landed
+   * since startup, so restored marks can be verified against relay changes
+   * (restored marks are dropped after a full fill or reset). */
+  private restoredRefreshedBySince = false;
   /** Latest `readSeq` (`since` or `fill`) that updated each row key, preventing
    * a slower POST's echoed rows from overwriting a newer `since` read. */
   private readonly rowReadSeq = new Map<string, number>();
@@ -1100,7 +1106,7 @@ export class ActivityStore {
   ) {
     if (this.closed || !this.queueStorage()) return;
     for (const entry of added) {
-      if (isPersistableHeld(entry.intent)) this.pendingPersistAdded.push(entry);
+      if (shouldPersistHeld(entry)) this.pendingPersistAdded.push(entry);
     }
     for (const id of removed) this.pendingPersistRemoved.add(id);
     if (!this.pendingPersistAdded.length && !this.pendingPersistRemoved.size)
@@ -1171,7 +1177,7 @@ export class ActivityStore {
     const stripRestored = ({ restored: _r, ...rest }: HeldIntent) => rest;
     const updatedById = new Map<string, HeldIntent>();
     for (const entry of options?.updatedHeld ?? []) {
-      if (isPersistableHeld(entry.intent)) updatedById.set(entry.id, entry);
+      if (shouldPersistHeld(entry)) updatedById.set(entry.id, entry);
     }
     const merged: Omit<HeldIntent, "restored">[] = [];
     const seenIds = new Set<string>();
@@ -1195,9 +1201,7 @@ export class ActivityStore {
     }
     const additions = [
       ...(this.queueOwed
-        ? [...this.heldInFlight, ...this.held].filter((entry) =>
-            isPersistableHeld(entry.intent),
-          )
+        ? [...this.heldInFlight, ...this.held].filter(shouldPersistHeld)
         : []),
       ...bufferedAdded,
       ...(options?.addedHeld ?? []),
@@ -1209,15 +1213,13 @@ export class ActivityStore {
       ),
     ];
     for (const entry of additions) {
-      if (!isPersistableHeld(entry.intent) || removed(entry.id)) continue;
+      if (!shouldPersistHeld(entry) || removed(entry.id)) continue;
       if (seenIds.has(entry.id)) continue;
       merged.push(stripRestored(entry));
       seenIds.add(entry.id);
     }
-    // Apply the held queue cap only while writes are held behind carryover/NIP-RS;
-    // once open, large actions (such as Mark all as read over >1,000 rows) drain
-    // in batches without dropping entries.
-    if (!this.writesOpen && merged.length > MAX_HELD_INTENTS)
+    // Cap persisted held-behind-move entries at MAX_HELD_INTENTS.
+    if (merged.length > MAX_HELD_INTENTS)
       merged.splice(0, merged.length - MAX_HELD_INTENTS);
     const payload = this.storage.queue
       ? {
@@ -1394,6 +1396,7 @@ export class ActivityStore {
           }
         }
         if (this.held.some((entry) => entry.restored)) {
+          this.restoredRefreshedBySince = true;
           // Only mark rows as changed by another device when the relay write
           // counter (`seq`) advanced; rows repeated inside the 30 s commit-skew
           // overlap with an unchanged `seq` are decided by row field comparison.
@@ -1414,6 +1417,7 @@ export class ActivityStore {
           }
         }
       } else {
+        this.restoredRefreshedBySince = false;
         this.rowReadSeq.clear();
         for (const row of this.list.rows.values()) {
           this.rowReadSeq.set(activityRowKey(row), readSeq);
@@ -1603,14 +1607,16 @@ export class ActivityStore {
   };
 
   /** Whether a startup-restored mark is superseded by newer relay state
-   * observed on this session's fresh read. `projectedUnread` tracks the
-   * cumulative expected unread state of earlier surviving restored entries on
-   * the same scope so an ordered pair (e.g. `mark_through` then `mark_unread`)
-   * is not broken by dropping the second mark as redundant. */
+   * observed on this session's fresh `since` read. Drops restored marks after a
+   * full fill or reset (where no `since` diff exists) or when `postWritePending`
+   * was set, and tracks projected per-scope state `{ unread, throughId }` so
+   * both distinct `mark_through` anchors and ordered `mark_through ->
+   * mark_unread` pairs survive. */
   private isRestoredStale(
     entry: HeldIntent,
-    projectedUnread: ReadonlyMap<string, boolean>,
+    projected: ReadonlyMap<string, { unread: boolean; throughId?: string }>,
   ): boolean {
+    if (!this.restoredRefreshedBySince || entry.postWritePending) return true;
     const scopeKey = scopeKeyOf(entry.intent.target);
     const threadRemovedKey = entry.intent.target.rootId
       ? `*/${entry.intent.target.rootId}`
@@ -1629,15 +1635,24 @@ export class ActivityStore {
       return false;
     }
     if (
-      !entry.postWritePending &&
-      (this.restoredSinceChanged.has(scopeKey) ||
-        (threadRemovedKey !== undefined &&
-          this.restoredSinceChanged.has(threadRemovedKey)))
+      this.restoredSinceChanged.has(scopeKey) ||
+      (threadRemovedKey !== undefined &&
+        this.restoredSinceChanged.has(threadRemovedKey))
     )
       return true;
     if (!row) return entry.at !== undefined;
-    const effectiveUnread = projectedUnread.get(scopeKey) ?? row.unread;
-    if (entry.intent.type === "mark_through" && !effectiveUnread) return true;
+    const prev = projected.get(scopeKey);
+    const effectiveUnread = prev ? prev.unread : row.unread;
+    if (entry.intent.type === "mark_through") {
+      // Drop as already read only when no earlier surviving restored mark_through
+      // put the scope in read state, or when the exact same anchor was already kept.
+      if (
+        !effectiveUnread &&
+        (prev?.throughId === undefined ||
+          prev.throughId === entry.intent.messageId)
+      )
+        return true;
+    }
     if (entry.intent.type === "mark_unread" && effectiveUnread) return true;
     if (entry.at !== undefined) {
       if (row.at !== entry.at) return true;
@@ -1733,18 +1748,26 @@ export class ActivityStore {
             this.prunePeerSettledHeld();
             if (!this.held.length) break;
             const staleIds = new Set<string>();
-            const projectedUnread = new Map<string, boolean>();
+            const projected = new Map<
+              string,
+              { unread: boolean; throughId?: string }
+            >();
             this.held = this.held
               .filter((entry) => {
                 if (!entry.restored) return true;
-                if (this.isRestoredStale(entry, projectedUnread)) {
+                if (this.isRestoredStale(entry, projected)) {
                   staleIds.add(entry.id);
                   return false;
                 }
                 if (entry.intent.type === "mark_through") {
-                  projectedUnread.set(scopeKeyOf(entry.intent.target), false);
+                  projected.set(scopeKeyOf(entry.intent.target), {
+                    unread: false,
+                    throughId: entry.intent.messageId,
+                  });
                 } else if (entry.intent.type === "mark_unread") {
-                  projectedUnread.set(scopeKeyOf(entry.intent.target), true);
+                  projected.set(scopeKeyOf(entry.intent.target), {
+                    unread: true,
+                  });
                 }
                 return true;
               })
@@ -1753,6 +1776,7 @@ export class ActivityStore {
               );
             this.restoredSinceChanged.clear();
             this.restoredRemovedScopes.clear();
+            this.restoredRefreshedBySince = false;
             if (staleIds.size) {
               this.persistQueue({ removeHeldIds: staleIds });
               this.healthSeq++;
@@ -2122,6 +2146,7 @@ export class ActivityStore {
     this.rowReadSeq.clear();
     this.restoredSinceChanged.clear();
     this.restoredRemovedScopes.clear();
+    this.restoredRefreshedBySince = false;
     this.dirtySinceMarker = false;
     this.settleStarted.clear();
     this.list = new ActivityList();
@@ -2157,6 +2182,7 @@ export class ActivityStore {
     this.rowReadSeq.clear();
     this.restoredSinceChanged.clear();
     this.restoredRemovedScopes.clear();
+    this.restoredRefreshedBySince = false;
     this.persistedHeldIds.clear();
     this.settleStarted.clear();
     clearTimeout(this.retryTimer);

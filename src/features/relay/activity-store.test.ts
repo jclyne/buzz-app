@@ -2321,48 +2321,104 @@ test("re-reads stored queue across windows, drops stale restored marks on relay 
     intents: [{ type: "mark_unread", target: { channel_id: CHANNEL } }],
   });
 
-  // 4. Read -> unread -> read, quit before 3rd request answers -> restarts and
-  //    sends the 3rd read cleanly (no heldIntentKey orphan/drop).
-  const rurStorage = memoryStorage();
-  const rRur1 = scriptedRelay();
-  rRur1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
-  const sRur1 = createTestStore({
-    host: rRur1.host,
-    storage: rurStorage,
+  // 4. Open writes stay in-memory only (never persisted to queue storage,
+  //    eliminating cross-window/restart replay races on open marks).
+  const openStorage = memoryStorage();
+  const rOpen1 = scriptedRelay();
+  rOpen1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sOpen1 = createTestStore({
+    host: rOpen1.host,
+    storage: openStorage,
     now: () => now,
     carried: true,
     nipRsSettled: true,
   });
-  await sRur1.sync();
-  rRur1.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
-  rRur1.read({ rows: [], totals: null, marker: "100.6" });
-  await sRur1.send([through(CHANNEL, hex("a"))]);
-  rRur1.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
-  rRur1.read({ rows: [], totals: null, marker: "100.7" });
-  await sRur1.send([{ type: "mark_unread", target: { channelId: CHANNEL } }]);
-  const gate = holdWrites(rRur1);
-  rRur1.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
-  const third = sRur1.send([through(CHANNEL, hex("a"))]);
+  await sOpen1.sync();
+  const gate = holdWrites(rOpen1);
+  rOpen1.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  const inFlight = sOpen1.send([through(CHANNEL, hex("a"))]);
   await vi.waitFor(() => expect(gate.waiting()).toBe(true));
-  sRur1.dispose();
+  sOpen1.dispose();
   gate.release();
-  await third;
+  await inFlight;
+  expect(
+    (openStorage.queueValue as { held?: unknown[] })?.held,
+  ).toBeUndefined();
 
-  const rRur2 = scriptedRelay();
-  rRur2.read({ rows: [], totals: null, marker: "100.8" });
-  rRur2.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
-  rRur2.read({ rows: [], totals: null, marker: "100.9" });
-  const sRur2 = createTestStore({
-    host: rRur2.host,
-    storage: rurStorage,
+  // 5. Distinct held `mark_through` anchors (`a` then `b`) queued during hold
+  //    BOTH survive restart (projectedUnread does not drop newer anchors), and
+  //    a full fill / `reset: true` drops restored marks safely.
+  const twoAnchorsStorage = memoryStorage();
+  const rTwo1 = scriptedRelay();
+  rTwo1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sTwo1 = createTestStore({
+    host: rTwo1.host,
+    storage: twoAnchorsStorage,
+    now: () => now,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sTwo1.sync();
+  await sTwo1.send([through(CHANNEL, hex("a")), through(CHANNEL, hex("b"))]);
+  sTwo1.dispose();
+
+  const rTwo2 = scriptedRelay();
+  rTwo2.read({ rows: [], totals: null, marker: "100.6" });
+  rTwo2.write(applied(2, [conversationRow(CHANNEL, { unread: false })]));
+  rTwo2.read({ rows: [], totals: null, marker: "100.7" });
+  const sTwo2 = createTestStore({
+    host: rTwo2.host,
+    storage: twoAnchorsStorage,
     now: () => now,
     carried: true,
     nipRsSettled: true,
   });
-  await sRur2.sync();
-  await sRur2.whenFlushed();
-  expect(rRur2.writes()).toHaveLength(1);
-  expect(row(sRur2, `channel:${CHANNEL}`)?.unread).toBe(false);
+  await sTwo2.sync();
+  await sTwo2.whenFlushed();
+  expect(rTwo2.writes()).toHaveLength(1);
+  expect(rTwo2.writes()[0]?.body).toEqual({
+    intents: [
+      {
+        type: "mark_through",
+        target: { channel_id: CHANNEL },
+        message_id: hex("a"),
+      },
+      {
+        type: "mark_through",
+        target: { channel_id: CHANNEL },
+        message_id: hex("b"),
+      },
+    ],
+  });
+
+  // Reset / full fill drops restored marks instead of replaying blind.
+  const resetStorage = memoryStorage();
+  const rRes1 = scriptedRelay();
+  rRes1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sRes1 = createTestStore({
+    host: rRes1.host,
+    storage: resetStorage,
+    now: () => now,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sRes1.sync();
+  await sRes1.send([through(CHANNEL, hex("a"))]);
+  sRes1.dispose();
+
+  const rRes2 = scriptedRelay();
+  rRes2.read({ rows: [], totals: null, marker: null, reset: true });
+  rRes2.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sRes2 = createTestStore({
+    host: rRes2.host,
+    storage: resetStorage,
+    now: () => now,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await sRes2.sync();
+  await sRes2.whenFlushed();
+  expect(rRes2.writes()).toHaveLength(0);
 });
 
 test("keeps retrying held-behind-move marks past MAX_HELD_ATTEMPTS, sends >1,000 open marks without trimming, flushes mark_unread and pagehide immediately under shipped defaults, schedules trailing focus sync, protects newer since rows from stale POST echoes, fails carry on HTTP 400, and migrates IDB before removing localStorage", async () => {
@@ -2771,19 +2827,18 @@ test("yields during first-refresh backoff without spinning, prevents late peer r
   await vi.advanceTimersByTimeAsync(10_000);
   expect(rWinB.writes()).toHaveLength(1);
 
-  // P2 r4952252950: unread -> mark_through (429) -> mark_unread -> quit ->
+  // P2 r4952252950: while held, unread -> mark_through -> mark_unread -> quit ->
   // restart with empty `since` preserves BOTH marks in order so relay ends unread.
   const pairStorage = memoryStorage();
   const rPair1 = scriptedRelay();
   rPair1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
-  rPair1.write({}, { status: 429, headers: { "retry-after": "60" } });
   const sPair1 = createTestStore({
     host: rPair1.host,
     storage: pairStorage,
     now: () => now,
     random: () => 0,
-    carried: true,
-    nipRsSettled: true,
+    carried: false,
+    nipRsSettled: false,
   });
   await sPair1.sync();
   await sPair1.send([through(CHANNEL, hex("a"))]);
@@ -3030,7 +3085,6 @@ test("yields during first-refresh backoff without spinning, prevents late peer r
   sCc.clear({ keepQueued: true });
   expect(sCc.snapshot().rows.size).toBe(0);
   expect(sCc.heldCount).toBe(1);
-  expect((ccStorage.queueValue as { held?: unknown[] })?.held).toHaveLength(1);
   rCc.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
   rCc.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
   rCc.read({ rows: [], totals: null, marker: "100.6" });

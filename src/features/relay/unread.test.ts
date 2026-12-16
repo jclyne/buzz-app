@@ -9871,6 +9871,7 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
   });
 
   let mutateDuringRead = false;
+  let seenCutMention: RelayEvent | undefined;
   const cutUnread = createUnread({
     viewer: viewer.pubkey,
     reader: {
@@ -9897,7 +9898,7 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
           return [olderPeerPost];
         }
         if (f?.["#h"]?.includes(chUnseenBroadcast) && f.limit === 200) {
-          return [];
+          return seenCutMention ? [seenCutMention] : [];
         }
         return [];
       },
@@ -9975,9 +9976,11 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
 
     // Second pass: if reads.version() mutates during an async history scan
     // (user reads chOwnPreview while planCarryover is awaiting network I/O),
-    // planCarryover returns "retry" instead of a stale plan.
+    // planCarryover recomputes in place (no backoff retry!) and returns the
+    // updated plan with chOwnPreview read, reusing cached scans for unchanged
+    // channels (chUnseenBroadcast is NOT rescanned).
     mutateDuringRead = true;
-    // Clear cache via a fresh preview ID so hasUnreadAfter runs again.
+    // Clear cache via a fresh preview ID so hasUnreadAfter runs again on chOwnPreview.
     const cutInput2 = {
       ...cutInput,
       rows: activityRows([
@@ -10014,11 +10017,41 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
         },
       ]),
     };
-    expect(await cutUnread.planCarryover(cutInput2)).toEqual({ kind: "retry" });
-    // Next pass recomputes with updated frontier (400) -> chOwnPreview no longer carried.
     expect(await cutUnread.planCarryover(cutInput2)).toEqual({
       kind: "ready",
       targets: [],
+    });
+
+    // Third pass (Codex r4952887907): cut-off channel whose ordinary preview
+    // is covered by `seen:<ch>` still scans history after channel frontier and
+    // carries an older unretained mention.
+    const ordinaryAt300 = message(peer, chUnseenBroadcast, "plain 300", 300);
+    const olderMentionAt150 = message(peer, chUnseenBroadcast, "ping", 150, [
+      ["p", viewer.pubkey],
+    ]);
+    cutUnread.accept([ordinaryAt300]);
+    await cutReads.read(`seen:${chUnseenBroadcast}`, 300, () => true);
+    // Point history scan of chUnseenBroadcast to return olderMentionAt150.
+    seenCutMention = olderMentionAt150;
+    const cutInput3 = {
+      channels: [{ id: chUnseenBroadcast, dm: false }],
+      rows: activityRows([
+        {
+          kind: "channel",
+          id: chUnseenBroadcast,
+          channelId: chUnseenBroadcast,
+          preview: {
+            id: ordinaryAt300.id,
+            pubkey: peer.pubkey,
+            createdAt: ordinaryAt300.created_at,
+          },
+        },
+      ]),
+      muted: new Set<string>(),
+    };
+    expect(await cutUnread.planCarryover(cutInput3)).toEqual({
+      kind: "ready",
+      targets: [{ channelId: chUnseenBroadcast }],
     });
   } finally {
     cutUnread.dispose();

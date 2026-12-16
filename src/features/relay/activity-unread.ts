@@ -304,9 +304,16 @@ class RelayRows {
   }
 
   /** The list has loaded at least once; a stale one still answers. */
-  loaded() {
+  hasList() {
     const { status } = this.store.snapshot();
     return status === "ready" || status === "stale";
+  }
+
+  /** Safe to display relay row state in the UI (`on` mode): the list has
+   * loaded AND one-time NIP-RS carryover has finished, so pre-migration
+   * unreads never flash as read before `carry_unread` lands. */
+  loaded() {
+    return this.store.isCarried && this.hasList();
   }
 
   row(target: ReadTarget) {
@@ -676,31 +683,43 @@ function rowMarks(
         intents.throughRow({ kind: "thread", channelId, rootId }),
       ),
     async markAllChannelsRead(channelIds?: ReadonlySet<string>) {
-      // Capture scope versions, click timestamp, and start the local NIP-RS cut
-      // at click time (before waiting for cold hydration/sync) so neither a
-      // concurrent `markUnreadLocal` nor a newly arrived message during the
-      // cold GET is swept away.
+      // Capture scope versions, click timestamp, and (when already loaded) the
+      // relay batch at click time. On a cold list, return the local sweep
+      // immediately so confirmation dialogs never lock on network I/O, and
+      // finish hydrating/syncing + sending click-bounded relay marks detached.
       const clickedVersions = snapshotVersions();
       const clickedAtSec = Math.floor(Date.now() / 1000);
-      let all = rows.loaded() ? intents.all(channelIds) : undefined;
-      let captured = all ? captureRowPreviews(rows, all) : undefined;
-      const localSweep = base.markAllChannelsRead(channelIds);
-      void localSweep.catch(() => {});
-      if (!all) {
-        await store.whenHydrated();
-        if (!rows.loaded()) await store.sync();
-        all = intents.all(channelIds, clickedAtSec);
-        captured = captureRowPreviews(rows, all);
-      }
-      try {
-        return await localSweep;
-      } finally {
+      const readyNow = rows.hasList();
+      const allNow = readyNow ? intents.all(channelIds) : undefined;
+      const capturedNow = allNow ? captureRowPreviews(rows, allNow) : undefined;
+      const sendRemaining = (
+        all: readonly ReadIntent[],
+        captured: ReadonlyMap<
+          ReadIntent,
+          { at: number | undefined; previewId: string | null | undefined }
+        >,
+      ) => {
         const remaining = all.filter(
           (intent) =>
             scopeVersion(intent.target) ===
             (clickedVersions.get(intentScopeKey(intent.target)) ?? 0),
         );
         send(remaining, captured);
+      };
+      try {
+        return await base.markAllChannelsRead(channelIds);
+      } finally {
+        if (allNow && capturedNow) {
+          sendRemaining(allNow, capturedNow);
+        } else {
+          void (async () => {
+            await store.whenHydrated();
+            if (!rows.hasList()) await store.sync();
+            if (!rows.hasList()) return;
+            const all = intents.all(channelIds, clickedAtSec);
+            sendRemaining(all, captureRowPreviews(rows, all));
+          })().catch(() => {});
+        }
       }
     },
     async markUnreadLocal(target: ReadTarget) {

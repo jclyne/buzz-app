@@ -31,6 +31,7 @@ afterEach(() => {
 });
 
 const CHANNEL = "other";
+const CARRIED_FLAGS = { v: 1, carried: true, mutesMoved: true } as const;
 const saved = (unread: boolean) => ({
   v: 1,
   marker: "100.5",
@@ -41,7 +42,7 @@ const saved = (unread: boolean) => ({
 /** A session on a relay that serves `/buzz/v1`, started from a saved list,
  * in a build that takes unread from it unless `flag` says otherwise. */
 function setup(
-  storage = memoryStorage(saved(true)),
+  storage = memoryStorage(saved(true), CARRIED_FLAGS),
   flag = "1",
   peer = keypair(),
   viewer = keypair(),
@@ -122,17 +123,34 @@ it("a cold start shows the saved relay row before any read", () => {
 });
 
 it("a saved read row stays read whatever local evidence says", () => {
-  const h = setup(memoryStorage(saved(false)));
+  const h = setup(memoryStorage(saved(false), CARRIED_FLAGS));
   expect(h.snapshot().row?.observedCount).toBe(0);
   expect(rowUnread(h.snapshot(), false, false)).toBe(false);
 });
 
-it("marking a channel read shows at once, and the mark waits for the NIP-RS carryover", async () => {
-  const h = setup();
+it("in on mode, row views stay on NIP-RS until carryover finishes so pre-migration unreads never flash as read", () => {
+  // Relay lists CHANNEL read, carryover has NOT finished yet (`carried: false`),
+  // and NIP-RS has an unread peer message -> UI must keep showing it unread.
+  const preCarry = setup(memoryStorage(saved(false)), "on");
+  preCarry.receive([message(preCarry.peer, CHANNEL, "pre-carry unread", 20)]);
+  expect(rowUnread(preCarry.snapshot(), false, false)).toBe(true);
+
+  // Once carryover has finished (`CARRIED_FLAGS`), on mode switches to relay rows.
+  const postCarry = setup(memoryStorage(saved(false), CARRIED_FLAGS), "on");
+  postCarry.receive([
+    message(postCarry.peer, CHANNEL, "post-carry unread", 20),
+  ]);
+  expect(rowUnread(postCarry.snapshot(), false, false)).toBe(false);
+});
+
+it("marking a channel read shows at once in the store, and the mark waits for the NIP-RS carryover", async () => {
+  const h = setup(memoryStorage(saved(true)));
   h.relay.write({ outcomes: ["applied"], rows: [] });
   h.relay.read({ rows: [], totals: null, marker: "100.6" });
   await h.session.unread.markChannelRead(CHANNEL);
-  expect(h.snapshot().row?.observedCount).toBe(0);
+  expect(
+    h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)?.unread,
+  ).toBe(false);
   expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(0);
   // The relay closes the account's carryover on its first mark, and this
   // build runs no carryover, so no mark reaches it.
@@ -145,21 +163,27 @@ it("a held mark followed by an empty since read does not overwrite the persisted
   const first = setup(storage, "1");
   first.relay.read({ rows: [], totals: null, marker: "100.6" });
   await first.session.unread.markChannelRead(CHANNEL);
-  expect(first.snapshot().row?.observedCount).toBe(0);
+  expect(
+    first.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+      ?.unread,
+  ).toBe(false);
   await vi.waitFor(() => expect(first.relay.reads()).toHaveLength(1));
   expect(first.relay.writes()).toEqual([]);
   first.dispose();
 
   // The persisted relay list itself was never overwritten as read.
-  const listOnly = setup(memoryStorage(storage.value), "1");
+  const listOnly = setup(memoryStorage(storage.value, CARRIED_FLAGS), "1");
   expect(rowUnread(listOnly.snapshot(), false, false)).toBe(true);
   expect(listOnly.session.relayActivity?.snapshot().totals?.channel).toBe(1);
   listOnly.dispose();
 
-  // Restarting from full storage (with flags) preserves the held mark so a
+  // Restarting from full storage (with queue) preserves the held mark so a
   // quit while carryover waits never loses the user's read.
   const second = setup(storage, "1");
-  expect(rowUnread(second.snapshot(), false, false)).toBe(false);
+  expect(
+    second.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+      ?.unread,
+  ).toBe(false);
   expect(second.session.relayActivity?.snapshot().totals?.channel).toBe(0);
 });
 
@@ -182,7 +206,6 @@ it.each(["shadow", "on"] as const)(
         ?.unread,
     ).toBe(true);
     expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
-    if (mode === "on") expect(rowUnread(h.snapshot(), false, false)).toBe(true);
   },
 );
 
@@ -246,16 +269,19 @@ function markable() {
     ["e", top.id, "", "reply"],
   ]);
   const h = setup(
-    memoryStorage({
-      v: 1,
-      marker: "100.5",
-      rows: [
-        conversationRow(CHANNEL, { unread: false, preview: hex("a") }),
-        conversationRow(DM, { kind: "dm", unread: false, preview: hex("b") }),
-        threadRow(top.id, CHANNEL, { unread: false }),
-      ],
-      totals: totals(),
-    }),
+    memoryStorage(
+      {
+        v: 1,
+        marker: "100.5",
+        rows: [
+          conversationRow(CHANNEL, { unread: false, preview: hex("a") }),
+          conversationRow(DM, { kind: "dm", unread: false, preview: hex("b") }),
+          threadRow(top.id, CHANNEL, { unread: false }),
+        ],
+        totals: totals(),
+      },
+      CARRIED_FLAGS,
+    ),
     "1",
     peer,
     viewer,

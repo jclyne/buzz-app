@@ -714,11 +714,13 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
       .map((m) => m.id),
   );
 
-  // Clicking Mark all as read before the store has hydrated/filled still loads
-  // the relay's rows and sends every unread row's mark_through.
+  // Clicking Mark all as read before the store has hydrated/filled returns
+  // immediately (never locking the confirmation dialog) and sends the relay
+  // batch detached once the initial load finishes.
   const cold = await setup();
   expect(cold.store.relayStatus).toBe("empty");
   await cold.unread.markAllChannelsRead();
+  await vi.waitFor(() => expect(cold.sent).toHaveLength(1));
   expect(cold.sent[0]?.map((intent) => intent.target)).toEqual([
     { channelId: DM },
     { channelId: CHANNEL, rootId: ROOT_B },
@@ -746,8 +748,9 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
     ),
   ).toContain(honestLatest.id);
 
-  // P2 r4952253017: cold Mark all as read with first Activity GET pending +
-  // concurrent markUnreadLocal(DM) made while waiting must NOT sweep DM.
+  // P2 r4952253017 + brow blocker 4: cold Mark all as read with first Activity
+  // GET pending returns immediately (does not block dialog), and a concurrent
+  // markUnreadLocal(DM) made while the detached GET is pending is NOT swept.
   let releaseFirstRead: (() => void) | undefined;
   const coldRace = await setup();
   const realReq = coldRace.relay.host.request;
@@ -761,15 +764,15 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
     }
     return realReq(path, body, signal);
   };
-  const sweepP = coldRace.unread.markAllChannelsRead();
+  // Returns immediately even though the first Activity GET has not resolved yet!
+  await coldRace.unread.markAllChannelsRead();
   await vi.waitFor(() => expect(releaseFirstRead).toBeDefined());
-  // Mark DM unread while the first Activity GET is still pending.
+  // Mark DM unread while the detached first Activity GET is still pending.
   await coldRace.unread.markUnreadLocal({ kind: "channel", channelId: DM });
   releaseFirstRead?.();
-  await sweepP;
-  // First sent batch was the manual mark_unread on DM; the sweep batch must
-  // skip DM and mark only ROOT_B.
-  expect(coldRace.sent).toHaveLength(2);
+  await vi.waitFor(() => expect(coldRace.sent).toHaveLength(2));
+  // First sent batch was the manual mark_unread on DM; the detached sweep batch
+  // skips DM and marks only ROOT_B.
   expect(coldRace.sent[0]).toEqual([
     { type: "mark_unread", target: { channelId: DM } },
   ]);
@@ -792,6 +795,7 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
     ],
   );
   await arrivalRace.unread.markAllChannelsRead();
+  await vi.waitFor(() => expect(arrivalRace.sent).toHaveLength(1));
   expect(arrivalRace.sent[0]?.map((intent) => intent.target)).toEqual([
     { channelId: CHANNEL, rootId: ROOT_B },
   ]);

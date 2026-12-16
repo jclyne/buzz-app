@@ -1064,10 +1064,12 @@ export function createUnread({
   /** Targets absent after `EMPTY_PREVIEW_LIMIT` consecutive successful reads. */
   const missingPreviews = new Set<string>();
   /** Cached `hasUnreadAfter` results for cut-off channels whose preview is
-   * covered individually or missing, keyed by `channelId:previewId:muted`. */
+   * covered individually, viewer-authored, ordinary-cut covered, or missing,
+   * keyed by `channelId:previewId:muted` and invalidated only when that
+   * channel's own read state changes (never by unrelated channel reads). */
   const afterFrontierCache = new Map<
     string,
-    { since: number; found: boolean; readsVersion: number }
+    { since: number; found: boolean; channelSig: string }
   >();
   /** Thread roots omitted by a successful relay ID read (e.g. deleted roots of
    * still-listed threads), distinct from failed reads. */
@@ -5723,459 +5725,516 @@ export function createUnread({
       if (closed) return { kind: "wait" };
       if (!receiptsOk) return { kind: "retry" };
 
-      // 2. Pin `state`, `readsVersion`, and `floor` ONCE for this attempt so a
-      //    scan crossing a second boundary never misses its own cache key.
-      const state = reads.state();
-      if (!storesAnyReadState(state)) return { kind: "ready", targets: [] };
-      const readsVersion = reads.version();
-      const floor = reads.floor();
-      const listed = buildListed();
-      if (!repairAndLookupsReady(listed, state)) return { kind: "wait" };
-      const lookupIdx = lookupStateOf(listed.map((c) => c.id));
-
-      const hasReceiptOn = (messageId: string | undefined) =>
-        messageId !== undefined &&
-        (ownValue(state.frontiers, `msg:${messageId}`) !== undefined ||
-          ownValue(state.frontiers, `seen:msg:${messageId}`) !== undefined);
-      const channelStored = (channel: ListedChannel) => {
-        const { id: channelId, row, threads } = channel;
+      const channelReadSig = (channelId: string, state: ReadState) => {
         const frontier = ownValue(state.frontiers, channelId);
-        if (
-          frontier !== undefined ||
-          ownValue(state.frontiers, `activity:${channelId}`) !== undefined ||
-          ownValue(state.frontiers, `seen:${channelId}`) !== undefined ||
-          overrideActive(ownValue(state.overrides, channelId), frontier) ||
-          receiptChannels().has(channelId)
-        )
-          return true;
-        return (
-          hasReceiptOn(row?.preview?.id) ||
-          threads.some((thread) => hasReceiptOn(thread.preview?.id))
-        );
+        return `${frontier ?? ""}|${ownValue(state.frontiers, `seen:${channelId}`) ?? ""}|${ownValue(state.frontiers, `activity:${channelId}`) ?? ""}|${overrideActive(ownValue(state.overrides, channelId), frontier) ? 1 : 0}`;
       };
 
-      const previewCoveredIndividually = (channel: ListedChannel) => {
-        const preview = channel.row?.preview;
-        if (!preview) {
+      // 2. Pin `state`, `readsVersion`, and `floor` per pass; if an unrelated
+      //    channel is read mid-scan, re-evaluate in place without backoff while
+      //    keeping cached scans for every channel whose own read state held.
+      const MAX_RECOMPUTE_PASSES = 8;
+      for (let pass = 0; pass < MAX_RECOMPUTE_PASSES; pass++) {
+        const state = reads.state();
+        if (!storesAnyReadState(state)) return { kind: "ready", targets: [] };
+        const readsVersion = reads.version();
+        const floor = reads.floor();
+        const listed = buildListed();
+        if (!repairAndLookupsReady(listed, state)) return { kind: "wait" };
+        const lookupIdx = lookupStateOf(listed.map((c) => c.id));
+
+        const hasReceiptOn = (messageId: string | undefined) =>
+          messageId !== undefined &&
+          (ownValue(state.frontiers, `msg:${messageId}`) !== undefined ||
+            ownValue(state.frontiers, `seen:msg:${messageId}`) !== undefined);
+        const channelStored = (channel: ListedChannel) => {
+          const { id: channelId, row, threads } = channel;
+          const frontier = ownValue(state.frontiers, channelId);
+          if (
+            frontier !== undefined ||
+            ownValue(state.frontiers, `activity:${channelId}`) !== undefined ||
+            ownValue(state.frontiers, `seen:${channelId}`) !== undefined ||
+            overrideActive(ownValue(state.overrides, channelId), frontier) ||
+            receiptChannels().has(channelId)
+          )
+            return true;
+          return (
+            hasReceiptOn(row?.preview?.id) ||
+            threads.some((thread) => hasReceiptOn(thread.preview?.id))
+          );
+        };
+
+        const previewCoveredIndividually = (channel: ListedChannel) => {
+          const preview = channel.row?.preview;
+          if (!preview) {
+            return {
+              channelThrough: undefined as number | undefined,
+              coveredIndividually: false,
+            };
+          }
+          const channelThrough = newestTime(
+            ownValue(state.frontiers, channel.id),
+            floor,
+          );
+          if (
+            channelThrough !== undefined &&
+            preview.createdAt <= channelThrough
+          ) {
+            return { channelThrough, coveredIndividually: false };
+          }
+          // Detect thread coverage from the preview's own thread reference first
+          // (falling back to thread rows when unretained), so a later non-broadcast
+          // reply moving `thread.preview.id` never hides an older unread post.
+          const previewRootId =
+            previewThreadRootOf(channel.id, preview.id) ??
+            channel.threads.find((thread) => thread.preview?.id === preview.id)
+              ?.id;
+          const threadThrough = previewRootId
+            ? newestTime(
+                effectiveFrontier(
+                  state,
+                  `msg:${preview.id}`,
+                  channel.id,
+                  previewRootId,
+                ),
+                ownValue(state.frontiers, `thread-activity:${previewRootId}`),
+              )
+            : undefined;
+          const msgFrontier = ownValue(state.frontiers, `msg:${preview.id}`);
+          const coveredByMsg =
+            msgFrontier !== undefined && preview.createdAt <= msgFrontier;
+          const coveredBySeenMsg =
+            ownValue(state.frontiers, `seen:msg:${preview.id}`) !== undefined;
+          const coveredByThread =
+            previewRootId !== undefined &&
+            threadThrough !== undefined &&
+            preview.createdAt <= threadThrough;
           return {
-            channelThrough: undefined as number | undefined,
-            coveredIndividually: false,
+            channelThrough,
+            coveredIndividually:
+              coveredByThread || coveredByMsg || coveredBySeenMsg,
           };
-        }
-        const channelThrough = newestTime(
-          ownValue(state.frontiers, channel.id),
-          floor,
-        );
-        if (
-          channelThrough !== undefined &&
-          preview.createdAt <= channelThrough
-        ) {
-          return { channelThrough, coveredIndividually: false };
-        }
-        // Detect thread coverage from the preview's own thread reference first
-        // (falling back to thread rows when unretained), so a later non-broadcast
-        // reply moving `thread.preview.id` never hides an older unread post.
-        const previewRootId =
-          previewThreadRootOf(channel.id, preview.id) ??
-          channel.threads.find((thread) => thread.preview?.id === preview.id)
-            ?.id;
-        const threadThrough = previewRootId
-          ? newestTime(
+        };
+
+        const lookupAfterFrontier = (
+          channelId: string,
+          since: number,
+          previewId: string,
+          channelMuted: boolean,
+        ): boolean | undefined => {
+          const cached = afterFrontierCache.get(
+            afterFrontierCacheKey(channelId, previewId, channelMuted),
+          );
+          if (!cached || cached.channelSig !== channelReadSig(channelId, state))
+            return undefined;
+          if (
+            cached.since === since ||
+            (!cached.found && cached.since <= since)
+          )
+            return cached.found;
+          return undefined;
+        };
+
+        // 3. Batch-resolve ambiguous unretained previews and DM/thread roots.
+        const needPreviews: {
+          channelId: string;
+          messageId: string;
+          rootId?: string;
+        }[] = [];
+        const seenPreviewKeys = new Set<string>();
+        const addPreview = (
+          channelId: string,
+          messageId: string,
+          rootId?: string,
+        ) => {
+          if (
+            missingPreviews.has(previewTargetKey(channelId, messageId, rootId))
+          )
+            return;
+          const key = `${messageId}:${rootId ?? ""}`;
+          if (seenPreviewKeys.has(key)) return;
+          seenPreviewKeys.add(key);
+          needPreviews.push(
+            rootId
+              ? { channelId, messageId, rootId }
+              : { channelId, messageId },
+          );
+        };
+        for (const channel of listed) {
+          const { id: channelId, row, threads } = channel;
+          if (evidenceDecides(channel, state, lookupIdx)) continue;
+          const channelMuted = muted.has(channelId);
+          if (
+            row?.preview &&
+            row.preview.pubkey !== viewer &&
+            channel.snapshot.manual === "none" &&
+            channelStored(channel) &&
+            !overrideActive(
+              ownValue(state.overrides, channelId),
+              ownValue(state.frontiers, channelId),
+            ) &&
+            ownValue(state.frontiers, `seen:msg:${row.preview.id}`) ===
+              undefined &&
+            !sharedChannelUnread(channelId, channel.dm, channelMuted, state) &&
+            sharedPreviewUnreadOf(
+              channelId,
+              row.preview.id,
+              state,
+              undefined,
+              channelMuted,
+            ) === undefined
+          ) {
+            const { channelThrough, coveredIndividually } =
+              previewCoveredIndividually(channel);
+            if (!coveredIndividually) {
+              const ordinaryCut = newestTime(
+                ownValue(state.frontiers, `seen:${channelId}`),
+                ownValue(state.frontiers, `activity:${channelId}`),
+              );
+              const mutedStream = !channel.dm && channelMuted;
+              // Also fetch an unretained preview when the channel has listed
+              // threads so an unseen broadcast reply read in its thread (after a
+              // later non-broadcast reply moved `thread.preview.id`) resolves its
+              // thread root instead of carrying as a false unread.
+              if (
+                (channelThrough === undefined ||
+                  row.preview.createdAt > channelThrough) &&
+                (mutedStream ||
+                  threads.length > 0 ||
+                  (ordinaryCut !== undefined &&
+                    row.preview.createdAt <= ordinaryCut))
+              ) {
+                addPreview(channelId, row.preview.id);
+              }
+            }
+          }
+          const unreadThreads = sharedUnreadThreadsOf(channelId, state);
+          for (const thread of threads) {
+            if (
+              unreadThreads.has(thread.id) ||
+              !threadStoredIn(state, channelId, thread.id) ||
+              !thread.preview ||
+              thread.preview.pubkey === viewer ||
+              sharedPreviewUnreadOf(
+                channelId,
+                thread.preview.id,
+                state,
+                thread.id,
+              ) !== undefined
+            )
+              continue;
+            const through = newestTime(
               effectiveFrontier(
                 state,
-                `msg:${preview.id}`,
-                channel.id,
-                previewRootId,
+                `msg:${thread.preview.id}`,
+                channelId,
+                thread.id,
               ),
-              ownValue(state.frontiers, `thread-activity:${previewRootId}`),
-            )
-          : undefined;
-        const msgFrontier = ownValue(state.frontiers, `msg:${preview.id}`);
-        const coveredByMsg =
-          msgFrontier !== undefined && preview.createdAt <= msgFrontier;
-        const coveredBySeenMsg =
-          ownValue(state.frontiers, `seen:msg:${preview.id}`) !== undefined;
-        const coveredByThread =
-          previewRootId !== undefined &&
-          threadThrough !== undefined &&
-          preview.createdAt <= threadThrough;
-        return {
-          channelThrough,
-          coveredIndividually:
-            coveredByThread || coveredByMsg || coveredBySeenMsg,
-        };
-      };
-
-      const lookupAfterFrontier = (
-        channelId: string,
-        since: number,
-        previewId: string,
-        channelMuted: boolean,
-      ): boolean | undefined => {
-        const cached = afterFrontierCache.get(
-          afterFrontierCacheKey(channelId, previewId, channelMuted),
-        );
-        if (!cached || cached.readsVersion !== readsVersion) return undefined;
-        if (cached.since === since || (!cached.found && cached.since <= since))
-          return cached.found;
-        return undefined;
-      };
-
-      // 3. Batch-resolve ambiguous unretained previews and DM/thread roots.
-      const needPreviews: {
-        channelId: string;
-        messageId: string;
-        rootId?: string;
-      }[] = [];
-      const seenPreviewKeys = new Set<string>();
-      const addPreview = (
-        channelId: string,
-        messageId: string,
-        rootId?: string,
-      ) => {
-        if (missingPreviews.has(previewTargetKey(channelId, messageId, rootId)))
-          return;
-        const key = `${messageId}:${rootId ?? ""}`;
-        if (seenPreviewKeys.has(key)) return;
-        seenPreviewKeys.add(key);
-        needPreviews.push(
-          rootId ? { channelId, messageId, rootId } : { channelId, messageId },
-        );
-      };
-      for (const channel of listed) {
-        const { id: channelId, row, threads } = channel;
-        if (evidenceDecides(channel, state, lookupIdx)) continue;
-        const channelMuted = muted.has(channelId);
-        if (
-          row?.preview &&
-          row.preview.pubkey !== viewer &&
-          channel.snapshot.manual === "none" &&
-          channelStored(channel) &&
-          !overrideActive(
-            ownValue(state.overrides, channelId),
-            ownValue(state.frontiers, channelId),
-          ) &&
-          ownValue(state.frontiers, `seen:msg:${row.preview.id}`) ===
-            undefined &&
-          !sharedChannelUnread(channelId, channel.dm, channelMuted, state) &&
-          sharedPreviewUnreadOf(
-            channelId,
-            row.preview.id,
-            state,
-            undefined,
-            channelMuted,
-          ) === undefined
-        ) {
-          const { channelThrough, coveredIndividually } =
-            previewCoveredIndividually(channel);
-          if (!coveredIndividually) {
-            const ordinaryCut = newestTime(
-              ownValue(state.frontiers, `seen:${channelId}`),
-              ownValue(state.frontiers, `activity:${channelId}`),
+              ownValue(state.frontiers, `thread-activity:${thread.id}`),
+              floor,
             );
-            const mutedStream = !channel.dm && channelMuted;
-            // Also fetch an unretained preview when the channel has listed
-            // threads so an unseen broadcast reply read in its thread (after a
-            // later non-broadcast reply moved `thread.preview.id`) resolves its
-            // thread root instead of carrying as a false unread.
+            const channelOverride = overrideActive(
+              ownValue(state.overrides, channelId),
+              ownValue(state.frontiers, channelId),
+            );
             if (
-              (channelThrough === undefined ||
-                row.preview.createdAt > channelThrough) &&
-              (mutedStream ||
-                threads.length > 0 ||
-                (ordinaryCut !== undefined &&
-                  row.preview.createdAt <= ordinaryCut))
+              channelOverride ||
+              through === undefined ||
+              thread.preview.createdAt > through
             ) {
-              addPreview(channelId, row.preview.id);
+              addPreview(channelId, thread.preview.id, thread.id);
             }
           }
         }
-        const unreadThreads = sharedUnreadThreadsOf(channelId, state);
-        for (const thread of threads) {
-          if (
-            unreadThreads.has(thread.id) ||
-            !threadStoredIn(state, channelId, thread.id) ||
-            !thread.preview ||
-            thread.preview.pubkey === viewer ||
-            sharedPreviewUnreadOf(
-              channelId,
-              thread.preview.id,
+        if (needPreviews.length) {
+          const ok = await resolvePreviewsForCarryover(needPreviews).catch(
+            () => false,
+          );
+          if (closed) return { kind: "wait" };
+          if (!ok) return { kind: "retry" };
+          for (const target of needPreviews) {
+            const key = previewTargetKey(
+              target.channelId,
+              target.messageId,
+              target.rootId,
+            );
+            const resolved = sharedPreviewUnreadOf(
+              target.channelId,
+              target.messageId,
               state,
-              thread.id,
+              target.rootId,
+              muted.has(target.channelId),
+            );
+            if (resolved !== undefined) {
+              emptyPreviews.delete(key);
+              missingPreviews.delete(key);
+            } else {
+              const count = (emptyPreviews.get(key) ?? 0) + 1;
+              if (count >= EMPTY_PREVIEW_LIMIT) {
+                emptyPreviews.delete(key);
+                missingPreviews.add(key);
+              } else {
+                emptyPreviews.set(key, count);
+              }
+            }
+          }
+        }
+
+        // 4. Scan post-frontier history for cut-off channels whose preview is
+        //    covered individually, covered only by an ordinary-message
+        //    `seen:`/`activity:` cut, viewer-authored after the frontier, or
+        //    missing (e.g. kind 45001 forum post).
+        for (const channel of listed) {
+          const { id: channelId, row } = channel;
+          if (evidenceDecides(channel, state, lookupIdx)) continue;
+          if (!isChannelCutOff(channelId, state)) continue;
+          if (
+            !row?.preview ||
+            channel.snapshot.manual !== "none" ||
+            !channelStored(channel) ||
+            overrideActive(
+              ownValue(state.overrides, channelId),
+              ownValue(state.frontiers, channelId),
+            )
+          )
+            continue;
+          const channelMuted = muted.has(channelId);
+          if (sharedChannelUnread(channelId, channel.dm, channelMuted, state))
+            continue;
+          const retained =
+            row.preview.pubkey === viewer
+              ? undefined
+              : sharedPreviewUnreadOf(
+                  channelId,
+                  row.preview.id,
+                  state,
+                  undefined,
+                  channelMuted,
+                );
+          if (retained === true) continue;
+          const { channelThrough, coveredIndividually } =
+            previewCoveredIndividually(channel);
+          const afterChannelThrough =
+            channelThrough === undefined ||
+            row.preview.createdAt > channelThrough;
+          const ownAfterFrontier =
+            row.preview.pubkey === viewer && afterChannelThrough;
+          const ordinaryCut = newestTime(
+            ownValue(state.frontiers, `seen:${channelId}`),
+            ownValue(state.frontiers, `activity:${channelId}`),
+          );
+          const coveredByOrdinaryCut =
+            afterChannelThrough &&
+            ordinaryCut !== undefined &&
+            row.preview.createdAt <= ordinaryCut &&
+            retained === false;
+          const missing =
+            afterChannelThrough &&
+            missingPreviews.has(previewTargetKey(channelId, row.preview.id));
+          if (
+            !coveredIndividually &&
+            !ownAfterFrontier &&
+            !coveredByOrdinaryCut &&
+            !missing
+          )
+            continue;
+          const since = channelThrough ?? 0;
+          if (
+            lookupAfterFrontier(
+              channelId,
+              since,
+              row.preview.id,
+              channelMuted,
             ) !== undefined
           )
             continue;
-          const through = newestTime(
-            effectiveFrontier(
-              state,
-              `msg:${thread.preview.id}`,
-              channelId,
-              thread.id,
-            ),
-            ownValue(state.frontiers, `thread-activity:${thread.id}`),
-            floor,
-          );
-          const channelOverride = overrideActive(
-            ownValue(state.overrides, channelId),
-            ownValue(state.frontiers, channelId),
-          );
-          if (
-            channelOverride ||
-            through === undefined ||
-            thread.preview.createdAt > through
-          ) {
-            addPreview(channelId, thread.preview.id, thread.id);
-          }
-        }
-      }
-      if (needPreviews.length) {
-        const ok = await resolvePreviewsForCarryover(needPreviews).catch(
-          () => false,
-        );
-        if (closed) return { kind: "wait" };
-        if (!ok) return { kind: "retry" };
-        for (const target of needPreviews) {
-          const key = previewTargetKey(
-            target.channelId,
-            target.messageId,
-            target.rootId,
-          );
-          const resolved = sharedPreviewUnreadOf(
-            target.channelId,
-            target.messageId,
-            state,
-            target.rootId,
-            muted.has(target.channelId),
-          );
-          if (resolved !== undefined) {
-            emptyPreviews.delete(key);
-            missingPreviews.delete(key);
-          } else {
-            const count = (emptyPreviews.get(key) ?? 0) + 1;
-            if (count >= EMPTY_PREVIEW_LIMIT) {
-              emptyPreviews.delete(key);
-              missingPreviews.add(key);
-            } else {
-              emptyPreviews.set(key, count);
-            }
-          }
-        }
-      }
-
-      // 4. Scan post-frontier history for cut-off channels whose preview is
-      //    covered individually, viewer-authored after the frontier, or missing
-      //    (e.g. kind 45001 forum post).
-      for (const channel of listed) {
-        const { id: channelId, row } = channel;
-        if (evidenceDecides(channel, state, lookupIdx)) continue;
-        if (!isChannelCutOff(channelId, state)) continue;
-        if (
-          !row?.preview ||
-          channel.snapshot.manual !== "none" ||
-          !channelStored(channel) ||
-          overrideActive(
-            ownValue(state.overrides, channelId),
-            ownValue(state.frontiers, channelId),
-          )
-        )
-          continue;
-        const channelMuted = muted.has(channelId);
-        if (sharedChannelUnread(channelId, channel.dm, channelMuted, state))
-          continue;
-        if (
-          row.preview.pubkey !== viewer &&
-          sharedPreviewUnreadOf(
-            channelId,
-            row.preview.id,
-            state,
-            undefined,
-            channelMuted,
-          ) === true
-        )
-          continue;
-        const { channelThrough, coveredIndividually } =
-          previewCoveredIndividually(channel);
-        const afterChannelThrough =
-          channelThrough === undefined ||
-          row.preview.createdAt > channelThrough;
-        const ownAfterFrontier =
-          row.preview.pubkey === viewer && afterChannelThrough;
-        const missing =
-          afterChannelThrough &&
-          missingPreviews.has(previewTargetKey(channelId, row.preview.id));
-        if (!coveredIndividually && !ownAfterFrontier && !missing) continue;
-        const since = channelThrough ?? 0;
-        if (
-          lookupAfterFrontier(
+          const found = await hasUnreadAfterFrontier(
             channelId,
             since,
             row.preview.id,
             channelMuted,
-          ) !== undefined
-        )
-          continue;
-        const found = await hasUnreadAfterFrontier(
-          channelId,
-          since,
-          row.preview.id,
-          channelMuted,
-        ).catch(() => undefined);
-        if (closed) return { kind: "wait" };
-        if (found === undefined) return { kind: "retry" };
-        afterFrontierCache.set(
-          afterFrontierCacheKey(channelId, row.preview.id, channelMuted),
-          { since, found, readsVersion },
-        );
-      }
-
-      // 5. Re-verify readiness and compute exact carry targets using the single
-      //    pinned `floor` and `state`. If NIP-RS read state changed during the
-      //    async lookups above, invalidate and recompute on retry.
-      if (reads.version() !== readsVersion) return { kind: "retry" };
-      const finalListed = buildListed();
-      if (!repairAndLookupsReady(finalListed, state)) return { kind: "wait" };
-      const finalLookups = lookupStateOf(finalListed.map((c) => c.id));
-
-      const timelineVerdict = (
-        channel: ListedChannel,
-        sharedUnread: boolean,
-      ): boolean | undefined => {
-        if (channel.snapshot.manual !== "none") return true;
-        if (!channelStored(channel)) return false;
-        if (sharedUnread) return true;
-        const frontier = ownValue(state.frontiers, channel.id);
-        if (overrideActive(ownValue(state.overrides, channel.id), frontier))
-          return true;
-        if (!channel.row) return undefined;
-        const { preview } = channel.row;
-        if (!preview) return false;
-        const channelMuted = muted.has(channel.id);
-        const { channelThrough, coveredIndividually } =
-          previewCoveredIndividually(channel);
-        const afterChannelThrough =
-          channelThrough === undefined || preview.createdAt > channelThrough;
-        if (preview.pubkey === viewer) {
-          if (!afterChannelThrough) return false;
-          return lookupAfterFrontier(
-            channel.id,
-            channelThrough ?? 0,
-            preview.id,
-            channelMuted,
+          ).catch(() => undefined);
+          if (closed) return { kind: "wait" };
+          if (found === undefined) return { kind: "retry" };
+          afterFrontierCache.set(
+            afterFrontierCacheKey(channelId, row.preview.id, channelMuted),
+            { since, found, channelSig: channelReadSig(channelId, state) },
           );
         }
-        const retained = sharedPreviewUnreadOf(
-          channel.id,
-          preview.id,
-          state,
-          undefined,
-          channelMuted,
-        );
-        if (retained === true) return true;
-        const missing =
-          afterChannelThrough &&
-          missingPreviews.has(previewTargetKey(channel.id, preview.id));
-        if (coveredIndividually || missing) {
-          return lookupAfterFrontier(
-            channel.id,
-            channelThrough ?? 0,
-            preview.id,
-            channelMuted,
-          );
-        }
-        if (retained === false) return false;
-        if (channelThrough !== undefined && preview.createdAt <= channelThrough)
-          return false;
-        if (!channel.dm && channelMuted) return undefined;
-        const ordinaryCut = newestTime(
-          ownValue(state.frontiers, `seen:${channel.id}`),
-          ownValue(state.frontiers, `activity:${channel.id}`),
-        );
-        if (ordinaryCut !== undefined && preview.createdAt <= ordinaryCut)
-          return undefined;
-        return true;
-      };
 
-      const threadUnreadVerdict = (row: ActivityRow): boolean | undefined => {
-        const { preview } = row;
-        if (!preview || preview.pubkey === viewer) return false;
-        const retained = sharedPreviewUnreadOf(
-          row.channelId,
-          preview.id,
-          state,
-          row.id,
-        );
-        if (retained !== undefined) return retained;
-        if (
-          missingPreviews.has(
-            previewTargetKey(row.channelId, preview.id, row.id),
-          )
-        )
-          return false;
-        const channelOverride = overrideActive(
-          ownValue(state.overrides, row.channelId),
-          ownValue(state.frontiers, row.channelId),
-        );
-        if (channelOverride) return undefined;
-        const through = newestTime(
-          effectiveFrontier(state, `msg:${preview.id}`, row.channelId, row.id),
-          ownValue(state.frontiers, `thread-activity:${row.id}`),
-          floor,
-        );
-        if (through !== undefined && preview.createdAt <= through) return false;
-        return undefined;
-      };
+        // 5. If NIP-RS read state changed while awaiting I/O above, recompute
+        //    immediately in place (no backoff) reusing cached scans for every
+        //    channel whose own read state did not change.
+        if (reads.version() !== readsVersion) continue;
+        const finalListed = buildListed();
+        if (!repairAndLookupsReady(finalListed, state)) return { kind: "wait" };
+        const finalLookups = lookupStateOf(finalListed.map((c) => c.id));
 
-      const targets: ActivityTarget[] = [];
-      for (const channel of finalListed) {
-        const { id: channelId } = channel;
-        const decided = evidenceDecides(channel, state, finalLookups);
-        const channelMuted = muted.has(channelId);
-        const explicitMark = channel.snapshot.manual !== "none";
-        const hasStored = channelStored(channel);
-        const sharedUnread =
-          explicitMark ||
-          (hasStored &&
-            sharedChannelUnread(channelId, channel.dm, channelMuted, state));
-        let timeline = false;
-        if (explicitMark) {
-          timeline = true;
-        } else if (decided) {
-          timeline = hasStored && sharedUnread;
-        } else if (channel.row !== undefined) {
-          const verdict = timelineVerdict(channel, sharedUnread);
-          if (verdict === undefined) return { kind: "retry" };
-          timeline = verdict;
-        } else {
-          // Evicted/unlisted cut-off channel has no relay row: use positive
-          // local evidence rather than holding all writes forever.
-          timeline = hasStored && sharedUnread;
-        }
-        const sharedThreadRoots = sharedUnreadThreadsOf(channelId, state);
-        const rowThreads: string[] = [];
-        if (!decided) {
-          for (const row of channel.threads) {
-            if (
-              sharedThreadRoots.has(row.id) ||
-              !threadStoredIn(state, channelId, row.id)
-            )
-              continue;
-            const verdict = threadUnreadVerdict(row);
-            if (verdict === undefined) return { kind: "retry" };
-            if (verdict) rowThreads.push(row.id);
+        const timelineVerdict = (
+          channel: ListedChannel,
+          sharedUnread: boolean,
+        ): boolean | undefined => {
+          if (channel.snapshot.manual !== "none") return true;
+          if (!channelStored(channel)) return false;
+          if (sharedUnread) return true;
+          const frontier = ownValue(state.frontiers, channel.id);
+          if (overrideActive(ownValue(state.overrides, channel.id), frontier))
+            return true;
+          if (!channel.row) return undefined;
+          const { preview } = channel.row;
+          if (!preview) return false;
+          const channelMuted = muted.has(channel.id);
+          const { channelThrough, coveredIndividually } =
+            previewCoveredIndividually(channel);
+          const afterChannelThrough =
+            channelThrough === undefined || preview.createdAt > channelThrough;
+          if (preview.pubkey === viewer) {
+            if (!afterChannelThrough) return false;
+            return lookupAfterFrontier(
+              channel.id,
+              channelThrough ?? 0,
+              preview.id,
+              channelMuted,
+            );
           }
+          const retained = sharedPreviewUnreadOf(
+            channel.id,
+            preview.id,
+            state,
+            undefined,
+            channelMuted,
+          );
+          if (retained === true) return true;
+          const ordinaryCut = newestTime(
+            ownValue(state.frontiers, `seen:${channel.id}`),
+            ownValue(state.frontiers, `activity:${channel.id}`),
+          );
+          const coveredByOrdinaryCut =
+            afterChannelThrough &&
+            ordinaryCut !== undefined &&
+            preview.createdAt <= ordinaryCut &&
+            retained === false;
+          const missing =
+            afterChannelThrough &&
+            missingPreviews.has(previewTargetKey(channel.id, preview.id));
+          if (coveredIndividually || coveredByOrdinaryCut || missing) {
+            return lookupAfterFrontier(
+              channel.id,
+              channelThrough ?? 0,
+              preview.id,
+              channelMuted,
+            );
+          }
+          if (retained === false) return false;
+          if (
+            channelThrough !== undefined &&
+            preview.createdAt <= channelThrough
+          )
+            return false;
+          if (!channel.dm && channelMuted) return undefined;
+          if (ordinaryCut !== undefined && preview.createdAt <= ordinaryCut)
+            return undefined;
+          return true;
+        };
+
+        const threadUnreadVerdict = (row: ActivityRow): boolean | undefined => {
+          const { preview } = row;
+          if (!preview || preview.pubkey === viewer) return false;
+          const retained = sharedPreviewUnreadOf(
+            row.channelId,
+            preview.id,
+            state,
+            row.id,
+          );
+          if (retained !== undefined) return retained;
+          if (
+            missingPreviews.has(
+              previewTargetKey(row.channelId, preview.id, row.id),
+            )
+          )
+            return false;
+          const channelOverride = overrideActive(
+            ownValue(state.overrides, row.channelId),
+            ownValue(state.frontiers, row.channelId),
+          );
+          if (channelOverride) return undefined;
+          const through = newestTime(
+            effectiveFrontier(
+              state,
+              `msg:${preview.id}`,
+              row.channelId,
+              row.id,
+            ),
+            ownValue(state.frontiers, `thread-activity:${row.id}`),
+            floor,
+          );
+          if (through !== undefined && preview.createdAt <= through)
+            return false;
+          return undefined;
+        };
+
+        const targets: ActivityTarget[] = [];
+        let needsRetry = false;
+        for (const channel of finalListed) {
+          const { id: channelId } = channel;
+          const decided = evidenceDecides(channel, state, finalLookups);
+          const channelMuted = muted.has(channelId);
+          const explicitMark = channel.snapshot.manual !== "none";
+          const hasStored = channelStored(channel);
+          const sharedUnread =
+            explicitMark ||
+            (hasStored &&
+              sharedChannelUnread(channelId, channel.dm, channelMuted, state));
+          let timeline = false;
+          if (explicitMark) {
+            timeline = true;
+          } else if (decided) {
+            timeline = hasStored && sharedUnread;
+          } else if (channel.row !== undefined) {
+            const verdict = timelineVerdict(channel, sharedUnread);
+            if (verdict === undefined) {
+              needsRetry = true;
+              break;
+            }
+            timeline = verdict;
+          } else {
+            // Evicted/unlisted cut-off channel has no relay row: use positive
+            // local evidence rather than holding all writes forever.
+            timeline = hasStored && sharedUnread;
+          }
+          const sharedThreadRoots = sharedUnreadThreadsOf(channelId, state);
+          const rowThreads: string[] = [];
+          if (!decided) {
+            for (const row of channel.threads) {
+              if (
+                sharedThreadRoots.has(row.id) ||
+                !threadStoredIn(state, channelId, row.id)
+              )
+                continue;
+              const verdict = threadUnreadVerdict(row);
+              if (verdict === undefined) {
+                needsRetry = true;
+                break;
+              }
+              if (verdict) rowThreads.push(row.id);
+            }
+            if (needsRetry) break;
+          }
+          const carriedThreads = new Set<string>([
+            ...[...sharedThreadRoots].filter((rootId) =>
+              threadStoredIn(state, channelId, rootId),
+            ),
+            ...activeManualThreads(channelId, state),
+            ...rowThreads,
+          ]);
+          if (timeline) targets.push({ channelId });
+          for (const rootId of carriedThreads)
+            targets.push({ channelId, rootId });
         }
-        const carriedThreads = new Set<string>([
-          ...[...sharedThreadRoots].filter((rootId) =>
-            threadStoredIn(state, channelId, rootId),
-          ),
-          ...activeManualThreads(channelId, state),
-          ...rowThreads,
-        ]);
-        if (timeline) targets.push({ channelId });
-        for (const rootId of carriedThreads)
-          targets.push({ channelId, rootId });
+        if (needsRetry) return { kind: "retry" };
+        return { kind: "ready", targets };
       }
-      return { kind: "ready", targets };
+      return { kind: "retry" };
     },
     /** Host-only carryover signal: fires when repair or a thread lookup batch
      * finishes or fails, so carryover waits on the engine instead of a timer. */
