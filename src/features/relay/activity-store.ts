@@ -165,6 +165,15 @@ const nextHeldId = () =>
 const scopeKeyOf = (target: ActivityTarget) =>
   `${target.channelId}/${target.rootId ?? ""}`;
 
+/** Leading write-counter segment of a `/buzz/v1` marker (`<seq>.<micros>`):
+ * advances when any device commits a read-state write, stays unchanged when a
+ * `since` read merely repeats a row inside the 30 s commit-skew window. */
+function parseMarkerSeq(marker: string | null): string | undefined {
+  if (!marker) return undefined;
+  const dot = marker.indexOf(".");
+  return dot >= 0 ? marker.slice(0, dot) : marker;
+}
+
 function parseHeldIntent(raw: unknown): HeldIntent | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
   const entry = raw as Record<string, unknown>;
@@ -1283,6 +1292,7 @@ export class ActivityStore {
   private async readOnce(list: ActivityList) {
     const readSeq = ++this.readSeq;
     if (list.marker !== null) {
+      const prevMarkerSeq = parseMarkerSeq(list.marker);
       const seq = ++this.sinceStarted;
       const page = await this.readPage({ since: list.marker });
       if (!page.reset) {
@@ -1290,6 +1300,11 @@ export class ActivityStore {
           page.rows.length > 0 ||
           page.removed.length > 0 ||
           page.totals !== null;
+        const nextMarkerSeq = parseMarkerSeq(page.marker);
+        const markerSeqChanged =
+          prevMarkerSeq === undefined ||
+          nextMarkerSeq === undefined ||
+          prevMarkerSeq !== nextMarkerSeq;
         list.apply(page);
         return {
           list,
@@ -1299,6 +1314,7 @@ export class ActivityStore {
           resets: 0,
           changedRows: page.rows,
           removedEntries: page.removed,
+          markerSeqChanged,
           dirty,
         };
       }
@@ -1310,6 +1326,7 @@ export class ActivityStore {
         resets: 1,
         changedRows: undefined,
         removedEntries: undefined,
+        markerSeqChanged: false,
         dirty: true,
       };
     }
@@ -1321,6 +1338,7 @@ export class ActivityStore {
       resets: 0,
       changedRows: undefined,
       removedEntries: undefined,
+      markerSeqChanged: false,
       dirty: true,
     };
   }
@@ -1358,6 +1376,7 @@ export class ActivityStore {
         resets,
         changedRows,
         removedEntries,
+        markerSeqChanged,
         dirty,
       } = await this.readOnce(this.list);
       // Cleared or closed meanwhile: this read was for what came before.
@@ -1375,12 +1394,17 @@ export class ActivityStore {
           }
         }
         if (this.held.some((entry) => entry.restored)) {
-          for (const row of changedRows) {
-            this.restoredSinceChanged.add(
-              row.kind === "thread"
-                ? `${row.channelId}/${row.id}`
-                : `${row.channelId}/`,
-            );
+          // Only mark rows as changed by another device when the relay write
+          // counter (`seq`) advanced; rows repeated inside the 30 s commit-skew
+          // overlap with an unchanged `seq` are decided by row field comparison.
+          if (markerSeqChanged) {
+            for (const row of changedRows) {
+              this.restoredSinceChanged.add(
+                row.kind === "thread"
+                  ? `${row.channelId}/${row.id}`
+                  : `${row.channelId}/`,
+              );
+            }
           }
           for (const entry of removedEntries ?? []) {
             const removedKey =
@@ -1645,6 +1669,23 @@ export class ActivityStore {
     return applied;
   }
 
+  /** Drops any locally queued entry whose already-persisted ID is no longer in
+   * shared queue storage (settled or dropped by another window). */
+  private prunePeerSettledHeld() {
+    if (!this.queueStorage()) return;
+    const saved = loadQueue(this.storage.queue, this.storage.flags);
+    const storedIds = new Set(saved.held.map((entry) => entry.id));
+    const beforeLen = this.held.length;
+    this.held = this.held.filter(
+      (entry) =>
+        !this.persistedHeldIds.has(entry.id) || storedIds.has(entry.id),
+    );
+    if (this.held.length !== beforeLen) {
+      this.healthSeq++;
+      this.emit();
+    }
+  }
+
   private flushHeld() {
     clearTimeout(this.coalesceTimer);
     this.coalesceTimer = undefined;
@@ -1670,20 +1711,8 @@ export class ActivityStore {
           this.flushPendingHeldPersist();
           // Re-read shared queue storage before each batch so entries already
           // settled or dropped by another window are never sent a second time.
-          if (this.queueStorage()) {
-            const saved = loadQueue(this.storage.queue, this.storage.flags);
-            const storedIds = new Set(saved.held.map((entry) => entry.id));
-            const beforeLen = this.held.length;
-            this.held = this.held.filter(
-              (entry) =>
-                !this.persistedHeldIds.has(entry.id) || storedIds.has(entry.id),
-            );
-            if (this.held.length !== beforeLen) {
-              this.healthSeq++;
-              this.emit();
-              if (!this.held.length) break;
-            }
-          }
+          this.prunePeerSettledHeld();
+          if (!this.held.length) break;
           // Before sending any startup-restored mark, make sure a fresh relay
           // read has landed this session and drop any mark whose row changed
           // on the relay after it was queued.
@@ -1698,6 +1727,11 @@ export class ActivityStore {
               waitForRefresh = true;
               return;
             }
+            // Re-check shared queue storage after awaiting the refresh so an
+            // ID settled by another window while our refresh was in flight is
+            // dropped before dispatch.
+            this.prunePeerSettledHeld();
+            if (!this.held.length) break;
             const staleIds = new Set<string>();
             const projectedUnread = new Map<string, boolean>();
             this.held = this.held
@@ -2051,19 +2085,29 @@ export class ActivityStore {
     if (this.list.observe(message, Math.floor(this.now() / 1000))) this.emit();
   }
 
-  /** Access changed: forget the list and this window's held marks. Reads and
-   * writes in flight are dropped when they land, and the next read starts from
-   * page one. Peer windows' persisted held marks stay intact. */
-  clear() {
+  /** Forgets the cached list so the next read starts from page one. By default
+   * (access revocation / reset) also drops this window's queued marks while
+   * keeping peer windows' persisted marks intact; pass `{ keepQueued: true }`
+   * for user Clear cache so unsent marks survive and keep retrying. */
+  clear(options?: Readonly<{ keepQueued?: boolean }>) {
+    const keepQueued = options?.keepQueued === true;
     this.epoch++;
     this.refreshed = false;
     this.lastReadSuccessAt = 0;
-    const ownIds = new Set(
-      [...this.heldInFlight, ...this.held].map((entry) => entry.id),
-    );
-    if (this.held.length) this.healthSeq++;
-    this.held = [];
-    this.heldInFlight = [];
+    const ownIds = keepQueued
+      ? new Set<string>()
+      : new Set([...this.heldInFlight, ...this.held].map((entry) => entry.id));
+    if (keepQueued) {
+      if (this.heldInFlight.length) {
+        this.held.unshift(...this.heldInFlight);
+        this.heldInFlight = [];
+      }
+      this.flushPendingHeldPersist();
+    } else {
+      if (this.held.length) this.healthSeq++;
+      this.held = [];
+      this.heldInFlight = [];
+    }
     this.flushingHeld = false;
     this.heldFailures = 0;
     clearTimeout(this.heldRetryTimer);
@@ -2083,7 +2127,7 @@ export class ActivityStore {
     this.list = new ActivityList();
     this.status = "empty";
     void Promise.resolve(this.storage.clear()).catch(() => {});
-    if (ownIds.size || this.pendingPersistAdded.length) {
+    if (!keepQueued && (ownIds.size || this.pendingPersistAdded.length)) {
       for (const entry of this.pendingPersistAdded) ownIds.add(entry.id);
       this.pendingPersistAdded.length = 0;
       for (const id of ownIds) this.persistedHeldIds.delete(id);

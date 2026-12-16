@@ -776,4 +776,23 @@ test("markTimelineRead bounds a 152-message batch to 4 newest anchors within the
   expect(coldRace.sent[1]?.map((intent) => intent.target)).toEqual([
     { channelId: CHANNEL, rootId: ROOT_B },
   ]);
+
+  // P2 r4952668720: cold Mark all as read leaves a DM that arrived AFTER the
+  // click (`row.at > clickedAtSec`) unread on the relay.
+  const futureAt = Math.floor(Date.now() / 1000) + 60;
+  const freshDmRow = {
+    ...conversationRow(DM, { kind: "dm", unread: true, preview: hex("d") }),
+    at: futureAt,
+  };
+  const arrivalRace = await setup(
+    [],
+    [
+      freshDmRow,
+      threadRow(ROOT_B, CHANNEL, { unread: true, preview: hex("b") }),
+    ],
+  );
+  await arrivalRace.unread.markAllChannelsRead();
+  expect(arrivalRace.sent[0]?.map((intent) => intent.target)).toEqual([
+    { channelId: CHANNEL, rootId: ROOT_B },
+  ]);
 });

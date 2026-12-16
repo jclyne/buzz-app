@@ -2915,5 +2915,129 @@ test("yields during first-refresh backoff without spinning, prevents late peer r
   expect(row(samePreviewStore, `channel:${CHANNEL}`)?.unread).toBe(true);
   expect(row(samePreviewStore, `dm:${DM}`)).toBeUndefined();
 
+  // P2 r4952668685: unchanged 30 s `since` overlap (same marker `seq`: 100.5 ->
+  // 100.6) does NOT drop a pending restored read.
+  const skewStorage = memoryStorage();
+  const rSkew1 = scriptedRelay();
+  rSkew1.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const sSkew1 = createTestStore({
+    host: rSkew1.host,
+    storage: skewStorage,
+    now: () => now,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sSkew1.sync();
+  await sSkew1.send([through(CHANNEL, hex("a"))]);
+  sSkew1.dispose();
+
+  const rSkew2 = scriptedRelay();
+  rSkew2.read({
+    rows: [conversationRow(CHANNEL, { unread: true })],
+    totals: totals({ channel: 1 }),
+    marker: "100.6",
+  });
+  rSkew2.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  rSkew2.read({ rows: [], totals: null, marker: "101.0" });
+  const sSkew2 = createTestStore({
+    host: rSkew2.host,
+    storage: skewStorage,
+    now: () => now,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await sSkew2.sync();
+  await sSkew2.whenFlushed();
+  expect(rSkew2.writes()).toHaveLength(1);
+  expect(row(sSkew2, `channel:${CHANNEL}`)?.unread).toBe(false);
+
+  // P2 r4952668699: Window B awaits its startup refresh while Window A settles
+  // the shared restored `mark_unread` and removes its ID -> Window B re-checks
+  // storage after refresh and sends nothing.
+  const recheckStorage = memoryStorage();
+  const rRcSeed = scriptedRelay();
+  rRcSeed.read(firstPage([conversationRow(CHANNEL, { unread: false })]));
+  const sRcSeed = createTestStore({
+    host: rRcSeed.host,
+    storage: recheckStorage,
+    now: () => now,
+    carried: false,
+    nipRsSettled: false,
+  });
+  await sRcSeed.sync();
+  await sRcSeed.send([{ type: "mark_unread", target: { channelId: CHANNEL } }]);
+  sRcSeed.dispose();
+
+  const rRcA = scriptedRelay();
+  rRcA.read({ rows: [], totals: null, marker: "100.6" });
+  rRcA.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
+  rRcA.read({ rows: [], totals: null, marker: "101.0" });
+  const rcWinA = createTestStore({
+    host: rRcA.host,
+    storage: recheckStorage,
+    now: () => now,
+    carried: true,
+    nipRsSettled: true,
+  });
+  const rRcB = scriptedRelay();
+  let releaseBRefresh: (() => void) | undefined;
+  const realBReq = rRcB.host.request;
+  rRcB.host.request = async (path, body, signal) => {
+    if (body === undefined && !releaseBRefresh) {
+      await new Promise<void>((resolve) => {
+        releaseBRefresh = resolve;
+      });
+    }
+    return realBReq(path, body, signal);
+  };
+  rRcB.read({ rows: [], totals: null, marker: "100.6" });
+  const rcWinB = createTestStore({
+    host: rRcB.host,
+    storage: recheckStorage,
+    now: () => now,
+    carried: true,
+    nipRsSettled: false,
+  });
+  // Start Window B's refresh (held), open writes so flushHeld awaits refresh.
+  rcWinB.setNipRsSettled(true);
+  await vi.waitFor(() => expect(releaseBRefresh).toBeDefined());
+  // Window A settles and removes the ID from storage while B's refresh is pending.
+  await rcWinA.sync();
+  await rcWinA.whenFlushed();
+  expect(rRcA.writes()).toHaveLength(1);
+  // Release B's stale empty refresh: B must re-check storage and send nothing.
+  releaseBRefresh?.();
+  await rcWinB.whenFlushed();
+  expect(rRcB.writes()).toHaveLength(0);
+
+  // P2 r4948992945: user Clear cache (`clear({ keepQueued: true })`) clears
+  // the list cache while keeping queued marks waiting to retry intact.
+  const ccStorage = memoryStorage();
+  const rCc = scriptedRelay();
+  rCc.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  rCc.write({}, { status: 429, headers: { "retry-after": "60" } });
+  const sCc = createTestStore({
+    host: rCc.host,
+    storage: ccStorage,
+    now: () => now,
+    random: () => 0,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await sCc.sync();
+  await sCc.send([through(CHANNEL, hex("a"))]);
+  expect(sCc.heldCount).toBe(1);
+  sCc.clear({ keepQueued: true });
+  expect(sCc.snapshot().rows.size).toBe(0);
+  expect(sCc.heldCount).toBe(1);
+  expect((ccStorage.queueValue as { held?: unknown[] })?.held).toHaveLength(1);
+  rCc.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  rCc.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  rCc.read({ rows: [], totals: null, marker: "100.6" });
+  await sCc.sync();
+  await sCc.whenFlushed();
+  expect(rCc.writes()).toHaveLength(2);
+  expect(row(sCc, `channel:${CHANNEL}`)?.unread).toBe(false);
+
   vi.useRealTimers();
 });

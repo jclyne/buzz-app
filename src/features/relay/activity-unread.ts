@@ -409,12 +409,15 @@ class ActivityIntents {
   }
 
   /** Every unread row Mark all as read clears, read through its preview:
-   * those in `channelIds` when given, otherwise the whole community. */
-  all(channelIds?: ReadonlySet<string>): ReadIntent[] {
+   * those in `channelIds` when given, otherwise the whole community. When
+   * `maxAtSec` is provided (cold load after click), rows that arrived after the
+   * click are left unread. */
+  all(channelIds?: ReadonlySet<string>, maxAtSec?: number): ReadIntent[] {
     return this.rows
       .all()
       .filter((row) => !channelIds || channelIds.has(row.channelId))
       .filter((row) => row.unread)
+      .filter((row) => maxAtSec === undefined || row.at <= maxAtSec)
       .flatMap((row) => this.throughRow(rowTarget(row)));
   }
 
@@ -673,10 +676,12 @@ function rowMarks(
         intents.throughRow({ kind: "thread", channelId, rootId }),
       ),
     async markAllChannelsRead(channelIds?: ReadonlySet<string>) {
-      // Capture scope versions and start the local NIP-RS cut at click time
-      // (before waiting for cold hydration/sync) so a `markUnreadLocal` made
-      // while the first Activity GET is pending is never swept away.
+      // Capture scope versions, click timestamp, and start the local NIP-RS cut
+      // at click time (before waiting for cold hydration/sync) so neither a
+      // concurrent `markUnreadLocal` nor a newly arrived message during the
+      // cold GET is swept away.
       const clickedVersions = snapshotVersions();
+      const clickedAtSec = Math.floor(Date.now() / 1000);
       let all = rows.loaded() ? intents.all(channelIds) : undefined;
       let captured = all ? captureRowPreviews(rows, all) : undefined;
       const localSweep = base.markAllChannelsRead(channelIds);
@@ -684,7 +689,7 @@ function rowMarks(
       if (!all) {
         await store.whenHydrated();
         if (!rows.loaded()) await store.sync();
-        all = intents.all(channelIds);
+        all = intents.all(channelIds, clickedAtSec);
         captured = captureRowPreviews(rows, all);
       }
       try {

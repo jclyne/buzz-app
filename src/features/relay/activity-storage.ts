@@ -148,7 +148,6 @@ export function browserActivityStorage(scope: string): ActivityStorage {
     },
     save(value) {
       if (!hasIndexedDb()) return safeSave(listKey, value);
-      safeRemove(listKey);
       let bytes = 0;
       try {
         bytes = byteSize(value);
@@ -163,6 +162,10 @@ export function browserActivityStorage(scope: string): ActivityStorage {
             value,
           } satisfies SavedListRecord);
           done(true);
+        })
+        .then((ok) => {
+          if (ok) safeRemove(listKey);
+          return ok;
         })
         .catch(() => false);
     },
