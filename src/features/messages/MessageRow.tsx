@@ -305,35 +305,14 @@ type MessageContentProps = InternalMessageRowProps & {
   shownRow?: ChannelMessage;
   /** Leave out the reactions row and its controls. */
   withoutReactions?: boolean;
-  /** The thread summary's avatars leave out the message's author. */
-  summaryWithoutAuthor?: boolean;
+  titlePreview?: {
+    label: string;
+    content: ReactNode;
+  };
   renderMessage?: (
     message: ReactNode,
     trigger: RefObject<HTMLButtonElement | null>,
-    parts: Readonly<{
-      /** The row's thread summary control, as accessories decorate it, or
-       * null when it has none. */
-      summary: ReactNode;
-      /** Accessories for the work the message started, or null. */
-      response: ReactNode;
-      /** The reactions row, or null when `withoutReactions`. */
-      reactions: ReactNode;
-      /** Reply, reaction and action controls, or null without `withToolbar`.
-       * Mount them inside the element given `rowRef`, which owns hover. */
-      toolbar: ReactNode;
-      rowRef: RefObject<HTMLDivElement | null>;
-      /** The plugin action that claims this row's open tap, with `opensRow`.
-       * Activate it instead of opening the thread; false when it no longer
-       * can, so the row opens the thread after all. */
-      open: Readonly<{ title: string; activate(): boolean }> | undefined;
-    }>,
   ) => ReactElement;
-  /** A rendered message gets the row's toolbar in its parts: Reply,
-   * reactions and actions, as a full message has them. */
-  withToolbar?: boolean;
-  /** The row's tap opens its thread, so a plugin action placed `open` may
-   * claim it. */
-  opensRow?: boolean;
 };
 
 /** A reply is not completion evidence. Read the exact request's lifecycle. */
@@ -476,9 +455,8 @@ function MessageRowContent({
   fullWidth = false,
   shownRow,
   withoutReactions = false,
-  summaryWithoutAuthor = false,
-  withToolbar = false,
-  opensRow = false,
+  titlePreview,
+  onOpenTitle,
   renderMessage,
   getThreadRoot,
   session,
@@ -852,11 +830,12 @@ function MessageRowContent({
     timeReply && !row.forward
       ? { ...shown, content: timeReply.content }
       : shown;
-  const attachmentOnly = isAttachmentOnly(row);
+  const attachmentOnly = !titlePreview && isAttachmentOnly(row);
   // Own-message surface colours apply to a bubble, never to a shown thread root.
   const ownBubble =
     !flat &&
     !shownRow &&
+    !titlePreview &&
     !row.workflowOwnerId &&
     !!viewer &&
     row.authorId === viewer;
@@ -944,7 +923,7 @@ function MessageRowContent({
     if (openAction && !opened) setOpenAction(undefined);
   }, [openAction, opened]);
   const [rowOpener] = useRowActions(
-    opensRow && active ? extensions?.actions : undefined,
+    titlePreview && active ? extensions?.actions : undefined,
     row,
     session,
     (action) => action.placement === "open",
@@ -1572,7 +1551,7 @@ function MessageRowContent({
   // Accessories may only point at a thread the row could open or start.
   const summaryThread =
     startsThreads || row.replyCount > 0 ? onOpenThread : undefined;
-  const summaryParticipants = summaryWithoutAuthor
+  const summaryParticipants = titlePreview
     ? row.participants.filter((id) => id !== row.authorId)
     : row.participants;
   const renderMessageSummary = (activity?: MessageSummaryActivity) => {
@@ -1793,7 +1772,12 @@ function MessageRowContent({
       </MessageGroupContext>
     ) : null;
   const reactionsInBubble =
-    !attachmentOnly && !row.huddle && !shownRow && !emojiOnly && !row.diff;
+    !titlePreview &&
+    !attachmentOnly &&
+    !row.huddle &&
+    !shownRow &&
+    !emojiOnly &&
+    !row.diff;
   // A plugin card keeps reactions in its bubble, so its mark goes above them.
   const editedInBubble = !editedInBody && reactionsInBubble;
   const reactionContent = interactiveReactionContext ? (
@@ -1864,6 +1848,7 @@ function MessageRowContent({
     <div
       data-message-id={renderMessage ? undefined : row.id}
       aria-current={!renderMessage && threadOpen ? true : undefined}
+      data-thread-title={titlePreview ? "" : undefined}
       data-huddle-row={row.huddle ? "" : undefined}
     >
       {day && <DayDivider createdAt={row.createdAt} />}
@@ -2069,86 +2054,111 @@ function MessageRowContent({
                 />
               </div>
             )}
-            <MessageTimestampHint
-              createdAt={
-                !renderMessage && stackPrevious && !flat
-                  ? row.createdAt
-                  : undefined
-              }
-              attachments={attachmentGroups.length > 0}
-            >
-              {bodyShown && (
-                <div
-                  className={
-                    shownRow || row.huddle ? undefined : styles.messageBubble
-                  }
-                  data-message-action-anchor
-                  data-emoji-only={emojiOnly || undefined}
-                  data-unboxed={unboxed || undefined}
-                  data-own={ownBubble || undefined}
-                >
-                  {timeReply && (
-                    <div className={styles.mediaTimeLink} data-media-timecode>
-                      {onMediaTime ? (
-                        <Button
-                          variant="subtle"
-                          size="inline"
-                          title="Open video"
-                          type="button"
-                          onClick={() => onMediaTime(timeReply.anchor.seconds)}
-                        >
-                          <span className={styles.mediaTimeDigits}>
+            {titlePreview ? (
+              <button
+                type="button"
+                data-buzz-ui=""
+                data-message-action-anchor=""
+                className={`${styles.messageBubble} ${styles.threadTitleBubble}`}
+                aria-label={
+                  rowOpener
+                    ? `${rowOpener.title}: ${titlePreview.label}`
+                    : titlePreview.label
+                }
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true });
+                  if (rowOpener && activateAction(rowOpener)) return;
+                  if (onOpenTitle) onOpenTitle();
+                  else onOpenThread?.(row.id, row.id);
+                }}
+              >
+                {titlePreview.content}
+              </button>
+            ) : (
+              <MessageTimestampHint
+                createdAt={
+                  !renderMessage && stackPrevious && !flat
+                    ? row.createdAt
+                    : undefined
+                }
+                attachments={attachmentGroups.length > 0}
+              >
+                {bodyShown && (
+                  <div
+                    className={
+                      shownRow || row.huddle ? undefined : styles.messageBubble
+                    }
+                    data-message-action-anchor
+                    data-emoji-only={emojiOnly || undefined}
+                    data-outlined-audience={row.outlinedAudience}
+                    data-unboxed={unboxed || undefined}
+                    data-own={ownBubble || undefined}
+                  >
+                    {timeReply && (
+                      <div className={styles.mediaTimeLink} data-media-timecode>
+                        {onMediaTime ? (
+                          <Button
+                            variant="subtle"
+                            size="inline"
+                            title="Open video"
+                            type="button"
+                            onClick={() =>
+                              onMediaTime(timeReply.anchor.seconds)
+                            }
+                          >
+                            <span className={styles.mediaTimeDigits}>
+                              {timeReply.label}
+                            </span>
+                          </Button>
+                        ) : (
+                          <span className={styles.mediaTimeLabel}>
                             {timeReply.label}
                           </span>
-                        </Button>
-                      ) : (
-                        <span className={styles.mediaTimeLabel}>
-                          {timeReply.label}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {extensions?.messages ? (
-                    <MessageCard
-                      registry={extensions.messages}
-                      renderer={messageRenderer}
-                      message={row}
-                      onFailedChange={(renderer, failed) =>
-                        setFailedRenderer((current) =>
-                          failed
-                            ? renderer
-                            : current === renderer
-                              ? undefined
-                              : current,
-                        )
-                      }
-                    >
-                      {body}
-                    </MessageCard>
-                  ) : (
-                    body
-                  )}
-                  {editedInBubble && shown.edited && <EditedMarker />}
-                  {reactionsInBubble && !withoutReactions && reactionContent}
-                </div>
-              )}
-              {attachmentContent()}
-              {(previewed.length > 0 || cards.length > 0) && (
-                <LinkDismissalScope row={shown} session={session}>
-                  <LinkPreviews
-                    {...railProps}
-                    links={previewed}
-                    registry={linkPreviewRegistry}
-                    settings={extensions?.settings}
-                    attachments={cards}
-                    align={viewerAligned ? "end" : "start"}
-                  />
-                </LinkDismissalScope>
-              )}
-              {!editedInBody && !editedInBubble && shown.edited && (
-                <EditedMarker />
-              )}
-            </MessageTimestampHint>
+                        )}
+                      </div>
+                    )}
+                    {extensions?.messages ? (
+                      <MessageCard
+                        registry={extensions.messages}
+                        renderer={messageRenderer}
+                        message={row}
+                        onFailedChange={(renderer, failed) =>
+                          setFailedRenderer((current) =>
+                            failed
+                              ? renderer
+                              : current === renderer
+                                ? undefined
+                                : current,
+                          )
+                        }
+                      >
+                        {body}
+                      </MessageCard>
+                    ) : (
+                      body
+                    )}
+                    {editedInBubble && shown.edited && <EditedMarker />}
+                    {reactionsInBubble && !withoutReactions && reactionContent}
+                  </div>
+                )}
+                {attachmentContent()}
+                {(previewed.length > 0 || cards.length > 0) && (
+                  <LinkDismissalScope row={shown} session={session}>
+                    <LinkPreviews
+                      {...railProps}
+                      links={previewed}
+                      registry={linkPreviewRegistry}
+                      settings={extensions?.settings}
+                      attachments={cards}
+                      align={viewerAligned ? "end" : "start"}
+                    />
+                  </LinkDismissalScope>
+                )}
+                {!editedInBody && !editedInBubble && shown.edited && (
+                  <EditedMarker />
+                )}
+              </MessageTimestampHint>
+            )}
           </div>
           {!reactionsInBubble && !withoutReactions && reactionContent}
           <DeliveryNotice row={row} retry={retry} />
@@ -2160,7 +2170,7 @@ function MessageRowContent({
               messageId={row.id}
             />
           )}
-          {summaryContent()}
+          {summaryContent(!titlePreview)}
         </div>
       </div>
       {branchSummary}
@@ -2169,20 +2179,7 @@ function MessageRowContent({
   );
   return renderMessage ? (
     <>
-      {messageActions(
-        renderMessage(message, menuTrigger, {
-          summary: summaryThread ? summaryContent(false) : null,
-          response: responseContent(),
-          reactions: withoutReactions ? null : reactionContent,
-          toolbar: withToolbar ? messageActions() : null,
-          rowRef,
-          open: rowOpener && {
-            title: rowOpener.title,
-            activate: () => activateAction(rowOpener),
-          },
-        }),
-        withToolbar,
-      )}
+      {messageActions(renderMessage(message, menuTrigger), false)}
       {overlays}
     </>
   ) : row.membership || row.huddle ? (
@@ -2906,16 +2903,12 @@ const titleLine = (
   !renderer &&
   isThreadTitleLine(row, startsThreads);
 
-/** A top-level message whose signer marked it as only its thread's title
- * reads as one line in the timeline: who started it, the title, the thread's
- * summary and the time. The line opens the thread, where the root is shown in
- * full, unless a plugin action placed `open` claims it; Reply and the summary
- * still open the thread. The message menu keeps its usual actions. */
+/** Keep the normal message layout and replace only the payload with a
+ * single-line preview. The thread shows the original message in full. */
 function ThreadTitleRow(props: MessageRowProps) {
-  const { row, session, media, agentPubkeys, onOpenThread } = props;
+  const { row, session, media } = props;
   const references = props.references ?? session;
   const resolveName = useChannelIdentityNames(references, row.channelId);
-  const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   // The button's name carries the full date, so it follows time zone changes.
   useLocalDay();
   const name = resolveName(
@@ -2939,118 +2932,43 @@ function ThreadTitleRow(props: MessageRowProps) {
   return (
     <FullMessageRow
       {...props}
-      shownRow={row}
-      withToolbar
-      opensRow
-      summaryWithoutAuthor
-      alignViewer={false}
-      day={false}
-      layout="continuation"
-      stackPrevious
-      stackNext
-      renderMessage={(
-        _message,
-        trigger,
-        { summary, response, reactions, toolbar, rowRef, open },
-      ) => (
-        <div
-          className={styles.relayedRow}
-          data-thread-title=""
-          data-layout="timeline"
-        >
-          {props.day && <DayDivider createdAt={row.createdAt} />}
-          <div
-            ref={rowRef}
-            className={styles.relayedEntry}
-            data-highlight-surface=""
-            data-thread-open={props.threadOpen || undefined}
-            aria-current={props.threadOpen ? true : undefined}
-            data-message-id={row.id}
-          >
-            <div className={styles.relayedHeader} data-message-action-anchor="">
-              <button
-                ref={trigger}
-                type="button"
-                data-buzz-ui=""
-                className={styles.relayedTrigger}
-                aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
-                onClick={(event) => {
-                  event.currentTarget.focus({ preventScroll: true });
-                  if (open?.activate()) return;
-                  if (props.onOpenTitle) props.onOpenTitle();
-                  else onOpenThread?.(row.id, row.id);
-                }}
-              />
-              <span className={styles.relayedAvatar} aria-hidden="true">
-                <AgentAvatar
-                  session={session}
-                  agentPubkey={row.authorId}
-                  channelId={row.channelId}
-                  src={avatarMedia(props.profile?.picture, media)}
-                  alt=""
-                  fallback={name}
-                  size="fill"
-                  shape={
-                    agentPubkeys?.has(row.authorId) || props.profile?.isAgent
-                      ? "squircle"
-                      : "circle"
-                  }
-                />
-              </span>
-              <span className={styles.relayedName} aria-hidden="true">
-                {name}
-              </span>
+      titlePreview={{
+        label: `${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`,
+        content: (
+          <>
+            {mark && (
               <span className={styles.threadTitleIcon} aria-hidden="true">
                 <GutterMarkBadge mark={mark} />
               </span>
-              <span className={styles.threadTitleText} aria-hidden="true">
-                {props.extensions && bodyTitle ? (
-                  <InlineText
-                    registry={props.extensions.inline}
-                    content={{ text: title, message: row }}
-                    media={media}
-                  />
-                ) : (
-                  title
-                )}
-              </span>
-              {attachmentCount > 0 && (
-                <span
-                  className={styles.threadTitleAttachments}
-                  aria-hidden="true"
-                >
-                  <PaperclipIcon className={styles.threadTitleAttachmentIcon} />
-                  {bodyTitle && attachmentCount > 1 && attachmentCount}
-                </span>
-              )}
-              {row.edited && (
-                <span aria-hidden="true">
-                  <EditedMarker />
-                </span>
-              )}
-              {summary && (
-                <span className={styles.threadTitleSummary}>{summary}</span>
-              )}
-              <span className={styles.relayedTime} aria-hidden="true">
-                <MessageTimestamp
-                  createdAt={row.createdAt}
-                  visible={showTime}
-                />
-              </span>
-              {session?.relayAuthor && (
-                <PinnedLineMark session={session} row={row} />
-              )}
-              {toolbar}
-            </div>
-            {(reactions || response) && (
-              <div className={styles.threadTitleBelow}>
-                {reactions}
-                {response}
-              </div>
             )}
-          </div>
-        </div>
-      )}
+            <span className={styles.threadTitleText} aria-hidden="true">
+              {props.extensions && bodyTitle ? (
+                <InlineText
+                  registry={props.extensions.inline}
+                  content={{ text: title, message: row }}
+                  media={media}
+                />
+              ) : (
+                title
+              )}
+            </span>
+            {attachmentCount > 0 && (
+              <span
+                className={styles.threadTitleAttachments}
+                aria-hidden="true"
+              >
+                <PaperclipIcon className={styles.threadTitleAttachmentIcon} />
+                {bodyTitle && attachmentCount > 1 && attachmentCount}
+              </span>
+            )}
+            {row.edited && (
+              <span aria-hidden="true">
+                <EditedMarker />
+              </span>
+            )}
+          </>
+        ),
+      }}
     />
   );
 }

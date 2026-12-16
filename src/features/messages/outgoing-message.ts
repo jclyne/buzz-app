@@ -16,6 +16,7 @@ export type OutgoingMessage = Readonly<{
   parentId?: string;
   /** Also show this direct reply in its channel. */
   broadcast?: true;
+  quietSubthread?: true;
   text: string;
   /** Who it notifies; people sent as references are in `references`. */
   recipients: readonly string[];
@@ -90,6 +91,7 @@ export async function publishOutgoing(
           message.picks,
           message.mediaTarget,
           message.broadcast,
+          ...(message.quietSubthread ? [true] : []),
         )
       : session.messages.send(
           message.channelId,

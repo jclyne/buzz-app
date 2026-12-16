@@ -1,3 +1,4 @@
+import { subthreadAudience } from "./subthread-audience";
 import { forwardQuote, readForward } from "./forwarded-message";
 import { workflowOwner } from "./workflow-attribution";
 import type { CustomEmoji } from "./emoji";
@@ -581,6 +582,14 @@ export function foldMessages(
         : author;
     });
     const audience = messageAudience(event);
+    const branch = subthreadAudience(event);
+    const outlinedAudience =
+      !audience &&
+      ((branch && branch.name !== "everyone") ||
+        event.tags.some(
+          ([key, name]) =>
+            key === "audience" && !!name?.trim() && name !== "everyone",
+        ));
     const relayed = relayedFromClaim(event);
     const thread = threadReference(event);
     rows.push(
@@ -615,6 +624,7 @@ export function foldMessages(
         ...(projected.content !== content ? { sourceContent: content } : {}),
         ...(event.kind === 40002 ? { agentEnvelope: true as const } : {}),
         ...(audience ? { audience } : {}),
+        ...(outlinedAudience ? { outlinedAudience: true as const } : {}),
         // Only the signer's own agent: an attributed author signed nothing here.
         ...(relayed && relayed.agent !== event.pubkey
           ? {

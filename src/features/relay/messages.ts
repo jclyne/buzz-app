@@ -1,3 +1,4 @@
+import { subthreadAudienceTag } from "./subthread-audience";
 import {
   forwardBody,
   forwardQuote,
@@ -536,6 +537,7 @@ export function createMessages(
     picks: MentionPicks,
     mediaTargetUrl?: string,
     broadcast = false,
+    quietSubthread = false,
   ) => {
     if (!channelId) throw new Error("A channel is required");
     if (!/^[0-9a-f]{64}$/.test(rootId))
@@ -559,7 +561,11 @@ export function createMessages(
         ["h", channelId],
         ...(parentId === rootId ? [] : [["e", rootId, "", "root"]]),
         ["e", parentId, "", "reply"],
-        ...(broadcast ? [["broadcast", "1"]] : []),
+        ...(broadcast
+          ? [["broadcast", "1"]]
+          : quietSubthread
+            ? [subthreadAudienceTag("agents", "participants")]
+            : []),
         ...recipients,
         ...invocationTags(channelId, rootId, parentId, recipients),
         ...referenceTags(references),
@@ -650,6 +656,35 @@ export function createMessages(
           references,
           picks,
         ),
+        ...(recovery ? [recovery] : []),
+      );
+    },
+    /** Authors can minimize and restore their own messages from the message menu. */
+    threadTitleMenu: true as const,
+    /** Optional tag for a new reply that starts a quiet branch. */
+    subthreadAudienceTag,
+    /** Send a one-line thread title without addressing anyone. The caller
+     * sends mentions in a reply. Uses the same write checks and optional
+     * recovery receipt as send, and returns the queued event id. */
+    sendThreadTitle(
+      channelId: string,
+      title: string,
+      recovery?: OutboxRecovery,
+    ) {
+      if (!channelId) throw new Error("A channel is required");
+      const content = text(title);
+      if (/[\r\n]/.test(content))
+        throw new Error("A thread title must be one line");
+      return writer(9, channelId).send(
+        {
+          kind: 9,
+          content,
+          tags: [
+            ["h", channelId],
+            ["thread-title", "1"],
+            ...emojiTags(content),
+          ],
+        },
         ...(recovery ? [recovery] : []),
       );
     },
@@ -825,6 +860,7 @@ export function createMessages(
       picks: MentionPicks = {},
       mediaTargetUrl?: string,
       broadcast = false,
+      quietSubthread = false,
     ) {
       const out = writer(9, channelId);
       return out.send(
@@ -839,6 +875,7 @@ export function createMessages(
           picks,
           mediaTargetUrl,
           broadcast,
+          quietSubthread,
         ),
       );
     },
@@ -854,6 +891,7 @@ export function createMessages(
       picks: MentionPicks = {},
       mediaTargetUrl?: string,
       broadcast = false,
+      quietSubthread = false,
     ) {
       if (!canWrite(channelId))
         throw new Error("You don’t have write access to this conversation.");
@@ -868,6 +906,7 @@ export function createMessages(
         picks,
         mediaTargetUrl,
         broadcast,
+        quietSubthread,
       );
     },
     /** Supply the current folded attachmentSourceId, or the row ID for original media. */

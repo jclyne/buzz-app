@@ -2289,9 +2289,31 @@ function Composer({
     !replacing &&
     !value.forward &&
     outbox?.supports(9);
+  const [keepInThread, setKeepInThread] = useState(false);
+  const targetAgent = addressedKeys.length === 1 ? addressedKeys[0] : undefined;
+  const supportsQuiet = (key: string) => {
+    const agent = agents?.find(key);
+    return (
+      agent &&
+      agent.owner === session.viewer &&
+      agents
+        ?.types()
+        .some((type) => type.key === agent.type && type.invocationRouting)
+    );
+  };
+  const canAskQuietly =
+    canBroadcast &&
+    host &&
+    !submission &&
+    targetAgent &&
+    supportsQuiet(targetAgent)
+      ? targetAgent
+      : undefined;
+  const quiet = !!canAskQuietly && !keepInThread && !alsoSendToChannel;
   const emptyDraft = untouchedDraft(value) && !sentFiles.length;
   useLayoutEffect(() => {
     if (!canBroadcast || !presented || emptyDraft) setAlsoSendToChannel(false);
+    if (emptyDraft) setKeepInThread(false);
   }, [canBroadcast, presented, emptyDraft]);
   const emojiCatalog = useSyncExternalStore(
     session.emoji.subscribe,
@@ -3731,7 +3753,7 @@ function Composer({
     return { recipients, references };
   }
   async function send(human = false, at?: number) {
-    const broadcast = canBroadcast && alsoSendToChannel;
+    const broadcast = !quiet && canBroadcast && alsoSendToChannel;
     const replaced = replacingRef.current;
     if (replaced) at = replaced.at;
     if (
@@ -3917,6 +3939,16 @@ function Composer({
       }
     }
     const recipientsNow = sendRecipients();
+    if (
+      quiet &&
+      (!canAskQuietly ||
+        recipientsNow.length !== 1 ||
+        recipientsNow[0]?.pubkey !== canAskQuietly ||
+        !supportsQuiet(canAskQuietly))
+    ) {
+      setError("Check the agent for this quiet subthread and try again.");
+      return;
+    }
     if (needsRecipient && !recipientsNow.length) {
       setError(recipientHint);
       return;
@@ -4326,7 +4358,7 @@ function Composer({
                 references,
                 sentPicks,
                 replaced ? replaced.mediaTargetUrl : mediaTargetUrl,
-                ...(broadcast ? [true] : []),
+                ...(quiet ? [false, true] : broadcast ? [true] : []),
               )
             : main.messages.sendTemplate(
                 channelId,
@@ -4458,15 +4490,22 @@ function Composer({
               references.length ||
               tuned ||
               mediaTargetUrl ||
-              broadcast
+              broadcast ||
+              quiet
                 ? [replyParentId]
                 : []),
-              ...(references.length || tuned || mediaTargetUrl || broadcast
+              ...(references.length ||
+              tuned ||
+              mediaTargetUrl ||
+              broadcast ||
+              quiet
                 ? [references]
                 : []),
-              ...(tuned || mediaTargetUrl || broadcast ? [sentPicks] : []),
-              ...(mediaTargetUrl || broadcast ? [mediaTargetUrl] : []),
-              ...(broadcast ? [true] : []),
+              ...(tuned || mediaTargetUrl || broadcast || quiet
+                ? [sentPicks]
+                : []),
+              ...(mediaTargetUrl || broadcast || quiet ? [mediaTargetUrl] : []),
+              ...(quiet ? [false, true] : broadcast ? [true] : []),
             )
           : references.length || tuned
             ? sender.messages.send(
@@ -4522,6 +4561,7 @@ function Composer({
                   ? { parentId: replyParentId }
                   : {}),
                 ...(broadcast ? { broadcast: true } : {}),
+                ...(quiet ? { quietSubthread: true } : {}),
                 text: content,
                 recipients,
                 references,
@@ -4785,6 +4825,7 @@ function Composer({
       viewerEdited.current = undefined;
       const latest = threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
       if (latest) seedApplied.current = seedKey(latest);
+      setKeepInThread(false);
       if (id) onSend?.(id);
       if (replaced) {
         // The edit never wrote the saved draft. The draft set aside for it
@@ -5842,6 +5883,18 @@ function Composer({
                   className={styles.composerSendGroup}
                   data-thread-broadcast={canBroadcast || undefined}
                 >
+                  {canAskQuietly && (
+                    <Checkbox
+                      variant="toolbar"
+                      size="sm"
+                      label="Ask in a quiet subthread"
+                      checked={quiet}
+                      disabled={
+                        editingDisabled || sendPending || alsoSendToChannel
+                      }
+                      onCheckedChange={(checked) => setKeepInThread(!checked)}
+                    />
+                  )}
                   {canBroadcast && (
                     <Checkbox
                       variant="toolbar"

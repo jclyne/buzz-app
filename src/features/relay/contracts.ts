@@ -154,6 +154,8 @@ export type ChannelMessage = Readonly<{
    * between agents, shown quietly; `details` is fuller material for people,
    * read in its own viewer. Absent means everyone; unknown values too. */
   audience?: "agents" | "details";
+  /** Visual fallback for a specific audience. Delivery is decided separately. */
+  outlinedAudience?: true;
   /** Signed `relayed-from` tag: the signer's claim that this agent wrote the
    * text in another chat. `verified` when the signer is the author and the
    * agent's cryptographically verified owner; only then is it drawn as the agent's. */

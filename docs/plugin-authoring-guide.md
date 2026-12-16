@@ -631,7 +631,37 @@ if (read?.place === "here")
   answers the `memory` and `teams` routes with `{ status: "failed" }`; fall
   back to `{ agent }` or the page.
 
+### Custom audiences
+
+Buzz outlines messages with an unfamiliar `audience` value such as `example:task`.
+They retain normal delivery. Omitting the tag or specifying `everyone` keeps
+the standard bubble. The built-in `agents` and `details` treatments take precedence.
+
+### Start a quiet branch
+
+For a new reply that starts a side discussion, append the tag returned by
+`session.messages.subthreadAudienceTag("example:task", "participants")` when available. On older hosts, omit
+the tag. Use a plugin-specific name (1–64 lowercase letters, digits, dots,
+colons, underscores or hyphens, starting with a letter). Use `"thread"` to
+restore normal thread delivery. The reserved `"agents"` audience with
+`"participants"` requests a new branch for a verified agent invocation.
+Preserve the normal reply links and mentions. Followers of the
+parent thread who have not joined the branch skip ordinary unread counts and
+alerts for it. This never limits who can read the messages. An explicit
+mention of a person or a broadcast still reaches them under normal rules.
+
 ### Make a message a thread title
+
+When `session.messages.threadTitleMenu === true`, Buzz offers authors both
+actions in the message menu. Omit duplicate menu items on these hosts.
+On older hosts a plugin can offer its own actions using `setThreadTitle`.
+
+For a new one-line title, feature-detect
+`session.messages.sendThreadTitle(channelId, title, recovery?)`. It queues
+a top-level message without mention recipients and returns its event ID.
+It accepts the same recovery receipt as `send` and throws for empty or
+multiline titles or missing write access. Send any addressed brief as a
+reply. On older hosts keep the existing NIP-TT send path.
 
 On hosts with `session.messages.setThreadTitle`, a plugin can show the viewer's
 own top-level message as one title line for everyone, as

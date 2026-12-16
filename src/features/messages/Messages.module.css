@@ -1170,6 +1170,8 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 .composerSendGroup[data-thread-broadcast] {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-2);
   max-width: 100%;
@@ -1328,24 +1330,6 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   min-height: 0;
   margin-top: var(--space-half);
   padding-block: var(--space-half);
-}
-/* The summary is the thread's own control, so it sits above
-   the title line's button. */
-.threadTitleSummary {
-  position: relative;
-  z-index: 1;
-  flex: none;
-  display: flex;
-  margin-block: calc(-1 * var(--space-half));
-}
-.threadTitleSummary > [data-thread-summary] {
-  min-height: 0;
-  padding: var(--space-half) var(--space-1h) var(--space-half) var(--space-1);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption--line-height);
-  letter-spacing: var(--text-caption--letter-spacing);
-  font-weight: var(--type-weight-regular);
-  user-select: none;
 }
 .messageBody [data-reply-connector] {
   margin-inline-start: calc(var(--space-4) + var(--space-3));
@@ -4489,8 +4473,17 @@ html[data-keyboard-navigation] .audienceEntry:has(.audienceLine:focus-visible) {
   pointer-events: none;
   animation: message-highlight calc(var(--duration-settle) * 10) ease-out both;
 }
-/* The pending response and a recorded step share a normal message line box. */
-.message[data-agent-response-preview] .messageBubble {
+.threadTitleBubble {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1h);
+  text-align: start;
+  cursor: pointer;
+}
+/* Quiet previews share a normal message line box. */
+.message[data-agent-response-preview] .messageBubble,
+.message .messageBubble[data-outlined-audience],
+.message .threadTitleBubble {
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--border-standard);
   font-size: var(--text-message);
@@ -4501,7 +4494,8 @@ html[data-keyboard-navigation] .audienceEntry:has(.audienceLine:focus-visible) {
 
 :where(html[data-message-density="compact"])
   .message[data-agent-response-preview]
-  .messageBubble {
+  .messageBubble,
+:where(html[data-message-density="compact"]) .message .threadTitleBubble {
   border-radius: calc(var(--radius-chip) - var(--space-1));
 }
 
@@ -4936,7 +4930,8 @@ html[data-keyboard-navigation] .activityExpansion {
   background: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  .message[data-agent-response-preview] .messageBubble:hover {
+  .message[data-agent-response-preview] .messageBubble:hover,
+  .message .threadTitleBubble:hover {
     background: var(--affordance-subtle-hover);
   }
 }
@@ -5148,16 +5143,13 @@ html[data-keyboard-navigation]
    as the chat. */
 @container messages (max-width: 30rem) {
   .relayedHeader > [data-relayed-from]:not([data-relayed-from="dm"]),
-  .relayedHeader
-    > .relayedName:not(.relayedRunItems .relayedName, [data-thread-title] *) {
+  .relayedHeader > .relayedName:not(.relayedRunItems .relayedName) {
     display: none;
   }
 }
 .relayedRun > .relayedHeader > .relayedTime {
   margin-inline-start: auto;
 }
-/* A thread title's line: its title gives up room first, so who started it,
-   its summary and the time stay readable. */
 /* A plugin badge may draw at any size; the box sizes it like the thread icon. */
 .threadTitleIcon {
   display: grid;
@@ -5169,38 +5161,11 @@ html[data-keyboard-navigation]
   inline-size: 100%;
   block-size: 100%;
 }
-/* Reactions and the work the title started sit under its text, inside the
-   line's fill: the entry takes the fill from its header and grows to hold
-   them. A jump highlight still shows through. */
-.threadTitleBelow {
-  padding: 0 var(--space-2) var(--space-1) var(--relayed-text-start);
-}
-.relayedRow[data-thread-title]
-  > .relayedEntry:has(> .threadTitleBelow)
-  > .relayedHeader {
-  background: none;
-}
-.relayedRow[data-thread-title]
-  > .relayedEntry:has(> .threadTitleBelow):not(.messageHighlight) {
-  background: var(--affordance-subtle);
-}
-.relayedRow[data-thread-title]
-  > .relayedEntry:has(> .threadTitleBelow):has(> .relayedHeader:hover) {
-  background: var(--affordance-subtle-hover);
-}
-/* The line is one row tall, so its hover toolbar sits above it, as a
-   continuation message's does. */
-@media (hover: hover) and (pointer: fine) {
-  .relayedRow[data-thread-title] .messageActionsSlot {
-    top: 0;
-  }
-}
 .threadTitleText {
-  flex: 1 1 0;
   min-inline-size: 0;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--text-standard);
 }
 .threadTitleAttachments {
   @apply text-caption;

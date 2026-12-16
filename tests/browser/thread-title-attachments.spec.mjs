@@ -1,4 +1,5 @@
 import { test, expect } from "./fixture.mjs";
+import { hoverMessage } from "./message-actions.mjs";
 import { activate, open } from "./timeline.mjs";
 
 const mediaOrigin = "https://primary.example/media/";
@@ -51,6 +52,26 @@ test("authors can collapse attachment-bearing and file-only roots into thread ti
   const history = page.getByRole("region", { name: "Channel message history" });
   const row = (event, surface = history) =>
     surface.locator(`[data-message-id="${event.id}"]`);
+
+  // A title sent by a plugin can be restored by its author from the menu.
+  const sent = await page.evaluate(() => {
+    const messages = window.fixtureRelay.snapshot().session.messages;
+    if (!messages.threadTitleMenu) throw new Error("Missing thread title menu");
+    return messages.sendThreadTitle("alpha", "Launch checklist");
+  });
+  const sentRow = row({ id: sent });
+  await expect(
+    sentRow.getByRole("button", { name: /^Thread by .*Launch checklist/ }),
+  ).toBeVisible();
+  await hoverMessage(sentRow);
+  await sentRow.getByRole("button", { name: "More message actions" }).click();
+  await page
+    .getByRole("menuitem", { name: "Show in full for everyone" })
+    .click();
+  await expect(
+    sentRow.getByRole("button", { name: /^Thread by / }),
+  ).toHaveCount(0);
+  await expect(sentRow.getByText("Launch checklist")).toBeVisible();
 
   // Verify the plugin-facing capability marker is exposed beside setThreadTitle.
   await expect
@@ -108,7 +129,13 @@ test("authors can collapse attachment-bearing and file-only roots into thread ti
     row(fileOnly).getByRole("link", { name: "Open image attachment" }),
   ).toBeVisible();
 
-  // Collapse each root through the plugin-facing setThreadTitle API.
+  const changeTitle = async (message, name) => {
+    const item = row(message);
+    await hoverMessage(item);
+    await item.getByRole("button", { name: "More message actions" }).click();
+    await page.getByRole("menuitem", { name, exact: true }).click();
+  };
+  // Plugin edits and author menu actions share the same result.
   const setThreadTitle = (id, claimed) =>
     page.evaluate(
       async ({ messageId, next }) => {
@@ -120,7 +147,7 @@ test("authors can collapse attachment-bearing and file-only roots into thread ti
     );
 
   await setThreadTitle(screenshot.id, true);
-  await setThreadTitle(multi.id, true);
+  await changeTitle(multi, "Minimize for everyone");
   await setThreadTitle(fileOnly.id, true);
 
   await expect(
@@ -179,7 +206,7 @@ test("authors can collapse attachment-bearing and file-only roots into thread ti
   await expect(multiTitle).toBeVisible();
 
   // Withdrawing the claim restores the ordinary full row with every file kept.
-  await setThreadTitle(multi.id, false);
+  await changeTitle(multi, "Show in full for everyone");
   await expect(
     row(multi).getByRole("button", { name: /^Thread by / }),
   ).toHaveCount(0);

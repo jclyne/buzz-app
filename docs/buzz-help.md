@@ -306,7 +306,18 @@ if that desktop app is up and running.
   the link as `<…>`.
 - **Thread replies.** Select **Also send to channel** beside Send when writing a
   direct reply to show it in the channel as well as in the thread.
-- **Thread titles.** In a channel’s **…** menu, choose **Compact rows** (the
+- **Quiet subthreads.** In a channel thread, mentioning just one of your supported
+  agents selects **Ask in a quiet subthread** by default. Uncheck it for this
+  reply to keep the discussion in the main thread. Mentioning another person
+  or choosing **Also send to channel** turns off quiet delivery.
+  People following only the main thread can read the exchange without getting
+  unread counts or alerts for it. Mentions and replies also sent to the channel
+  still count. Older apps may still alert. The choice resets after sending.
+- **Thread titles.** Open **…** on your own top-level message and choose
+  **Minimize for everyone** to show it as a one-line preview. Open the thread
+  to read the full message and see its files. Choose **Show in full for everyone**
+  from the same menu to restore it. This keeps the audience and replies intact.
+  In a channel’s **…** menu, choose **Compact rows** (the
   default) or **Gutter marks** for title-only thread roots. This choice is
   local to your device and channel. Hover a mark to preview its title rows.
   Click a preview row to open its thread, or press Escape to dismiss the card.

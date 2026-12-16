@@ -1,3 +1,4 @@
+import { subthreadAudience } from "../relay/subthread-audience";
 import type { Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import type { JsonValue } from "../navigation/targets";
@@ -56,7 +57,7 @@ type AdmissionRequest = Omit<
   "sessionKey" | "intent" | "association" | "adopted"
 >;
 
-export function hasInvocationIntent({
+function verifiedInvocation({
   agent,
   event,
   owner,
@@ -83,8 +84,18 @@ export function hasInvocationIntent({
     thread.parentId !== event.id &&
     channels.length === 1 &&
     channels[0]?.[1] === source.channelId &&
-    event.tags.some(([name, key]) => name === "p" && key === recipient) &&
-    event.tags.some(
+    event.tags.some(([name, key]) => name === "p" && key === recipient)
+  );
+}
+
+export function hasInvocationIntent(
+  input: Parameters<typeof verifiedInvocation>[0],
+) {
+  const recipient = pubkeyOf(input.agent);
+  return (
+    verifiedInvocation(input) &&
+    !!input.event &&
+    input.event.tags.some(
       ([name, version, key, ...rest]) =>
         name === INVOCATION_INTENT_TAG &&
         version === String(INVOCATION_INTENT_VERSION) &&
@@ -241,6 +252,17 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
         return undefined;
       };
       const marked = hasInvocationIntent(input);
+      // A signed request can start its own branch without an installed router.
+      // Keep the existing opt-in path for plugins recording the same invocation.
+      const audience = input.event && subthreadAudience(input.event);
+      const quiet =
+        input.source.root &&
+        input.event &&
+        audience?.name === "agents" &&
+        audience.delivery === "participants" &&
+        verifiedInvocation(input)
+          ? { root: input.source.root, parent: input.invocationId }
+          : undefined;
       if (marked && !input.communityOrigin)
         throw new Error(
           "The invocation community is unavailable. Retry when it is connected.",
@@ -270,20 +292,20 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
         prior === null || ordinary
           ? undefined
           : checkedRoute(parse<unknown>(prior));
-      if (nativePlacement && !savedRoute && !marked) return;
+      if (nativePlacement && !savedRoute && !marked && !quiet) return;
       const candidates = routers
         .snapshot()
         .filter(
           (router) => router.route && (!marked || router.invocationIntent),
         );
-      if (!candidates.length && !marked) return savedRoute;
+      if (!candidates.length && !marked && !quiet) return savedRoute;
       await Promise.all(candidates.map((router) => router.ready()));
       check(input.signal);
       const matches = candidates.filter((router) => router.matches(input));
       if (matches.length > 1)
         throw new Error("More than one plugin routes this conversation");
       const router = matches[0];
-      if (!router) {
+      if (!router && (marked || !quiet)) {
         if (marked)
           throw new Error(
             "The invocation router is unavailable. Retry when it is ready.",
@@ -301,18 +323,23 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
             input.invocationId,
           ]),
       );
-      const route =
+      const routed =
         legacy === null || savedRoute
-          ? await router.route?.({
+          ? await router?.route?.({
               ...input,
               ...(savedRoute ? { savedRoute } : {}),
             })
           : undefined;
       check(input.signal);
-      if (!routers.snapshot().includes(router))
+      const route = routed ?? (legacy === null ? quiet : undefined);
+      if (quiet && route && route.parent !== quiet.parent)
+        throw new Error(
+          "The agent is already routed to a different subthread.",
+        );
+      if (router && !routers.snapshot().includes(router))
         throw new Error("The conversation router changed");
       const placement = route === undefined ? undefined : checkedRoute(route);
-      const turnContext = route?.turnContext;
+      const turnContext = routed?.turnContext;
       if (turnContext !== undefined && typeof turnContext !== "string")
         throw new Error("Invocation turn context must be text");
       if (route && input.event && route.root !== input.source.root)

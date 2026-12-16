@@ -8890,3 +8890,54 @@ it("subscribeShadowDirty invalidates only cached channels whose messages cross t
     unread.dispose();
   }
 });
+
+it("keeps a quiet branch off the parent follow while counting the requester's answer and direct mentions", async () => {
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const h = setup();
+  h.grant("room");
+  const agent = keypair();
+  const root = message(h.viewer, "room", "Discussion", 11);
+  const ask = (author: typeof h.viewer, time: number) =>
+    message(author, "room", "Can you check?", time, [
+      ["e", root.id, "", "reply"],
+      ["p", agent.pubkey],
+      ["buzz:subthread-audience", "example:task", "participants"],
+    ]);
+  const other = ask(h.alice, 12),
+    mine = ask(h.viewer, 13);
+  const reply = (id: string, time: number, tags: string[][] = []) =>
+    message(agent, "room", "Answer", time, [
+      ["e", root.id, "", "root"],
+      ["e", id, "", "reply"],
+      ...tags,
+    ]);
+  const answer = reply(other.id, 14),
+    deeper = reply(answer.id, 15),
+    own = reply(mine.id, 16),
+    ping = reply(other.id, 17, [["p", h.viewer.pubkey]]);
+  const normal = message(h.alice, "room", "Back on topic", 18, [
+    ["e", root.id, "", "reply"],
+    ["audience", "example:task"],
+  ]);
+  const shared = reply(other.id, 19, [
+    ["buzz:subthread-audience", "example:task", "thread"],
+  ]);
+  h.emit([root, other, mine, answer, deeper, own, ping, normal, shared]);
+  await h.session.unread.follow("room", root.id, true);
+  const attention = (event: RelayEvent) =>
+    h.session.unread.attention("room", event.id);
+  for (const row of [other, answer, deeper]) {
+    expect(attention(row).unread).toBe(false);
+    expect(attention(row).category).toBeUndefined();
+  }
+  for (const row of [own, normal, shared])
+    expect(attention(row)).toMatchObject({ category: "thread", unread: true });
+  expect(attention(ping)).toMatchObject({ category: "mention", unread: true });
+});

@@ -581,9 +581,12 @@ it.each(["member", "guest"] as const)(
   },
 );
 
-it("does not expose edit or delete for another person's message", async () => {
+it("does not expose edit, minimize or delete for another person's message", async () => {
   await fixture(false);
   await screen.findByRole("menuitem", { name: /Mark as (unread|read)/ });
+  expect(
+    screen.queryByRole("menuitem", { name: "Minimize for everyone" }),
+  ).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Edit message" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Delete message" })).toBeNull();
 });

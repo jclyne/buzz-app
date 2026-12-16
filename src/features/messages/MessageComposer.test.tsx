@@ -22681,3 +22681,82 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+async function quietComposer() {
+  const agents = sessionAgents("thread");
+  Object.assign(agents, { portable: async () => ({ agents: [] }) });
+  const h = await mountUploadComposer({
+    agents,
+    threadRootId: "b".repeat(64),
+    allowChannelBroadcast: true,
+    members: [first.pubkey, second.pubkey],
+    defaultMention: first,
+  });
+  const agent = agents.find(first.pubkey);
+  const type = agents.types()[0];
+  if (!agent || !type) throw new Error("Missing agent fixture");
+  Object.assign(agent, { owner: h.owner.session.viewer });
+  Object.assign(type, { invocationRouting: true });
+  await userEvent.type(h.input(), "Check coverage");
+  const control = await screen.findByRole("checkbox", {
+    name: "Ask in a quiet subthread",
+  });
+  expect(control).toBeChecked();
+  return { h, control };
+}
+
+it("defaults a single supported agent mention to a quiet subthread", async () => {
+  const { h } = await quietComposer();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.publish.mock.calls[0]?.[0].tags).toEqual(
+    expect.arrayContaining([
+      ["e", "b".repeat(64), "", "reply"],
+      ["p", first.pubkey],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]),
+  );
+});
+
+it.each([false, true])(
+  "can opt out of quiet delivery (broadcast %s)",
+  async (broadcast) => {
+    const { h, control } = await quietComposer();
+    fireEvent.click(
+      broadcast
+        ? screen.getByRole("checkbox", { name: "Also send to channel" })
+        : control,
+    );
+    expect(control).not.toBeChecked();
+    await userEvent.type(h.input(), " again");
+    expect(control).not.toBeChecked();
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const tags = h.publish.mock.calls[0]?.[0].tags;
+    expect(tags).not.toContainEqual([
+      "buzz:subthread-audience",
+      "agents",
+      "participants",
+    ]);
+    if (broadcast) expect(tags).toContainEqual(["broadcast", "1"]);
+    else expect(tags).not.toContainEqual(["broadcast", "1"]);
+  },
+);
+
+it("keeps a request addressed to an agent and a person in the main thread", async () => {
+  const { h, control } = await quietComposer();
+  act(() => {
+    h.input().insertText("", { pubkey: second.pubkey, name: "Jo" });
+  });
+  expect(control).not.toBeInTheDocument();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const tags = h.publish.mock.calls[0]?.[0].tags;
+  expect(tags).toContainEqual(["p", first.pubkey]);
+  expect(tags).toContainEqual(["p", second.pubkey]);
+  expect(tags).not.toContainEqual([
+    "buzz:subthread-audience",
+    "agents",
+    "participants",
+  ]);
+});

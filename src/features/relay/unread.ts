@@ -1,3 +1,4 @@
+import { subthreadAudience } from "./subthread-audience";
 import { cachedByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
@@ -1255,6 +1256,32 @@ export function createUnread({
     threadRootId === undefined
       ? undefined
       : choices().get(conversationKey(channelId, threadRootId));
+  // Following the root alone doesn't subscribe someone to a quiet branch.
+  // Direct mentions, broadcasts and DMs keep their usual delivery semantics.
+  const quietBranch = (entry: Evidence) => {
+    if (!entry.parentId || entry.broadcast || entry.mentioned) return undefined;
+    let current: RelayEvent | undefined = entry.event;
+    let participating = false;
+    for (let depth = 0; current && depth < 32; depth++) {
+      const reference = threadReference(current);
+      if (
+        !reference ||
+        reference.rootId !== entry.threadRootId ||
+        channelOf(current) !== entry.channelId ||
+        !contentKind(current)
+      )
+        break;
+      participating ||=
+        current.pubkey === viewer ||
+        joined.has(conversationKey(entry.channelId, current.id));
+      const audience = subthreadAudience(current);
+      if (audience)
+        return audience.delivery === "participants" ? participating : undefined;
+      if (reference.parentId === reference.rootId) break;
+      current = structural(reference.parentId);
+    }
+    return undefined;
+  };
   /** The reply is in a conversation the viewer is part of in its own channel:
    * the viewer follows its thread, or (without an explicit choice) wrote or
    * replied anywhere in that thread, wrote the parent, or also replied to the
@@ -1265,6 +1292,8 @@ export function createUnread({
   const conversation = (entry: Evidence) => {
     const { parentId, channelId, threadRootId } = entry;
     if (!parentId) return false;
+    const branch = quietBranch(entry);
+    if (branch !== undefined) return branch && chosen(entry) !== false;
     const explicit = chosen(entry);
     if (explicit !== undefined) return explicit;
     return (
@@ -1335,6 +1364,7 @@ export function createUnread({
     !dm &&
     !entry.mentioned &&
     !conversation(entry) &&
+    quietBranch(entry) === undefined &&
     chosen(entry) === undefined &&
     !lookups.get(conversationKey(entry.channelId, entry.parentId))?.done;
   /** Retained evidence cannot decide whether this reply counts yet. A

@@ -365,3 +365,47 @@ it.each([
     expect(route).not.toHaveBeenCalled();
   },
 );
+
+it("routes an owner's quiet request under itself without a plugin, including after restart", async () => {
+  const owner = keypair();
+  const event = eventDto(
+    message(owner, source.channelId, "Check this", 1700000001, [
+      ["e", source.root, "", "reply"],
+      ["p", agent],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]),
+  );
+  const input = { ...request(event.id), owner: owner.pubkey, event };
+  const first = await setup();
+  await expect(
+    first.admissions.route({ ...input, owner: keypair().pubkey }),
+  ).resolves.toBeUndefined();
+  const route = { root: source.root, parent: event.id };
+  await expect(first.admissions.route(input)).resolves.toEqual(route);
+  const next = await setup({}, first.storage);
+  await expect(
+    next.admissions.route({ ...input, resumed: true }),
+  ).resolves.toEqual(route);
+});
+
+it.each([
+  ["example:task", "participants"],
+  ["agents", "thread"],
+])("leaves placement alone for %s with %s delivery", async (name, delivery) => {
+  const owner = keypair();
+  const event = eventDto(
+    message(owner, source.channelId, "Check this", 1700000001, [
+      ["e", source.root, "", "reply"],
+      ["p", agent],
+      ["buzz:subthread-audience", name, delivery],
+    ]),
+  );
+  const first = await setup();
+  await expect(
+    first.admissions.route({
+      ...request(event.id),
+      owner: owner.pubkey,
+      event,
+    }),
+  ).resolves.toBeUndefined();
+});
