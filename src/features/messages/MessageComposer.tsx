@@ -4831,21 +4831,27 @@ function Composer({
           followUp.text.length,
         );
       setError(undefined);
-      // A plugin's default addresses each new message: a follow-up that
-      // addresses no one is tagged for it again.
-      autoTagged.current =
-        pluginDefault && !followUp.recipients.length ? undefined : draftKey;
-      automaticTag.current = followUp.recipients.length
-        ? JSON.stringify(followUp)
-        : undefined;
-      // The typed draft that closed seeding is gone: the follow-up is this
-      // composer's own, settled for the message on screen like an edit, so a
-      // newer message of the viewer's seeds over it once it lands. The typed
-      // draft was not seeking, so the window is read here, not from render.
-      seedClosed.current = false;
-      viewerEdited.current = undefined;
-      const latest = threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
-      if (latest) seedApplied.current = seedKey(latest);
+      // A saved scheduled edit brings back the draft set aside for it, seed
+      // and all, so only a send of the draft settles the draft's seed.
+      if (!replaced) {
+        // A plugin's default addresses each new message: a follow-up that
+        // addresses no one is tagged for it again.
+        autoTagged.current =
+          pluginDefault && !followUp.recipients.length ? undefined : draftKey;
+        automaticTag.current = followUp.recipients.length
+          ? JSON.stringify(followUp)
+          : undefined;
+        // The typed draft that closed seeding is gone: the follow-up is this
+        // composer's own, settled for the message on screen like an edit, so
+        // a newer message of the viewer's seeds over it once it lands. The
+        // typed draft was not seeking, so the window is read here, not from
+        // render.
+        seedClosed.current = false;
+        viewerEdited.current = undefined;
+        const latest =
+          threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
+        if (latest) seedApplied.current = seedKey(latest);
+      }
       if (id) onSend?.(id);
       if (replaced) {
         // The edit never wrote the saved draft. The draft set aside for it

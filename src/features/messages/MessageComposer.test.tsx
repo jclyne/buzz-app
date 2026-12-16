@@ -10856,6 +10856,11 @@ it("saves a scheduled edit that comes to read exactly as the draft's prefill", a
   h.submit();
   await waitFor(() => expect(edit).toHaveBeenCalledOnce());
   expect(edit.mock.calls[0]?.[1]).toMatchObject({ content: "@Bea " });
+  // Saving brings back the draft set aside for the edit, still following the
+  // plugin's default.
+  await waitFor(() => expect(h.input()).toHaveValue("@Bea "));
+  defaults.answer(first.pubkey);
+  expect(h.input()).toHaveValue("@Honey ");
 });
 
 it.each([
