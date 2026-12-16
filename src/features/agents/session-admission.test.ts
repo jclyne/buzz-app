@@ -504,17 +504,23 @@ it("keeps plugin placement separate from host quiet sessions", async () => {
     tags: string[][] = [],
     author = owner,
     channel = source.channelId,
+    recipient = agent,
   ) => {
     const event = eventDto(
       message(author, channel, "Check", events.size + 1, [
         ["e", source.root, "", "root"],
         ["e", parent, "", "reply"],
-        ["p", agent],
+        ["p", recipient],
         ...tags,
       ]),
     );
     events.set(event.id, event);
-    return { ...request(event.id), event, owner: owner.pubkey };
+    return {
+      ...request(event.id),
+      agent: recipient,
+      event,
+      owner: owner.pubkey,
+    };
   };
   const quiet = [["buzz:subthread-audience", "agents", "participants"]];
   const read = async (_: AgentKey, id: string) => events.get(id);
@@ -522,6 +528,16 @@ it("keeps plugin placement separate from host quiet sessions", async () => {
   const ask = turn(source.root, quiet);
   const branch = { root: source.root, parent: ask.event.id };
   expect(await host.admissions.route(ask)).toEqual(branch);
+  const second = "c".repeat(64) as AgentKey;
+  const mentionSecond = () =>
+    turn(ask.event.id, [], owner, source.channelId, second);
+  expect(await host.admissions.route(mentionSecond())).toBeUndefined();
+  const secondAsk = turn(source.root, quiet, owner, source.channelId, second);
+  expect(await host.admissions.route(secondAsk)).toEqual({
+    root: source.root,
+    parent: secondAsk.event.id,
+  });
+  expect(await host.admissions.route(mentionSecond())).toBeUndefined();
   const plugin = turn(source.root, quiet);
   const task = { root: source.root, parent: plugin.event.id };
   const routed = await setup(

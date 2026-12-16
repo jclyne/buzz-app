@@ -60,16 +60,12 @@ type AdmissionRequest = Omit<
   "sessionKey" | "intent" | "association" | "adopted"
 >;
 
-function verifiedInvocation({
-  agent,
+function verifiedRecipients({
   event,
   owner,
   source,
   invocationId,
-}: Pick<
-  AdmissionRequest,
-  "agent" | "event" | "owner" | "source" | "invocationId"
->) {
+}: Pick<AdmissionRequest, "event" | "owner" | "source" | "invocationId">) {
   if (
     event?.kind !== 9 ||
     event.id !== invocationId ||
@@ -77,19 +73,30 @@ function verifiedInvocation({
     event.tags.some(([name]) => name === "relayed-from") ||
     !hasEventProof(event)
   )
-    return false;
+    return [];
   const thread = threadReference(event);
   const channels = event.tags.filter(([name]) => name === "h");
-  const recipient = pubkeyOf(agent);
-  return (
-    !!thread &&
-    thread.rootId === source.root &&
-    thread.rootId !== event.id &&
-    thread.parentId !== event.id &&
-    channels.length === 1 &&
-    channels[0]?.[1] === source.channelId &&
-    event.tags.some(([name, key]) => name === "p" && key === recipient)
+  if (
+    !thread ||
+    thread.rootId !== source.root ||
+    thread.rootId === event.id ||
+    thread.parentId === event.id ||
+    channels.length !== 1 ||
+    channels[0]?.[1] !== source.channelId
+  )
+    return [];
+  return event.tags.flatMap(([name, key]) =>
+    name === "p" && key && /^[0-9a-f]{64}$/.test(key) ? [key] : [],
   );
+}
+
+function verifiedInvocation(
+  input: Pick<
+    AdmissionRequest,
+    "agent" | "event" | "owner" | "source" | "invocationId"
+  >,
+) {
+  return verifiedRecipients(input).includes(pubkeyOf(input.agent));
 }
 
 export function hasInvocationIntent(
@@ -288,8 +295,14 @@ export function createSessionAdmissions(
       const audience = subthreadAudience(row);
       if (audience) {
         if (sessionBoundary(audience) !== "agents") return;
-        if (!verifiedInvocation({ ...input, event: row, invocationId: parent }))
+        const recipients = verifiedRecipients({
+          ...input,
+          event: row,
+          invocationId: parent,
+        });
+        if (!recipients.length)
           throw new Error("Cannot verify the quiet session for this reply.");
+        if (!recipients.includes(pubkeyOf(input.agent))) return;
         const saved = await storage.read(
           routeConversationKey(input.agent, input.harness, {
             channelId: input.source.channelId,
