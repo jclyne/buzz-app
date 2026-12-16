@@ -436,13 +436,15 @@ it("restores a quiet session for verified owner mentions under the request and i
   expect(pin).not.toHaveBeenCalled();
   read.mockResolvedValueOnce(answer).mockResolvedValueOnce(ask);
   expect(await retry.admissions.route(followUp)).toEqual(route);
-  const next = await setup({}, first.storage, async (_, id) =>
+  const declines = { route: async () => undefined };
+  const next = await setup(declines, first.storage, async (_, id) =>
     [ask, answer].find((e) => e.id === id),
   );
   expect(await next.admissions.route(input(reply(ask.id, 13)))).toEqual(route);
-  expect(await next.admissions.route(input(reply(answer.id, 14)))).toEqual(
-    route,
-  );
+  const nested = input(reply(answer.id, 14));
+  expect(await next.admissions.route(nested)).toEqual(route);
+  const restarted = await setup(declines, first.storage);
+  expect(await restarted.admissions.route(nested)).toEqual(route);
   const forged = await setup({}, first.storage, async () => ({ ...answer }));
   expect(
     await forged.admissions.route(input(reply(answer.id, 15))),

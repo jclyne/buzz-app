@@ -450,6 +450,15 @@ export function createSessionAdmissions(
             })
           : undefined;
       check(input.signal);
+      // An untagged follow-up inherits its quiet placement only on the
+      // first attempt. On retry the saved opener identifies built-in routes
+      // even when a matching plugin declines to place the invocation.
+      if (savedRoute && !routed && !marked && !quiet) {
+        const opener = await storage.read(conversationKey(savedRoute.parent));
+        check(input.signal);
+        if (opener && parse<{ quiet?: boolean }>(opener)?.quiet === true)
+          quiet = savedRoute;
+      }
       // A prepare-only router can record admission after we pinned the quiet
       // route. Its receipt does not turn that route into legacy placement.
       const route =
