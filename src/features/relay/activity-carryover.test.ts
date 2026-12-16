@@ -409,3 +409,47 @@ it("drops a mark the final plan pass reflected, and keeps one made after it", as
   ]);
   c.dispose();
 });
+
+it("plans again when mutes change while the plan awaits I/O", async () => {
+  const { relay, store } = makeStore([
+    conversationRow(CHANNEL, { unread: true }),
+  ]);
+  await store.sync();
+  relay.write(applied(1)); // carry_unread from the second plan
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+
+  let muted = new Set<string>([CHANNEL]);
+  const plannedWith: string[][] = [];
+  let resolveFirst: ((res: CarryoverPlanResult) => void) | undefined;
+  const source = {
+    ...makeSource({ channels: [{ id: CHANNEL, dm: false }] }),
+    muted: () => new Set(muted),
+    planCarryover: ({ muted: planned }: { muted: ReadonlySet<string> }) => {
+      plannedWith.push([...planned]);
+      if (plannedWith.length > 1)
+        return Promise.resolve<CarryoverPlanResult>({
+          kind: "ready",
+          targets: [{ channelId: CHANNEL }],
+        });
+      return new Promise<CarryoverPlanResult>((resolve) => {
+        resolveFirst = resolve;
+      });
+    },
+  } satisfies CarryoverSource;
+  const { carryover: c } = start(source, store);
+  store.settleMutes();
+  const runP = c.run();
+  await vi.waitFor(() => expect(resolveFirst).toBeDefined());
+  // Unmuted while the first plan is fetching: its verdict (muted, so not
+  // carried) is stale and must not complete the move.
+  muted = new Set();
+  void c.run();
+  resolveFirst?.({ kind: "ready", targets: [] });
+  await runP;
+  await vi.waitFor(() => expect(store.isCarried).toBe(true));
+  expect(plannedWith).toEqual([[CHANNEL], []]);
+  expect(relay.writes().map((w) => w.body)).toEqual([
+    { intents: [{ type: "carry_unread", target: { channel_id: CHANNEL } }] },
+  ]);
+  c.dispose();
+});

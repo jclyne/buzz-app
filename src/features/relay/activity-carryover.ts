@@ -304,6 +304,9 @@ function readyMutes(
   return mutes.muted();
 }
 
+const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string> | undefined) =>
+  !!b && a.size === b.size && [...a].every((id) => b.has(id));
+
 type MoveOutcome = { kind: "done" } | { kind: "retry"; retryAfterMs: number };
 
 type PendingMove = {
@@ -352,6 +355,9 @@ async function move(
       .catch(() => ({ kind: "retry" as const }));
     if (isClosed() || plan.kind === "wait") return { kind: "done" };
     if (plan.kind === "retry") return { kind: "retry", retryAfterMs: 0 };
+    // The plan read mutes as they were when it started; a mute change while it
+    // awaited I/O re-runs it (the change itself triggers the next attempt).
+    if (!sameSet(muted, mutes.muted())) return { kind: "done" };
     pending.heldCursor = heldCursor;
     const targets = plan.targets.filter((target) =>
       isValidActivityChannelId(target.channelId),
