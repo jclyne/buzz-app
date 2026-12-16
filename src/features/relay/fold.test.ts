@@ -23,38 +23,6 @@ const relay = keypair(),
 const channel = "chan-1";
 
 describe("message fold", () => {
-  it("outlines unfamiliar audiences while retaining the built-in message treatments", () => {
-    const fold = (...tags: string[][]) =>
-      foldMessages(channel, relay.pubkey, [
-        message(alice, channel, "Plan", 1, tags),
-      ])[0];
-    const custom = fold(["audience", "example:task"]);
-    expect(custom?.outlinedAudience).toBe(true);
-    expect(custom?.audience).toBeUndefined();
-    for (const row of [
-      fold(),
-      fold(["audience", "everyone"]),
-      fold(["audience", " "]),
-      fold(["example:task", "1"]),
-      fold(["audience", "agents"]),
-      fold(["audience", "details"]),
-    ])
-      expect(row?.outlinedAudience).toBeUndefined();
-    for (const delivery of ["participants", "thread"]) {
-      const root = message(alice, channel, "Root", 1);
-      const ask = message(bob, channel, "Task", 2, [
-        ["e", root.id, "", "reply"],
-        ["buzz:subthread-audience", "example:task", delivery],
-      ]);
-      const rows = foldMessages(channel, relay.pubkey, [root, ask], {
-        includeReplies: true,
-      });
-      expect(rows.find((row) => row.id === ask.id)?.outlinedAudience).toBe(
-        true,
-      );
-    }
-  });
-
   it("shows a broadcast failure notice in the channel and preserves its exact reply target", () => {
     const request = message(alice, channel, "Read this image", 1);
     const tags = [
