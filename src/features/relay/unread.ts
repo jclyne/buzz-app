@@ -1008,6 +1008,7 @@ export function createUnread({
   // replies to one parent.
   const own = new Map<string, string>();
   const joined = new Set<string>();
+  const joinedBranches = new Set<string>();
   // `channel:root` of every thread the viewer wrote or replied in, from
   // retained messages and lookup witnesses: the automatic follow.
   const ownThreads = new Set<string>();
@@ -1103,7 +1104,7 @@ export function createUnread({
     const parentId = reference?.parentId;
     if (event.pubkey === viewer) {
       own.set(event.id, channel);
-      ownThreads.add(conversationKey(channel, reference?.rootId ?? event.id));
+      joinThread(event, channel, reference?.rootId);
       if (parentId) {
         joined.add(`${channel}:${parentId}`);
         // A later reply of the viewer outlives the window that showed it.
@@ -1163,6 +1164,7 @@ export function createUnread({
     referenced.clear();
     own.clear();
     joined.clear();
+    joinedBranches.clear();
     ownThreads.clear();
     for (const event of events.values()) {
       markReferenced(event);
@@ -1189,13 +1191,7 @@ export function createUnread({
     for (const { channelId, evidence } of lookups.values()) {
       const event =
         evidence === undefined ? undefined : witnesses.get(evidence);
-      if (event)
-        ownThreads.add(
-          conversationKey(
-            channelId,
-            threadReference(event)?.rootId ?? event.id,
-          ),
-        );
+      if (event) joinThread(event, channelId, threadReference(event)?.rootId);
     }
   }
   function deleted(event: RelayEvent): boolean {
@@ -1256,31 +1252,46 @@ export function createUnread({
     threadRootId === undefined
       ? undefined
       : choices().get(conversationKey(channelId, threadRootId));
-  // Following the root alone doesn't subscribe someone to a quiet branch.
-  // Direct mentions, broadcasts and DMs keep their usual delivery semantics.
-  const quietBranch = (entry: Evidence) => {
-    if (!entry.parentId || entry.broadcast || entry.mentioned) return undefined;
-    let current: RelayEvent | undefined = entry.event;
-    let participating = false;
+  // Resolve the same nearest branch for the viewer's replies and incoming
+  // messages. A nested reply joins siblings too, up to a delivery override.
+  function quietBranchRoot(event: RelayEvent, channel: string, rootId: string) {
+    let current: RelayEvent | undefined = event;
     for (let depth = 0; current && depth < 32; depth++) {
       const reference = threadReference(current);
       if (
-        !reference ||
-        reference.rootId !== entry.threadRootId ||
-        channelOf(current) !== entry.channelId ||
+        reference?.rootId !== rootId ||
+        channelOf(current) !== channel ||
         !contentKind(current)
       )
         break;
-      participating ||=
-        current.pubkey === viewer ||
-        joined.has(conversationKey(entry.channelId, current.id));
       const audience = subthreadAudience(current);
       if (audience)
-        return audience.delivery === "participants" ? participating : undefined;
+        return audience.delivery === "participants" ? current : undefined;
       if (reference.parentId === reference.rootId) break;
       current = structural(reference.parentId);
     }
     return undefined;
+  }
+  function joinThread(event: RelayEvent, channel: string, rootId?: string) {
+    ownThreads.add(conversationKey(channel, rootId ?? event.id));
+    if (!rootId) return;
+    const branch = quietBranchRoot(event, channel, rootId);
+    if (branch) joinedBranches.add(conversationKey(channel, branch.id));
+  }
+  // Following the root alone doesn't subscribe someone to a quiet branch.
+  const quietBranch = (entry: Evidence) => {
+    if (!entry.threadRootId || entry.broadcast || entry.mentioned)
+      return undefined;
+    const branch = quietBranchRoot(
+      entry.event,
+      entry.channelId,
+      entry.threadRootId,
+    );
+    return (
+      branch &&
+      (branch.pubkey === viewer ||
+        joinedBranches.has(conversationKey(entry.channelId, branch.id)))
+    );
   };
   /** The reply is in a conversation the viewer is part of in its own channel:
    * the viewer follows its thread, or (without an explicit choice) wrote or

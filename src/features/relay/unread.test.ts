@@ -8940,4 +8940,17 @@ it("keeps a quiet branch off the parent follow while counting the requester's an
   for (const row of [own, normal, shared])
     expect(attention(row)).toMatchObject({ category: "thread", unread: true });
   expect(attention(ping)).toMatchObject({ category: "mention", unread: true });
+
+  const join = message(h.viewer, "room", "Following up", 20, [
+    ["e", root.id, "", "root"],
+    ["e", answer.id, "", "reply"],
+  ]);
+  const sibling = reply(other.id, 21);
+  const unrelated = ask(h.alice, 22);
+  h.emit([join, sibling, unrelated]);
+  expect(attention(sibling)).toMatchObject({
+    category: "thread",
+    unread: true,
+  });
+  expect(attention(unrelated).unread).toBe(false);
 });
