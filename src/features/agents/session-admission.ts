@@ -74,6 +74,7 @@ function verifiedInvocation({
     event?.kind !== 9 ||
     event.id !== invocationId ||
     event.pubkey !== owner ||
+    event.tags.some(([name]) => name === "relayed-from") ||
     !hasEventProof(event)
   )
     return false;
@@ -185,25 +186,41 @@ const keyFor = (agent: AgentKey, harness: string, source: AgentSessionSource) =>
 const savedKey = (sessionKey: string) =>
   SESSION_ADMISSION_PREFIX + JSON.stringify(["session", sessionKey]);
 
+const routeConversationPrefix = (
+  agent: AgentKey,
+  harness: string,
+  channel: string,
+) =>
+  SESSION_ADMISSION_PREFIX +
+  JSON.stringify(["route-conversation", agent, harness, channel]).slice(0, -1) +
+  ",";
+
 const routeConversationKey = (
   agent: AgentKey,
   harness: string,
   source: AgentSessionSource,
 ) =>
-  SESSION_ADMISSION_PREFIX +
-  JSON.stringify([
-    "route-conversation",
-    agent,
-    harness,
-    source.channelId,
-    source.root,
-  ]);
+  routeConversationPrefix(agent, harness, source.channelId) +
+  JSON.stringify(source.root ?? null) +
+  "]";
+
+function quietRoute(text: string | null, root: string, parent: string) {
+  if (!text) return;
+  const saved = parse<{ quiet?: boolean }>(text);
+  if (saved?.quiet !== true) return;
+  const route = checkedRoute(saved);
+  if (route.root === root && route.parent === parent) return route;
+}
 
 /** Logical lifetimes survive harness reconnects. Each invocation keeps its own key. */
 export function createSessionAdmissions(
   root: Context,
   storage: AgentStore,
-  ancestor?: (agent: AgentKey, id: string) => Promise<RelayEvent | undefined>,
+  ancestor?: (
+    agent: AgentKey,
+    id: string,
+    signal: AbortSignal,
+  ) => Promise<RelayEvent | undefined>,
 ) {
   const routers = createContributions<AgentSessionRouter>(root);
   const pending = new Map<string, Promise<Saved | undefined>>();
@@ -225,13 +242,7 @@ export function createSessionAdmissions(
     channelId: string,
     root: string,
   ) {
-    const prefix =
-      SESSION_ADMISSION_PREFIX +
-      JSON.stringify(["route-conversation", agent, harness, channelId]).slice(
-        0,
-        -1,
-      ) +
-      ",";
+    const prefix = routeConversationPrefix(agent, harness, channelId);
     return routeRoots(prefix, () => {
       const roots = new Set<string>();
       for (const key of storage.keys()) {
@@ -258,7 +269,7 @@ export function createSessionAdmissions(
     )
       return;
     for (let depth = 0; parent && parent !== rootId && depth < 32; depth++) {
-      const row = await ancestor(input.agent, parent);
+      const row = await ancestor(input.agent, parent, input.signal);
       check(input.signal);
       if (!row)
         throw new Error(
@@ -276,24 +287,21 @@ export function createSessionAdmissions(
         return;
       const audience = subthreadAudience(row);
       if (audience) {
-        if (
-          sessionBoundary(audience) !== "agents" ||
-          !verifiedInvocation({ ...input, event: row, invocationId: parent })
-        )
-          return;
+        if (sessionBoundary(audience) !== "agents") return;
+        if (!verifiedInvocation({ ...input, event: row, invocationId: parent }))
+          throw new Error("Cannot verify the quiet session for this reply.");
         const saved = await storage.read(
           routeConversationKey(input.agent, input.harness, {
             channelId: input.source.channelId,
             root: parent,
           }),
         );
-        if (!saved) return;
-        const route = checkedRoute(parse<unknown>(saved));
-        if (route.root === rootId && route.parent === parent) return route;
-        return;
+        return quietRoute(saved, rootId, parent);
       }
       parent = thread.parentId;
     }
+    if (parent && parent !== rootId)
+      throw new Error("The reply chain is too deep to identify the session.");
   }
   return {
     controlSource(
@@ -331,11 +339,7 @@ export function createSessionAdmissions(
       const receipt = storage.get(
         routeConversationKey(agent, harness, candidate),
       );
-      if (!receipt) return source;
-      const saved = checkedRoute(parse<unknown>(receipt));
-      return saved.root === source.root && saved.parent === branch
-        ? candidate
-        : source;
+      return quietRoute(receipt, source.root, branch) ? candidate : undefined;
     },
     routed(agent: AgentKey, harness: string, source: AgentSessionSource) {
       return (
@@ -425,23 +429,24 @@ export function createSessionAdmissions(
         !audience && !nativePlacement && !savedRoute && event && root
           ? () => quietAncestor(input, event, root)
           : undefined;
-      if (!marked && inherit) {
-        quiet = await inherit();
-        check(input.signal);
-      }
       if (nativePlacement && !savedRoute && !marked && !quiet) return;
       const candidates = routers
         .snapshot()
         .filter(
           (router) => router.route && (!marked || router.invocationIntent),
         );
-      if (!candidates.length && !marked && !quiet) return savedRoute;
+      if (!candidates.length && !marked && !quiet && !inherit)
+        return savedRoute;
       await Promise.all(candidates.map((router) => router.ready()));
       check(input.signal);
       const matches = candidates.filter((router) => router.matches(input));
       if (matches.length > 1)
         throw new Error("More than one plugin routes this conversation");
       const router = matches[0];
+      if (!router && !marked && inherit) {
+        quiet = await inherit();
+        check(input.signal);
+      }
       if (!router && (marked || !quiet)) {
         if (marked)
           throw new Error(
@@ -468,17 +473,16 @@ export function createSessionAdmissions(
             })
           : undefined;
       check(input.signal);
-      // A signed intent gives the plugin first choice. If it declines,
+      // Give a matching router first choice. If it declines,
       // the host still owns placement under an existing quiet request.
-      if (marked && !routed && legacy === null && inherit) {
+      if (router && !routed && legacy === null && inherit) {
         quiet = await inherit();
         check(input.signal);
       }
       if (savedRoute && !routed && !quiet) {
         const opener = await storage.read(conversationKey(savedRoute.parent));
         check(input.signal);
-        if (opener && parse<{ quiet?: boolean }>(opener)?.quiet === true)
-          quiet = savedRoute;
+        quiet = quietRoute(opener, savedRoute.root, savedRoute.parent);
       }
       // A prepare-only router can record admission after we pinned the quiet
       // route. Its receipt does not turn that route into legacy placement.
@@ -486,10 +490,6 @@ export function createSessionAdmissions(
         routed ??
         (quiet && savedRoute) ??
         (legacy === null ? quiet : undefined);
-      if (quiet && route && route.parent !== quiet.parent)
-        throw new Error(
-          "The agent is already routed to a different subthread.",
-        );
       if (router && !routers.snapshot().includes(router))
         throw new Error("The conversation router changed");
       const placement = route === undefined ? undefined : checkedRoute(route);
@@ -521,9 +521,7 @@ export function createSessionAdmissions(
       await storage.add(
         conversationKey(accepted.parent),
         JSON.stringify(
-          quiet && (!marked || !routed)
-            ? { ...accepted, quiet: true }
-            : accepted,
+          quiet && !routed ? { ...accepted, quiet: true } : accepted,
         ),
       );
       return turnContext

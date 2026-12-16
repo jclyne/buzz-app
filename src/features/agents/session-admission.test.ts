@@ -495,3 +495,81 @@ it.each([
     }),
   ).resolves.toBeUndefined();
 });
+
+it("keeps plugin placement separate from host quiet sessions", async () => {
+  const owner = keypair();
+  const events = new Map<string, ReturnType<typeof eventDto>>();
+  const turn = (
+    parent: string,
+    tags: string[][] = [],
+    author = owner,
+    channel = source.channelId,
+  ) => {
+    const event = eventDto(
+      message(author, channel, "Check", events.size + 1, [
+        ["e", source.root, "", "root"],
+        ["e", parent, "", "reply"],
+        ["p", agent],
+        ...tags,
+      ]),
+    );
+    events.set(event.id, event);
+    return { ...request(event.id), event, owner: owner.pubkey };
+  };
+  const quiet = [["buzz:subthread-audience", "agents", "participants"]];
+  const read = async (_: AgentKey, id: string) => events.get(id);
+  const host = await setup({}, memoryStorage(), read);
+  const ask = turn(source.root, quiet);
+  const branch = { root: source.root, parent: ask.event.id };
+  expect(await host.admissions.route(ask)).toEqual(branch);
+  const plugin = turn(source.root, quiet);
+  const task = { root: source.root, parent: plugin.event.id };
+  const routed = await setup(
+    { invocationIntent: () => true, route: async () => task },
+    host.storage,
+    read,
+  );
+  expect(await routed.admissions.route(plugin)).toEqual(task);
+  const marked = turn(source.root, [
+    ...quiet,
+    ["buzz:invocation-intent", "1", agent],
+  ]);
+  expect(await routed.admissions.route(marked)).toEqual(task);
+  expect(await host.admissions.route(turn(plugin.event.id))).toBeUndefined();
+  expect(
+    host.admissions.controlSource(agent, ask.harness, source, plugin.event.id),
+  ).toBeUndefined();
+  const answer = turn(ask.event.id);
+  events.set(answer.event.id, { ...answer.event });
+  expect(await host.admissions.route(turn(answer.event.id))).toBeUndefined();
+  const wrong = turn(source.root, quiet);
+  await host.storage.set(
+    "buzz.agents.session-admission.v1:" +
+      JSON.stringify([
+        "route-conversation",
+        agent,
+        ask.harness,
+        source.channelId,
+        wrong.event.id,
+      ]),
+    JSON.stringify({ ...branch, quiet: true }),
+  );
+  expect(await host.admissions.route(turn(wrong.event.id))).toBeUndefined();
+  const other = turn(ask.event.id, quiet, keypair());
+  await expect(host.admissions.route(turn(other.event.id))).rejects.toThrow(
+    /verify/,
+  );
+  expect(
+    host.admissions.controlSource(agent, ask.harness, source, other.event.id),
+  ).toBeUndefined();
+  const forwarded = turn(source.root, [...quiet, ["relayed-from", agent]]);
+  expect(await host.admissions.route(forwarded)).toBeUndefined();
+  expect(
+    await host.admissions.route(turn(ask.event.id, [], keypair())),
+  ).toBeUndefined();
+  const foreign = turn(ask.event.id, [], owner, "different");
+  expect(await host.admissions.route(turn(foreign.event.id))).toBeUndefined();
+  let parent = ask.event.id;
+  for (let i = 0; i < 32; i++) parent = turn(parent).event.id;
+  await expect(host.admissions.route(turn(parent))).rejects.toThrow(/deep/);
+});

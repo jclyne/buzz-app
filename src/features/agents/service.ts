@@ -1158,10 +1158,10 @@ export class AgentsService extends Service implements Agents {
     this.sessionAdmissions = createSessionAdmissions(
       ctx,
       executionStorage(storage),
-      async (key, id) => {
+      async (key, id, signal) => {
         const agent = this.agent(key);
         if (!agent) return;
-        const event = await this.readParent(agent, id);
+        const event = await this.readParent(agent, id, signal);
         return event && (hasEventProof(event) ? event : eventDto(event));
       },
     );
@@ -4349,18 +4349,27 @@ export class AgentsService extends Service implements Agents {
     this.notify();
   }
   // Bound parent reads so one stuck lookup cannot hold up later mentions.
-  private async readParent(agent: Agent, parent: string) {
+  private async readParent(agent: Agent, parent: string, signal?: AbortSignal) {
     if (!this.native) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    signal?.throwIfAborted();
+    let abort: (() => void) | undefined;
     const [event] = await Promise.race([
       this.native.query(agent, [{ ids: [parent], limit: 1 }]),
       new Promise<never>((_, reject) => {
+        if (signal) {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+        }
         timer = setTimeout(
           () => reject(new Error("The parent lookup timed out")),
           PARENT_LOOKUP_MS,
         );
       }),
-    ]).finally(() => clearTimeout(timer));
+    ]).finally(() => {
+      clearTimeout(timer);
+      if (abort) signal?.removeEventListener("abort", abort);
+    });
     return event;
   }
   /** The event's surroundings for the classifier, from what the app knows. */
