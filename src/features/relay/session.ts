@@ -3843,6 +3843,9 @@ export function createRelaySession(
       relayActivity && activityMode !== "off"
         ? {
             mode: activityMode,
+            get carried() {
+              return relayActivity.isCarried;
+            },
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
           }

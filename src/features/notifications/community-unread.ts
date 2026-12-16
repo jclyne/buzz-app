@@ -42,6 +42,7 @@ function relayPublication(
   known: boolean,
 ): { value: CommunityUnread | undefined } | undefined {
   if (session.relayActivity?.mode !== "on") return;
+  if (session.relayActivity.carried === false) return;
   const state = session.relayActivity.snapshot();
   const counted = relayCommunityUnread(state);
   return (

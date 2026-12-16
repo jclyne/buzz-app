@@ -810,6 +810,35 @@ it("on /buzz/v1, an unloaded list or no totals leave the NIP-RS count", () => {
   expect(relayCommunityUnread(relayState(null))).toBe(undefined);
 });
 
+it("a session on /buzz/v1 waits for carryover before publishing relay totals and switches once carried", () => {
+  const fake = fakeSession();
+  const changes = signal();
+  let carried = false;
+  let state = relayState(relayTotals());
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      get carried() {
+        return carried;
+      },
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  const published = observe(fake);
+  fake.join("a");
+  fake.set("a", { observedCount: 1, attentionCount: 2 });
+  // While carryover is still running (`carried: false`), keep publishing NIP-RS
+  // totals instead of the relay's initial zero totals.
+  expect(published()).toEqual({ unread: true, attention: 2 });
+
+  // Once carryover finishes and notifies subscribers, switch to relay totals.
+  carried = true;
+  state = relayState(relayTotals({ dm: 1 }));
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 1 });
+});
+
 it("a session on /buzz/v1 publishes from its totals and follows their changes", () => {
   const fake = fakeSession();
   const changes = signal();
