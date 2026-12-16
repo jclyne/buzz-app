@@ -16,6 +16,7 @@ import {
   clearRegistration,
   type RegistrationIntent,
 } from "../agents/registration";
+import { SharedAttestationError } from "../agents/shared-attestation";
 import { sessionTarget, type BuilderlabSession } from "../session";
 
 const PREFIX = "buzz.builderlab.adapter-identity.v1:";
@@ -122,6 +123,24 @@ export function builderlabType(
       stop();
     }
   }
+  /** The community relay's key, when `community` is the one in view and its
+   * relay lets hosted agents be shared: the key signs a shared agent's
+   * receipts. */
+  function sharingRelay(community: string) {
+    const current = relay.snapshot();
+    const origin = current.origin;
+    if (
+      current.status !== "ready" ||
+      !origin ||
+      !current.session.groups ||
+      !current.session.workflowAuthority ||
+      new URL(origin).host !== new URL(community).host
+    )
+      throw new Error(
+        "Shared agents aren't available here. Open the agent's community and try again.",
+      );
+    return current.session.workflowAuthority;
+  }
   async function validateCreation(config: unknown, signal: AbortSignal) {
     await session.ensureSignedIn(signal);
     const catalog = await client.modelCatalog(signal);
@@ -152,7 +171,7 @@ export function builderlabType(
       instructions:
         carry.instructions ?? (saved as CreationConfig).instructions,
     }),
-    ...createCreationFields(client, session),
+    ...createCreationFields(client, session, relay),
     CreateAction: createCreationAction(session),
     ProfileActions: createProfileActions(session),
     tabs: [
@@ -176,18 +195,21 @@ export function builderlabType(
       },
     ],
     remote: {
-      provision: ({ name, picture, config, signal }) =>
+      provision: ({ name, picture, community, config, signal }) =>
         pinned(signal, async (signal) => {
-          await validateCreation(config, signal);
+          const { shared } = await validateCreation(config, signal);
+          if (shared) sharingRelay(community);
           const agent = await client.register(
             name,
             signal,
             ({ pubkey, id }, intent) => remember(pubkey, id, intent),
             picture,
+            shared ? community : undefined,
           );
           return {
             pubkey: agent.pubkey,
             ...(agent.picture ? { picture: agent.picture } : {}),
+            ...(agent.shared ? { shared: true as const } : {}),
           };
         }),
       activate: ({ pubkey, auth, community, config, signal }) =>
@@ -203,6 +225,34 @@ export function builderlabType(
           // provision.
           if (saved?.registration) clearRegistration(saved.registration);
           await client.activate(pubkey, auth, community, signal);
+          if (draft) await client.configure(pubkey, draft, signal);
+        }),
+      activateShared: ({ pubkey, community, config, signal }) =>
+        pinned(signal, async (signal) => {
+          await session.ensureSignedIn(signal);
+          const saved = identity(pubkey);
+          const draft =
+            config === undefined
+              ? undefined
+              : await validateCreation(config, signal);
+          // Its registration stays until Beekeeper has ended the setup: a
+          // retry before then recovers the same agent.
+          try {
+            await client.activateShared(
+              pubkey,
+              sharingRelay(community),
+              signal,
+            );
+          } catch (error) {
+            if (
+              saved?.registration &&
+              error instanceof SharedAttestationError &&
+              error.terminal
+            )
+              clearRegistration(saved.registration);
+            throw error;
+          }
+          if (saved?.registration) clearRegistration(saved.registration);
           if (draft) await client.configure(pubkey, draft, signal);
         }),
       profile: ({ signal, ...profile }) =>

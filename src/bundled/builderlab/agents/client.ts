@@ -1,4 +1,8 @@
 import { transientStatus } from "../../../features/relay/errors";
+import {
+  readSharedAttestation,
+  SHARED_AGENT_NOT_READY,
+} from "./shared-attestation";
 import { terminalOutcome } from "../../../features/agents/observer";
 import { retryRead } from "../../../features/relay/read-retry";
 import { invoke } from "@tauri-apps/api/core";
@@ -34,6 +38,8 @@ export type RemoteAgent = Readonly<{
   pubkey: string;
   status: "Active" | "Unattested" | "Revoked" | "Unknown";
   createdAt?: number;
+  /** One its owner shares with groups, rather than keeps for themself. */
+  shared?: true;
   instructions?: string;
   modelId?: string;
   reasoningEffort?: string;
@@ -420,7 +426,33 @@ export function createAgentClient(
         }). Retry setup in Agents.`,
       );
   }
+  /** Has Beekeeper make the shared agent's two groups and bind it to them.
+   * The owner signs nothing. Resolves once the agent is ACTIVE and both
+   * receipts are `relay`'s; a 503 says the setup is still going. */
+  async function activateShared(
+    pubkey: string,
+    relay: string | undefined,
+    signal: AbortSignal,
+  ) {
+    await link(signal);
+    let attested: Record<string, unknown>;
+    try {
+      attested = await request(
+        "attest-agent",
+        { agent_pubkey: pubkey },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof Error && "status" in error && error.status === 503)
+        throw Object.assign(new Error(SHARED_AGENT_NOT_READY), {
+          status: 503,
+        });
+      throw error;
+    }
+    return readSharedAttestation(attested, pubkey, relay);
+  }
   return {
+    activateShared,
     /** Reads only terminal outcomes for exact tasks in the owner's agent session. */
     async turnStatus(
       sessionId: string,
@@ -738,6 +770,8 @@ export function createAgentClient(
         intent: RegistrationIntent,
       ) => void,
       picture?: string,
+      /** The `wss://` community of a shared agent, which Beekeeper owns. */
+      shared?: string,
     ): Promise<RemoteAgent & Readonly<{ picture?: string }>> {
       signal.throwIfAborted();
       const agentName = name.trim();
@@ -746,11 +780,13 @@ export function createAgentClient(
       const { account } = credential;
       // The server this account is on, read with it.
       check(credential, signal);
+      const sharedHost = shared ? communityHost(shared) : undefined;
       const intent = registrationIntent(
         sessionTarget(session),
         account.subject,
         agentName,
         picture,
+        sharedHost,
       );
       let result: Record<string, unknown>;
       try {
@@ -760,6 +796,13 @@ export function createAgentClient(
             agent_name: agentName,
             ...(intent.picture ? { agent_picture_url: intent.picture } : {}),
             idempotency_key: intent.key,
+            ...(sharedHost
+              ? {
+                  runtime: "AGENT_RUNTIME_KGOOSE",
+                  shared: true,
+                  community: sharedHost,
+                }
+              : {}),
           },
           signal,
         );
@@ -813,6 +856,7 @@ export function createAgentClient(
         name: agentName,
         pubkey: result.agent_pubkey,
         status: "Unattested",
+        ...(sharedHost ? { shared: true as const } : {}),
       };
       // Hosted provisioning keeps replay until Agents has durably saved setup.
       check(credential, signal);
@@ -856,6 +900,7 @@ export function createAgentClient(
           pubkey: row.agent_pubkey,
           status: agentStatus(row.status),
           ...(createdAt === undefined ? {} : { createdAt }),
+          ...(row.shared === true ? { shared: true as const } : {}),
           instructions: row.agent_instructions ?? "",
           ...(typeof row.model_id === "string"
             ? { modelId: row.model_id }

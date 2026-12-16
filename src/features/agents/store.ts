@@ -704,6 +704,8 @@ export type Unfinished = Readonly<{
   picture?: string;
   /** Provider-owned creation settings, retained only until setup succeeds. */
   config?: unknown;
+  /** The provider owns it, so its owner signs nothing to finish its setup. */
+  shared?: true;
 }>;
 export const UNFINISHED_KEY = "buzz.agents.unfinished.v1";
 
@@ -737,6 +739,7 @@ export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
               ? { picture: agent.picture }
               : {}),
             ...(agent.config !== undefined ? { config: agent.config } : {}),
+            ...(agent.shared === true ? { shared: true as const } : {}),
           },
         ]
       : [],

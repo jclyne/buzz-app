@@ -1355,7 +1355,9 @@ export type AgentType<Config = unknown> = {
  * must be safe to repeat. `community` is the agent's `wss://` community. */
 export type RemoteAgentType = Readonly<{
   /** Makes the agent and resolves with its pubkey and the picture it was
-   * made with, which a retried creation keeps. Not yet its owner's. */
+   * made with, which a retried creation keeps. Not yet its owner's. A shared
+   * agent is the provider's own, so its owner signs nothing for it: it says
+   * `shared`, and `activateShared` finishes it. */
   provision(
     input: Readonly<{
       name: string;
@@ -1365,7 +1367,7 @@ export type RemoteAgentType = Readonly<{
       config?: unknown;
       signal: AbortSignal;
     }>,
-  ): Promise<Readonly<{ pubkey: string; picture?: string }>>;
+  ): Promise<Readonly<{ pubkey: string; picture?: string; shared?: true }>>;
   /** Hands over the owner's attestation (NIP-OA), which the agent attaches to
    * what it signs. The provider publishes its profile with the name and
    * picture it was made with, and starts it. */
@@ -1375,6 +1377,17 @@ export type RemoteAgentType = Readonly<{
       name: string;
       community: string;
       auth: NipOaAuthorization;
+      config?: unknown;
+      signal: AbortSignal;
+    }>,
+  ): Promise<void>;
+  /** Activates an agent `provision` made `shared`, which its owner signs
+   * nothing for. Without it, a provider cannot make shared agents. */
+  activateShared?(
+    input: Readonly<{
+      pubkey: string;
+      name: string;
+      community: string;
       config?: unknown;
       signal: AbortSignal;
     }>,

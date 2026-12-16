@@ -50,6 +50,8 @@ import {
   resetModelRoutesForTests,
   setModelRouters,
 } from "../../features/agents/model-routes";
+import { createCreationFields } from "../builderlab/adapter-type/Create";
+import type { RelayData } from "../../features/relay/service";
 import { AgentCreateDialog } from "./AgentCreateDialog";
 import { Select } from "../../shared/design-system/ui/Select";
 
@@ -1148,6 +1150,54 @@ it("groups remote and local harnesses", async () => {
   ).toBeInTheDocument();
   await user.click(within(localGroup).getByRole("option", { name: "Notes" }));
   expect(harness).toHaveTextContent(/^Notes$/);
+});
+
+it("offers the choice of who can use an agent only for the Builderlab harness, where the community shares agents", async () => {
+  const snapshot = {
+    status: "ready",
+    generation: 1,
+    session: { groups: true },
+  };
+  const { Create } = createCreationFields(
+    {} as never,
+    {} as never,
+    {
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+    } as unknown as RelayData,
+  );
+  const builderlab = {
+    ...remoteEcho,
+    Create,
+    defaults: () => ({ config: { instructions: "" } }),
+  } as unknown as RegisteredAgentType;
+  const { agents, dialog, user } = setup([builderlab, notes]);
+  expect(
+    within(dialog).getByRole("radiogroup", { name: "Who can use it?" }),
+  ).toBeInTheDocument();
+  await user.click(within(dialog).getByRole("combobox", { name: "Harness" }));
+  await user.click(await screen.findByRole("option", { name: "Notes" }));
+  expect(
+    within(dialog).queryByRole("radiogroup", { name: "Who can use it?" }),
+  ).not.toBeInTheDocument();
+  await user.click(within(dialog).getByRole("combobox", { name: "Harness" }));
+  await user.click(await screen.findByRole("option", { name: "Builderlab" }));
+  await user.click(
+    within(dialog).getByRole("radio", { name: /People you share it with/ }),
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  await user.click(createButton());
+  await user.click(
+    within(
+      screen.getByRole("dialog", { name: "Meet your remote agent" }),
+    ).getByRole("button", { name: "Let’s go" }),
+  );
+  expect(agents.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "test/echo",
+      config: { instructions: "", shared: true },
+    }),
+  );
 });
 
 it("asks for a source's pick, then introduces and creates with it as an upload", async () => {

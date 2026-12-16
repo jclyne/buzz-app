@@ -143,7 +143,9 @@ function AgentList({
                   label: agent.name,
                   ...(agentState(agent) === "Needs setup"
                     ? { note: "Needs setup" }
-                    : {}),
+                    : agent.shared
+                      ? { note: "Shared" }
+                      : {}),
                 })),
               }
             : { kind: "empty" }
@@ -331,6 +333,7 @@ function AgentRow({
         detail={
           <>
             {agent.modelId ?? "No model selected"} · {state}
+            {agent.shared ? " · Shared" : ""}
           </>
         }
         status={saved ? "In Agents" : undefined}

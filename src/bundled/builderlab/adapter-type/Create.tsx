@@ -9,6 +9,10 @@ import {
 import { AgentInstructions } from "../../../features/agents/AgentInstructions";
 import { ModelFamilyMenu } from "../../../features/agents/ModelFamilyMenu";
 import type { AgentCreateProps } from "../../../features/agents/service";
+import { useRelayConnection } from "../../../features/relay/react";
+import type { RelayData } from "../../../features/relay/service";
+import { Field } from "../../../shared/design-system/ui/Field";
+import { Radio, RadioGroup } from "../../../shared/design-system/ui/RadioGroup";
 import { focusWithKeyboard } from "../../../shared/design-system/useKeyboardFocusVisibility";
 import { Button } from "../../../shared/design-system/ui/Button";
 import { Select } from "../../../shared/design-system/ui/Select";
@@ -30,6 +34,8 @@ export type CreationConfig = {
   modelId: string;
   reasoningEffort: string;
   subject?: string;
+  /** A shared agent: the provider owns it and groups delegate its use. */
+  shared?: true;
 };
 export const EMPTY_CREATION: CreationConfig = {
   instructions: "",
@@ -63,6 +69,7 @@ export function createCreationAction(session: BuilderlabSession) {
 export function createCreationFields(
   client: AgentClient,
   session: BuilderlabSession,
+  relay: RelayData,
 ) {
   function CreateConfiguration({
     config,
@@ -257,14 +264,40 @@ export function createCreationFields(
 
   function Create({ config, onChange, disabled }: AgentCreateProps) {
     const draft = config as CreationConfig;
+    const connection = useRelayConnection(relay);
+    // Only where the community's relay lets a hosted agent be shared.
+    const sharing = connection.status === "ready" && connection.session.groups;
     return (
-      <AgentInstructions
-        creation
-        description={`Up to ${MAX_INSTRUCTIONS_LENGTH.toLocaleString("en-US")} characters.`}
-        value={draft.instructions}
-        disabled={disabled}
-        onChange={(instructions) => onChange({ ...draft, instructions })}
-      />
+      <>
+        {sharing && (
+          <Field label="Who can use it?">
+            <RadioGroup
+              name="builderlab-audience"
+              value={draft.shared ? "shared" : "personal"}
+              disabled={disabled}
+              onValueChange={(value) => {
+                const { shared: _, ...rest } = draft;
+                onChange(value === "shared" ? { ...rest, shared: true } : rest);
+              }}
+            >
+              <Radio value="personal" label="Only you" variant="tile" />
+              <Radio
+                value="shared"
+                label="People you share it with"
+                description="A shared agent. You can't change this later."
+                variant="tile"
+              />
+            </RadioGroup>
+          </Field>
+        )}
+        <AgentInstructions
+          creation
+          description={`Up to ${MAX_INSTRUCTIONS_LENGTH.toLocaleString("en-US")} characters.`}
+          value={draft.instructions}
+          disabled={disabled}
+          onChange={(instructions) => onChange({ ...draft, instructions })}
+        />
+      </>
     );
   }
 

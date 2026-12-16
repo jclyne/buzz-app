@@ -7,12 +7,14 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Host, HostResponse } from "../../../features/host/service";
 import { createAgentClient } from "../agents/client";
+import type { RelayData } from "../../../features/relay/service";
 import type { Credential } from "../session";
 import { deferred, createTestSession } from "../test-helpers";
 import {
@@ -42,7 +44,24 @@ const catalog = [
     supported_reasoning_efforts: ["none"],
   },
 ];
-async function fixture(signedIn = true, recommended?: unknown) {
+/** The community in view, whose relay offers shared agents or not. */
+const community = (groups: boolean) => {
+  const snapshot = {
+    status: "ready",
+    generation: 1,
+    origin: "https://community.example.org",
+    session: { groups },
+  };
+  return {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+};
+async function fixture(
+  signedIn = true,
+  recommended?: unknown,
+  sharing = false,
+) {
   const acquire = vi.fn(async () => ({
     revision: "credential",
     account: {
@@ -72,7 +91,11 @@ async function fixture(signedIn = true, recommended?: unknown) {
     };
   });
   const client = createAgentClient(session, null);
-  const { Create, CreateConfiguration } = createCreationFields(client, session);
+  const { Create, CreateConfiguration } = createCreationFields(
+    client,
+    session,
+    community(sharing),
+  );
   const submit = vi.fn();
   const ready = vi.fn();
   const Action = createCreationAction(session);
@@ -556,7 +579,11 @@ it("shares the cancellable spinner without browser-return guidance", async () =>
   );
   const request = vi.fn<Host["request"]>();
   const client = createAgentClient(session, null);
-  const { CreateConfiguration } = createCreationFields(client, session);
+  const { CreateConfiguration } = createCreationFields(
+    client,
+    session,
+    community(false),
+  );
   const Action = createCreationAction(session);
   render(
     <>
@@ -656,4 +683,32 @@ it("keeps account verification non-cancellable beyond the browser deadline", asy
   ).not.toBeInTheDocument();
   fireEvent.click(progress);
   expect(cancel).not.toHaveBeenCalled();
+});
+
+it("offers no choice of who can use the agent where the community can't share hosted agents", async () => {
+  const h = await fixture();
+  await act(async () => h.pending.resolve());
+  expect(
+    screen.queryByRole("radiogroup", { name: "Who can use it?" }),
+  ).not.toBeInTheDocument();
+  expect(h.draft().shared).toBeUndefined();
+});
+
+it("lets the creator choose a shared agent, starting on only themselves", async () => {
+  const user = userEvent.setup();
+  const h = await fixture(true, undefined, true);
+  await act(async () => h.pending.resolve());
+  const group = screen.getByRole("radiogroup", { name: "Who can use it?" });
+  const only = within(group).getByRole("radio", { name: "Only you" });
+  const shared = within(group).getByRole("radio", {
+    name: /People you share it with/,
+  });
+  expect(only).toBeChecked();
+  expect(shared).toHaveAccessibleDescription(
+    "A shared agent. You can't change this later.",
+  );
+  await user.click(shared);
+  expect(h.draft().shared).toBe(true);
+  await user.click(only);
+  expect(h.draft().shared).toBeUndefined();
 });

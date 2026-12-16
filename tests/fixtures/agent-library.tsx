@@ -34,6 +34,7 @@ import type {
 } from "../../src/features/agents/service";
 import type { RelayData } from "../../src/features/relay/service";
 import { AgentInstructions } from "../../src/features/agents/AgentInstructions";
+import { createCreationFields } from "../../src/bundled/builderlab/adapter-type/Create";
 import { CreateModelChoices } from "../../src/features/agents/CreateModelChoices";
 import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { createTabs as createClaudeTabs } from "../../src/bundled/claude-code/tabs";
@@ -389,11 +390,30 @@ const other: RegisteredAgentType = {
   id: "other",
   title: "Other",
 };
+// A community whose relay lets hosted agents be shared: the real Builderlab
+// creation fields then ask who can use the agent.
+const sharingRelay = {
+  subscribe: () => () => {},
+  snapshot: () => sharingSnapshot,
+} as unknown as RelayData;
+const sharingSnapshot = {
+  status: "ready",
+  generation: 1,
+  session: { groups: true },
+};
+const sharing = new URLSearchParams(location.search).has("sharing");
 const hosted: RegisteredAgentType = {
   ...type,
   key: "fixture/hosted",
   id: "hosted",
   title: "Builderlab",
+  ...(sharing
+    ? {
+        defaults: () => ({ config: { instructions: "" } }),
+        Create: createCreationFields({} as never, {} as never, sharingRelay)
+          .Create,
+      }
+    : {}),
   remote: {
     provision: async () => {
       throw new Error("Unexpected remote provision");

@@ -4,6 +4,12 @@ import type { Host, HostResponse } from "../../../features/host/service";
 import { createAgentClient, type OwnerIdentity } from "../agents/client";
 import type { BuilderlabSession } from "../session";
 import type { RelayData } from "../../../features/relay/service";
+import { keypair } from "../../../features/relay/testing";
+import {
+  adminGroup,
+  groupReceipt,
+  useGroup,
+} from "../../../features/shared-agents/testing";
 import { builderlabType } from "./index";
 
 const pubkey = "ab".repeat(32);
@@ -37,7 +43,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function fixture(subject = "account-a") {
+async function fixture(subject = "account-a", community: RelayData = relay) {
   const account = {
     subject,
     email: "a@example.com",
@@ -68,7 +74,7 @@ async function fixture(subject = "account-a") {
         : request(input),
   };
   const client = createAgentClient(session);
-  const type = builderlabType(client, session, relay);
+  const type = builderlabType(client, session, community);
   if (!type.remote) throw new Error("Missing hosted adapter");
   return {
     account,
@@ -517,6 +523,105 @@ it("refuses instructions the provider cannot take, and an agent it does not list
   await expect(h.remote.instructions?.get(edit)).rejects.toThrow(
     "Agent not found in this Builderlab account.",
   );
+});
+
+const relayKey = keypair();
+/** The community in view, whose relay offers shared agents unless it says not. */
+const community = (groups = true) => {
+  const snapshot = {
+    status: "ready",
+    generation: 1,
+    origin: "https://agent.example",
+    session: { groups, workflowAuthority: relayKey.pubkey },
+  };
+  return {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+};
+const sharedConfig = { ...config, shared: true as const };
+const sharedActivation = {
+  pubkey,
+  name: "Helper",
+  community: provision.community,
+  config: sharedConfig,
+  signal: provision.signal,
+};
+const activeShared = response({
+  status: "ATTEST_AGENT_STATUS_ACTIVE",
+  binding_receipts_json: [
+    JSON.stringify(
+      groupReceipt(relayKey, {
+        agent: pubkey,
+        group: adminGroup,
+        role: "admin",
+      }),
+    ),
+    JSON.stringify(
+      groupReceipt(relayKey, { agent: pubkey, group: useGroup, role: "use" }),
+    ),
+  ],
+});
+
+it("keeps a shared agent's registration until its provider ends the setup", async () => {
+  const h = await fixture("account-a", community());
+  const register = async () => {
+    h.request.mockResolvedValueOnce(response(registration));
+    return h.remote.provision({ ...provision, config: sharedConfig });
+  };
+  expect(await register()).toMatchObject({ pubkey, shared: true });
+  expect(h.bodies()[0]).toMatchObject({
+    runtime: "AGENT_RUNTIME_KGOOSE",
+    shared: true,
+    community: "agent.example",
+  });
+  const key = h.bodies()[0]?.idempotency_key;
+  const activate = h.remote.activateShared;
+  if (!activate) throw new Error("Missing shared activation");
+  // Still being set up, bound but not active, or the user isn't a member:
+  // a retry recovers the same registration.
+  for (const reply of [
+    { status: 503, headers: {}, body: "{}" },
+    response({ status: 17, binding_receipts_json: [] }),
+    response({ status: 18 }),
+  ]) {
+    h.request.mockResolvedValueOnce(reply);
+    await expect(activate(sharedActivation)).rejects.toThrow();
+    expect((await register()) && h.bodies().at(-1)?.idempotency_key).toBe(key);
+  }
+  h.request.mockResolvedValueOnce(activeShared).mockResolvedValue(response({}));
+  await activate(sharedActivation);
+  expect(
+    h.request.mock.calls
+      .filter(([input]) => input.url.endsWith("/attest-agent"))
+      .map(([input]) => JSON.parse(input.body ?? "{}"))
+      .at(-1),
+  ).toEqual({ agent_pubkey: pubkey });
+  // Active: the registration is spent.
+  await register();
+  expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
+});
+
+it("drops a shared agent's registration once its provider no longer has the agent", async () => {
+  const h = await fixture("account-a", community());
+  h.request.mockResolvedValueOnce(response(registration));
+  await h.remote.provision({ ...provision, config: sharedConfig });
+  const key = h.bodies()[0]?.idempotency_key;
+  h.request.mockResolvedValueOnce(response({ status: 3 }));
+  await expect(h.remote.activateShared?.(sharedActivation)).rejects.toThrow(
+    "no longer exists",
+  );
+  h.request.mockResolvedValueOnce(response(registration));
+  await h.remote.provision({ ...provision, config: sharedConfig });
+  expect(h.bodies().at(-1)?.idempotency_key).not.toBe(key);
+});
+
+it("registers nothing as shared where the relay offers no shared agents", async () => {
+  const h = await fixture("account-a", community(false));
+  await expect(
+    h.remote.provision({ ...provision, config: sharedConfig }),
+  ).rejects.toThrow("Shared agents aren't available here");
+  expect(h.request).not.toHaveBeenCalled();
 });
 
 it("offers no attention session once the account loses remote agents in the same sign-in", async () => {

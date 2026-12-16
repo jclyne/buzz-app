@@ -63,6 +63,31 @@ async function fixture(canUseRemoteAgents = true) {
   const client = createAgentClient(session);
   return { session, client, request };
 }
+it("marks a shared agent in the list and its overview, and not the owner's own", async () => {
+  const h = await fixture();
+  h.request.mockResolvedValue(
+    response([
+      { ...row, shared: true },
+      {
+        ...row,
+        agent_id: "two",
+        agent_name: "Mine",
+        agent_pubkey: "cd".repeat(32),
+      },
+    ]),
+  );
+  const overview = vi.fn();
+  render(<RemoteAgents {...h} active={() => true} onOverview={overview} />);
+  expect(await screen.findByText(/· Configured · Shared/)).toBeVisible();
+  expect(screen.getAllByText(/· Configured/)).toHaveLength(2);
+  expect(overview).toHaveBeenLastCalledWith({
+    kind: "filled",
+    items: [
+      { key: "one", label: "Helper", note: "Shared" },
+      { key: "two", label: "Mine" },
+    ],
+  });
+});
 it("asks for sign-in only when signed out, not while a sign-in is pending", async () => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example");
   const held = deferred<never>();

@@ -19451,7 +19451,7 @@ function cloud() {
         name: string;
         picture?: string;
         community: string;
-      }): Promise<{ pubkey: string; picture?: string }> => ({
+      }): Promise<{ pubkey: string; picture?: string; shared?: true }> => ({
         pubkey: hostedKey,
         ...(picture ? { picture } : {}),
       }),
@@ -19606,6 +19606,34 @@ it("shows hosted agents while a slow background read holds the relay's backgroun
     release?.([]);
     await background;
   }
+});
+
+it("finishes a shared hosted agent without signing anything for its creator, and keeps it unfinished until its provider does", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, authorize } = await setup({ storage });
+  const { type, remote } = cloud();
+  const activateShared = vi.fn(async (_: { pubkey: string }) => {});
+  remote.provision.mockResolvedValue({ pubkey: hostedKey, shared: true });
+  plugin.agents.register({ ...type, remote: { ...remote, activateShared } });
+  activateShared.mockRejectedValueOnce(new Error("not ready"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow("not ready");
+  expect(service.find(hostedKey)).toMatchObject({ unfinished: true });
+  // The shared marker survives a restart, so a retry still signs nothing.
+  expect(storage.get("buzz.agents.unfinished.v1")).toContain('"shared":true');
+  await service.create({ type: "example/cloud", name: "Sky" });
+  expect(remote.provision).toHaveBeenCalledOnce();
+  expect(activateShared).toHaveBeenCalledTimes(2);
+  expect(activateShared).toHaveBeenLastCalledWith({
+    pubkey: hostedKey,
+    name: "Sky",
+    community: "wss://relay.example.test",
+    signal: expect.any(AbortSignal),
+  });
+  expect(authorize).not.toHaveBeenCalled();
+  expect(remote.activate).not.toHaveBeenCalled();
+  expect(service.find(hostedKey)?.unfinished).toBeUndefined();
 });
 
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {

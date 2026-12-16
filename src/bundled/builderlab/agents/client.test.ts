@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Host, HostResponse } from "../../../features/host/service";
 import { deferred, createTestSession } from "../test-helpers";
+import { keypair } from "../../../features/relay/testing";
+import {
+  adminGroup,
+  groupReceipt,
+  useGroup,
+} from "../../../features/shared-agents/testing";
 import { createAgentClient } from "./client";
 
 beforeEach(() => {
@@ -704,6 +710,111 @@ it("registers with a saved UUID and submits the supplied owner proof", async () 
       }),
     }),
   );
+});
+it("registers a shared agent in its community, apart from the owner's own agent of that name", async () => {
+  const h = await fixture();
+  const registered = response({
+    status: 1,
+    agent_id: row.agent_id,
+    agent_pubkey: row.agent_pubkey,
+  });
+  vi.mocked(h.host.request).mockResolvedValue(registered);
+  await h.client.register("Helper", h.signal, h.retain);
+  const agent = await h.client.register(
+    "Helper",
+    h.signal,
+    h.retain,
+    undefined,
+    "wss://community.example.org",
+  );
+  expect(agent.shared).toBe(true);
+  const [own, shared] = vi
+    .mocked(h.host.request)
+    .mock.calls.map(([input]) => JSON.parse(input.body ?? "{}"));
+  expect(shared).toEqual({
+    agent_name: "Helper",
+    idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    runtime: "AGENT_RUNTIME_KGOOSE",
+    shared: true,
+    community: "community.example.org",
+  });
+  expect(shared.idempotency_key).not.toBe(own.idempotency_key);
+});
+it("attests a shared agent with only its key and returns its two verified groups", async () => {
+  const h = await fixture();
+  const relay = keypair();
+  const agent = { agent: row.agent_pubkey } as const;
+  vi.mocked(h.host.request)
+    .mockResolvedValueOnce(bound())
+    .mockResolvedValueOnce(
+      response({
+        status: "ATTEST_AGENT_STATUS_ACTIVE",
+        binding_receipts_json: [
+          JSON.stringify(
+            groupReceipt(relay, { ...agent, group: adminGroup, role: "admin" }),
+          ),
+          JSON.stringify(
+            groupReceipt(relay, { ...agent, group: useGroup, role: "use" }),
+          ),
+        ],
+      }),
+    );
+  expect(
+    await h.client.activateShared(row.agent_pubkey, relay.pubkey, h.signal),
+  ).toEqual({ admin: adminGroup, use: useGroup });
+  expect(h.host.request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      url: expect.stringContaining("/attest-agent"),
+      body: JSON.stringify({ agent_pubkey: row.agent_pubkey }),
+    }),
+  );
+});
+it("refuses an active shared agent whose receipts the community relay did not sign", async () => {
+  const h = await fixture();
+  const agent = { agent: row.agent_pubkey } as const;
+  vi.mocked(h.host.request)
+    .mockResolvedValueOnce(bound())
+    .mockResolvedValue(
+      response({
+        status: 1,
+        binding_receipts_json: [
+          JSON.stringify(
+            groupReceipt(keypair(), {
+              ...agent,
+              group: adminGroup,
+              role: "admin",
+            }),
+          ),
+          JSON.stringify(
+            groupReceipt(keypair(), { ...agent, group: useGroup, role: "use" }),
+          ),
+        ],
+      }),
+    );
+  await expect(
+    h.client.activateShared(row.agent_pubkey, keypair().pubkey, h.signal),
+  ).rejects.toThrow(/couldn't be verified/);
+});
+it.each([
+  [
+    "not a community member",
+    response({ status: "ATTEST_AGENT_STATUS_NOT_COMMUNITY_MEMBER" }),
+    /Only members of this community/,
+  ],
+  [
+    "bound but still activating",
+    response({ status: 17, binding_receipts_json: [] }),
+    /isn't ready yet/,
+  ],
+  ["still being set up (HTTP 503)", response({}, 503), /isn't ready yet/],
+])("explains a shared agent that is %s", async (_case, reply, message) => {
+  const h = await fixture();
+  vi.mocked(h.host.request)
+    .mockResolvedValueOnce(bound())
+    .mockResolvedValue(reply);
+  await expect(
+    h.client.activateShared(row.agent_pubkey, keypair().pubkey, h.signal),
+  ).rejects.toThrow(message);
 });
 it("registers with a picture and replays it unchanged", async () => {
   const h = await fixture();

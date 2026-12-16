@@ -17,8 +17,17 @@ export function registrationIntent(
   subject: string,
   name: string,
   picture?: string,
+  /** The community host of a shared agent, which Beekeeper registers apart
+   * from the owner's own agents of the same name. */
+  shared?: string,
 ): RegistrationIntent {
-  const storageKey = PREFIX + JSON.stringify([target, subject, name]);
+  const storageKey =
+    PREFIX +
+    JSON.stringify(
+      shared
+        ? [target, subject, name, "shared", shared]
+        : [target, subject, name],
+    );
   let saved: { key: string; createdAt: number; picture?: unknown } | null;
   try {
     saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
