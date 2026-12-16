@@ -2,6 +2,10 @@ import styles from "./DeveloperSettings.module.css";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
+import { Button } from "../shared/design-system/ui/Button";
+import { writeClipboardText } from "../shared/clipboard";
+import { CopyLabel, useCopyFeedback } from "../shared/CopyFeedback";
+import { freezeArray } from "../shared/freeze-array";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Select } from "../shared/design-system/ui/Select";
 import {
@@ -20,6 +24,197 @@ import {
   subscribeImportScenario,
   type ImportScenario,
 } from "../features/developer/agent-import-scenario";
+import {
+  activityV1BuildMode,
+  activityV1Mode,
+  setActivityV1ModeOverride,
+  subscribeActivityV1Mode,
+  type ActivityV1Mode,
+} from "../features/relay/activity-flag";
+import {
+  formatShadowReportForCopy,
+  SHADOW_MISMATCH_KINDS,
+  type ShadowDiagnosticMismatch,
+  type ShadowMismatchKind,
+  type ShadowReportRegistry,
+} from "../features/relay/activity-shadow";
+
+const UNREAD_MODES: readonly { value: ActivityV1Mode; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "shadow", label: "Shadow" },
+  { value: "on", label: "On" },
+];
+
+const KIND_LABELS: Readonly<Record<ShadowMismatchKind, string>> = {
+  "device-mark": "Device mark",
+  muted: "Muted",
+  "quiet-agents": "Quiet agents",
+  "other-device-read": "Other device read",
+  "pending-write": "Pending write",
+  unexplained: "Unexplained",
+};
+
+const EMPTY_RECENT: readonly ShadowDiagnosticMismatch[] = freezeArray([]);
+const noopSubscribe = () => () => {};
+
+function UnreadSourceSection({
+  shadowReports,
+}: {
+  shadowReports?: ShadowReportRegistry | undefined;
+}) {
+  const buildMode = activityV1BuildMode();
+  const buildAllowsOverride = buildMode !== "off";
+  const mode = useSyncExternalStore(subscribeActivityV1Mode, activityV1Mode);
+  const report = useSyncExternalStore(
+    shadowReports ? shadowReports.subscribe : noopSubscribe,
+    () => shadowReports?.snapshot(),
+  );
+  const recent = useSyncExternalStore(
+    shadowReports ? shadowReports.subscribe : noopSubscribe,
+    () => shadowReports?.recentMismatches() ?? EMPTY_RECENT,
+  );
+  const copy = useCopyFeedback({ reportsRefusal: true });
+
+  return (
+    <section aria-labelledby="unread-source-title" className="space-y-2">
+      <InlineHeader
+        id="unread-source-title"
+        title="Unread source"
+        subtitle="Relay /buzz/v1 unread shadow comparison and mode override."
+      />
+      <SettingsGroup layout="form">
+        <PreferenceRow
+          title="Mode"
+          subtitle={
+            buildAllowsOverride
+              ? `Build default: ${buildMode}. Applies on reload or new session.`
+              : "Locked to Off in this build."
+          }
+          trailing={
+            <Select
+              label="Unread source mode"
+              variant="compact"
+              value={mode}
+              disabled={!buildAllowsOverride}
+              onValueChange={(value) => {
+                const next = UNREAD_MODES.find((item) => item.value === value);
+                if (next) setActivityV1ModeOverride(next.value);
+              }}
+              groups={[{ label: "", options: [...UNREAD_MODES] }]}
+            />
+          }
+        />
+        {buildAllowsOverride && (
+          <p className="m-0 text-body-sm text-subtle">
+            Switching off and back on leaves the relay behind, since one-time
+            carryover has already run.
+          </p>
+        )}
+        {report ? (
+          <>
+            <dl className={styles.metrics}>
+              <div>
+                <dt className="text-body-sm text-muted">Relay</dt>
+                <dd className="m-0 text-heading">{report.relay}</dd>
+              </div>
+              <div>
+                <dt className="text-body-sm text-muted">Carryover</dt>
+                <dd className="m-0 text-heading">{report.carryover}</dd>
+              </div>
+              <div>
+                <dt className="text-body-sm text-muted">Writes applied</dt>
+                <dd className="m-0 text-heading tabular-nums">
+                  {report.health.writes.applied.toLocaleString()}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-body-sm text-muted">Writes held</dt>
+                <dd className="m-0 text-heading tabular-nums">
+                  {report.health.writes.held.toLocaleString()}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-body-sm text-muted">Settle p50 / p95</dt>
+                <dd className="m-0 text-heading tabular-nums">
+                  {report.health.settleMs.count > 0
+                    ? `${Math.round(report.health.settleMs.p50)} / ${Math.round(report.health.settleMs.p95)} ms`
+                    : "–"}
+                </dd>
+              </div>
+            </dl>
+            <dl className={styles.metrics}>
+              {SHADOW_MISMATCH_KINDS.map((kind) => (
+                <div key={kind}>
+                  <dt className="text-body-sm text-muted">
+                    {KIND_LABELS[kind]}
+                  </dt>
+                  <dd className="m-0 text-heading tabular-nums">
+                    {report.kinds[kind].toLocaleString()}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        ) : (
+          <p className="m-0 text-body-sm text-muted">
+            No active shadow report for this session.
+          </p>
+        )}
+        <div className={styles.actions}>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="Copy report"
+            disabled={copy.pending}
+            focusableWhenDisabled
+            onClick={() =>
+              void copy.copy(() =>
+                writeClipboardText(formatShadowReportForCopy(report, recent)),
+              )
+            }
+          >
+            <CopyLabel
+              label="Copy report"
+              copied={copy.copied}
+              failed={copy.failed}
+            />
+          </Button>
+          {copy.status}
+        </div>
+        {recent.length > 0 && (
+          <div className={styles.history}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Conversation</th>
+                  <th>Scope</th>
+                  <th>Direction</th>
+                  <th>Kind</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recent.map((entry) => (
+                  <tr
+                    key={`${entry.at}-${entry.scope}-${entry.direction}-${entry.kind}-${entry.channelId ?? ""}-${entry.rootId ?? ""}`}
+                  >
+                    <td className="text-body-sm">
+                      {entry.name ?? entry.scope}
+                    </td>
+                    <td className="text-body-sm text-muted">{entry.scope}</td>
+                    <td className="text-body-sm text-muted">
+                      {entry.direction}
+                    </td>
+                    <td className="text-body-sm">{KIND_LABELS[entry.kind]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </SettingsGroup>
+    </section>
+  );
+}
 
 const IMPORT_SCENARIOS: readonly { value: ImportScenario; label: string }[] = [
   { value: "off", label: "Real data" },
@@ -50,7 +245,11 @@ async function fetchStats(): Promise<BrokerStats | undefined> {
   }
 }
 
-export function DeveloperSettings() {
+export function DeveloperSettings({
+  shadowReports,
+}: {
+  shadowReports?: ShadowReportRegistry | undefined;
+} = {}) {
   const level = useSyncExternalStore(subscribeLogLevel, logLevel);
   const scenario = useSyncExternalStore(
     subscribeImportScenario,
@@ -186,6 +385,7 @@ export function DeveloperSettings() {
             )}
           </SettingsGroup>
         </div>
+        <UnreadSourceSection shadowReports={shadowReports} />
         <div className="space-y-2">
           <InlineHeader
             title="Agent import"

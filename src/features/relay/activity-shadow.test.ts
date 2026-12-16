@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityRow, ActivityTotals } from "./activity-api";
 import {
@@ -16,6 +18,7 @@ import {
   createShadowComparer,
   createShadowReportRegistry,
   emptyShadowSummary,
+  formatShadowReportForCopy,
   SHADOW_DEBOUNCE_MS,
   SHADOW_PERSISTENCE_MS,
   type ShadowBase,
@@ -1142,4 +1145,50 @@ it("aggregateShadowHealth sums write/read counters and computes p50/p95 settle_m
     settleMs: { count: 10, p50: 500, p95: 1000 },
   });
   expect(Object.isFrozen(health)).toBe(true);
+});
+
+it("formatShadowReportForCopy salts hashes per export, groups repeated ids within one export, and omits salt and local names", () => {
+  const recent = [
+    {
+      at: 100,
+      scope: "channel" as const,
+      direction: "relayOnly" as const,
+      kind: "unexplained" as const,
+      channelId: "general",
+      name: "General Chat",
+    },
+    {
+      at: 200,
+      scope: "attention" as const,
+      direction: "relayOnly" as const,
+      kind: "unexplained" as const,
+      channelId: "general",
+      rootId: ROOT,
+      name: "General Chat",
+    },
+  ];
+  const export1 = formatShadowReportForCopy(undefined, recent);
+  const export2 = formatShadowReportForCopy(undefined, recent);
+  // Two exports must not match (fresh per-export salt prevents cross-report correlation).
+  expect(export1).not.toBe(export2);
+  // Must not match unsalted sha256("general") or contain raw ids / local names.
+  const unsaltedChannel = bytesToHex(sha256(utf8ToBytes("general"))).slice(
+    0,
+    16,
+  );
+  const unsaltedRoot = bytesToHex(sha256(utf8ToBytes(ROOT))).slice(0, 16);
+  expect(export1).not.toContain(unsaltedChannel);
+  expect(export1).not.toContain(unsaltedRoot);
+  expect(export1).not.toContain("General Chat");
+  expect(export1).not.toContain("general");
+  expect(export1).not.toContain(ROOT);
+
+  // Within a single export, repeated channelIds produce the same hash for grouping.
+  const parsed = JSON.parse(export1) as {
+    recentMismatches: { channelHash?: string; rootHash?: string }[];
+  };
+  expect(parsed.recentMismatches[0]?.channelHash).toMatch(/^[0-9a-f]{16}$/);
+  expect(parsed.recentMismatches[0]?.channelHash).toBe(
+    parsed.recentMismatches[1]?.channelHash,
+  );
 });

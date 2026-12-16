@@ -33,6 +33,8 @@ function parseOverride(raw: string | null): ActivityV1Mode | undefined {
 export const activityV1BuildMode = (): ActivityV1Mode =>
   parseBuildMode(import.meta.env.VITE_BUZZ_RELAY_V1_UNREAD);
 
+const modeListeners = new Set<() => void>();
+
 /** The active mode, allowing a `localStorage` override only when the build
  * mode is not `"off"`. */
 export function activityV1Mode(): ActivityV1Mode {
@@ -46,4 +48,26 @@ export function activityV1Mode(): ActivityV1Mode {
   } catch {
     return build;
   }
+}
+
+/** Updates the `localStorage` mode override when the build allows it. Returns
+ * `false` when the build mode is `"off"` or storage is unavailable. */
+export function setActivityV1ModeOverride(
+  mode: ActivityV1Mode | null,
+): boolean {
+  if (activityV1BuildMode() === "off") return false;
+  try {
+    if (typeof localStorage === "undefined") return false;
+    if (mode === null) localStorage.removeItem(ACTIVITY_MODE_OVERRIDE_KEY);
+    else localStorage.setItem(ACTIVITY_MODE_OVERRIDE_KEY, mode);
+    for (const listener of [...modeListeners]) listener();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeActivityV1Mode(listener: () => void): () => void {
+  modeListeners.add(listener);
+  return () => void modeListeners.delete(listener);
 }

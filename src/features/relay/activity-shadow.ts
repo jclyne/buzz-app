@@ -6,6 +6,8 @@
  * survives a `since` read.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { freezeArray } from "../../shared/freeze-array";
 import type { ActivityRow } from "./activity-api";
 import type { ActivityV1Mode } from "./activity-flag";
@@ -87,6 +89,39 @@ export type ShadowDiagnosticMismatch = Readonly<{
   rootId?: string;
   name?: string;
 }>;
+
+/** Formats a shadow diagnostic report as JSON with per-export salted SHA-256
+ * hashed identifiers (salt omitted from output) and no local conversation
+ * names, preserving within-report grouping while preventing reversal and
+ * cross-report correlation. */
+export function formatShadowReportForCopy(
+  report: ShadowReport | undefined,
+  recent: readonly ShadowDiagnosticMismatch[],
+  salt: Uint8Array = randomBytes(16),
+): string {
+  const hashId = (value: string) => {
+    const encoded = utf8ToBytes(value);
+    const input = new Uint8Array(salt.length + encoded.length);
+    input.set(salt, 0);
+    input.set(encoded, salt.length);
+    return bytesToHex(sha256(input)).slice(0, 16);
+  };
+  return JSON.stringify(
+    {
+      report: report ?? null,
+      recentMismatches: recent.map((entry) => ({
+        at: entry.at,
+        scope: entry.scope,
+        direction: entry.direction,
+        kind: entry.kind,
+        ...(entry.channelId ? { channelHash: hashId(entry.channelId) } : {}),
+        ...(entry.rootId ? { rootHash: hashId(entry.rootId) } : {}),
+      })),
+    },
+    null,
+    2,
+  );
+}
 
 export type ShadowBase = Pick<UnreadCapability, "snapshot" | "activity"> &
   Readonly<{
